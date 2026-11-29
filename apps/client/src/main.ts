@@ -742,6 +742,22 @@ let lastFrameAtMs = 0;
 let renderLoopReady = false;
 /** `animate()` is re-arming itself. Parked while the title is on screen. */
 let renderLoopRunning = false;
+/**
+ * Frames spent warming shaders, and whether the full sweep has run.
+ *
+ * Joining a world stutters for the first few seconds and then goes smooth. The
+ * cause is not the world loading - it is shader compilation: every material
+ * builds its program the first time it enters the frustum, so spinning the
+ * camera keeps finding new ones and each one costs tens of milliseconds on the
+ * frame it happens. Nothing was wrong with the frame rate; the frames were
+ * paying for programs. Build them all up front, behind the loading cover, so the
+ * first spin costs nothing.
+ */
+// `?nowarm=1` skips both the sweep and the follow-up compiles, so the cost of
+// the first spin can be measured against the same build with the warm-up on.
+const warmSweepEnabled = !new URLSearchParams(location.search).has('nowarm');
+let warmSweepDone = !warmSweepEnabled;
+let warmFramesLeft = warmSweepEnabled ? 120 : 0;
 
 /** Start the frame loop after the title hands over to the world. */
 function wakeRenderLoop(): void {
@@ -14176,16 +14192,39 @@ function renderFrame(deltaTime: number): void {
     lastShadowRefreshMs = shadowNow;
   }
 
-  if (useWebGPU && webgpuRenderer) {
-    // 1. Clear and render environment (sky, fog, rain)
-    renderer.clear();
-    renderer.render(scene, camera);
-    // 2. WebGPU renders plants (clears to transparent alpha)
-    webgpuRenderer.render();
+  // One path for the picture: the post pass renders the scene into a linear
+  // target and composites it with bloom and the filmic curve. The WebGPU plant
+  // overlay, when enabled, is a second canvas above it and is not graded.
+  // Warm every program before the eye ever turns. `compile` walks the visible
+  // scene graph and builds each material's program, so a sweep from eight
+  // bearings while the loading cover is up (and again from wherever the camera
+  // has turned during that sweep) leaves the first real spin with nothing to
+  // compile. The extra per-frame passes cover what streams in afterwards: the
+  // plant's own materials, and any ground LOD that was not in the first eight
+  // views.
+  if (!warmSweepDone) {
+    warmSweepDone = true;
+    const warmYaw = camera.rotation.y;
+    const warmPitch = camera.rotation.x;
+    for (let bearing = 0; bearing < 8; bearing += 1) {
+      camera.rotation.set(warmPitch, warmYaw + (bearing * Math.PI) / 4, 0, 'YXZ');
+      camera.updateMatrixWorld();
+      renderer.compile(scene, camera);
+    }
+    camera.rotation.set(warmPitch, warmYaw, 0, 'YXZ');
+    camera.updateMatrixWorld();
+  } else if (warmFramesLeft > 0) {
+    warmFramesLeft -= 1;
+    renderer.compile(scene, camera);
+  }
+
+  if (postPipeline.enabled) {
+    postPipeline.render(scene, camera, renderer.toneMappingExposure);
   } else {
     renderer.clear();
     renderer.render(scene, camera);
   }
+  if (useWebGPU && webgpuRenderer) webgpuRenderer.render();
 
   // Lift the loading cover on a frame that actually shows the plant. Counting
   // frames after the greeting was not enough: the greeting beats the first
