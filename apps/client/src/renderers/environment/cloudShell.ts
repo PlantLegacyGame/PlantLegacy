@@ -108,8 +108,20 @@ const CLOUD_SHELL_FRAGMENT = /* glsl */ `
     // field, the derivative swamps the ramp, and the whole sheet faded to a haze
     // - the deck vanished at mid altitude and came back from orbit. A fixed
     // width plus mip filtering does not.
-    float alpha =
-      cloudFieldCoverage(dir, drift, ${(CLOUD_FIELD_SCALE * 2.2).toFixed(1)}, threshold) * 0.86;
+    float lowCover =
+      cloudFieldCoverage(dir, drift, ${(CLOUD_FIELD_SCALE * 2.2).toFixed(1)}, threshold);
+    // A second deck, higher and thinner, out of the same field: it drifts faster
+    // and is offset, so the two slide against each other as the eye moves. That
+    // relative motion is the depth cue a single sheet can never have - one
+    // altitude is a painted plane, two altitudes are weather with a top and a
+    // bottom.
+    float highCover = cloudFieldCoverage(
+      dir,
+      drift * 1.45 + vec2(0.37, 0.21),
+      ${(CLOUD_FIELD_SCALE * 3.1).toFixed(1)},
+      threshold + 0.05
+    );
+    float alpha = max(lowCover, highCover * 0.55) * 0.86;
     alpha *= mix(0.55, 1.0, smoothstep(0.28, 0.78, region));
     // A deck is faint in the dark: only its silhouette, and only where the eye
     // is high enough to see it against the ground.
@@ -133,6 +145,21 @@ const CLOUD_SHELL_FRAGMENT = /* glsl */ `
     // Cloud tops near the terminator keep a little of the day side's light on
     // their edges instead of ending at a hard line.
     color += uSunColor * pow(clamp(dot(n, sun), 0.0, 1.0), 4.0) * 0.16 * sunUp;
+
+    // The veil above lays its shadow on the deck below it. Without that the two
+    // layers read as one flat white mass no matter how they move.
+    // From above, a deck's thickness shows along its own edges: lit on top,
+    // grey where the side falls away toward the ground. That grazing term is the
+    // side of the cloud, and without it the low deck is a flat white cut-out.
+    vec3 toEye = normalize(cameraPosition - vCloudWorld);
+    float grazing = clamp(1.0 - abs(dot(n, toEye)), 0.0, 1.0);
+    color *= mix(1.0, 0.55, grazing * clamp(lowCover, 0.0, 1.0));
+    // The veil above is thinner and brighter, and its shadow falls on the deck
+    // below it. Without that tonal split the two layers are one white mass no
+    // matter how they move against each other.
+    color *= 1.0 - 0.3 * highCover * (1.0 - lowCover);
+    color = mix(color, color * 1.14 + vec3(0.04), highCover * 0.6);
+    alpha = mix(alpha, alpha * 0.7, highCover);
 
     gl_FragColor = vec4(color, alpha * 0.94);
   }

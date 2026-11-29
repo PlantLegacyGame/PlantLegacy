@@ -576,7 +576,17 @@ vec3 soilBumpNormal(vec3 normal, vec2 uv, float strength) {
   // should have, so the grain and mineral tint are config strengths now.
   vec3 dynamicSoil = mix(uSoilDryColor, uSoilWetColor, clamp(uSoilMoisture, 0.0, 1.0));
   float mineralNoise = fract(sin(dot(soilSurface, vec2(12.9898, 78.233))) * 43758.5453);
-  dynamicSoil = mix(dynamicSoil, uSoilMineralColor, mineralNoise * uSoilGrainStrength);
+  // The mineral speckle is a per-pixel hash with no range limit, so at sixty
+  // metres to a pixel - the planet from forty kilometres up - it aliased into
+  // the cream-and-grey mosaic that passed for a surface. Faded by what a pixel
+  // covers, the stones stay under the eye and open ground goes smooth at range,
+  // where the macro relief is the cue that survives any distance.
+  float mineralFade = 1.0 - smoothstep(0.35, 1.6, length(fwidth(vSoilWorldPos)));
+  dynamicSoil = mix(
+    dynamicSoil,
+    uSoilMineralColor,
+    mineralNoise * uSoilGrainStrength * mineralFade
+  );
 
   // Sample resource grid for per-tile lighting (with fallback)
   float tileLight = 1.0;
