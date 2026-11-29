@@ -14,7 +14,7 @@
  * - `rootSightUniforms.ts` the cutaway values shared with the plant renderer
  */
 
-import { riverPath, type TerrainVolumeParams } from '@plant-legacy/shared/world';
+import { crustNeedsRebuild, riverPath, type TerrainVolumeParams } from '@plant-legacy/shared/world';
 import * as THREE from 'three';
 import type { RenderConfig } from '../config/clientConfig.js';
 import type { ClientWeatherState, ClientWeatherStateMachine } from './ClientWeatherStateMachine.js';
@@ -39,6 +39,11 @@ const skyDuskScratch = new THREE.Color();
 const skyNightScratch = new THREE.Color();
 
 import {
+  type AtmosphereShell,
+  atmosphereShellFadeForAltitude,
+  createAtmosphereShell,
+} from './environment/atmosphereShell.js';
+import {
   CAVITY_CUT_OVERREACH,
   CAVITY_WATER_DRAIN_APERTURES,
   createCavityBowl,
@@ -58,6 +63,12 @@ import {
   sunWarmth,
   updateCelestialBodies,
 } from './environment/celestial.js';
+import {
+  CLOUD_SHELL_ALTITUDE_M,
+  type CloudShell,
+  createCloudShell,
+} from './environment/cloudShell.js';
+import { createCrustVolumeMesh, rebuildCrustVolumeMesh } from './environment/crustVolumeMesh.js';
 import { createFarReliefMesh, FAR_RELIEF_DETAIL } from './environment/farReliefMesh.js';
 import {
   createGround,
@@ -91,6 +102,7 @@ import {
   planetReliefAt,
   planetSurfaceReliefAt,
 } from './environment/planetRelief.js';
+import { createReliefNormalCube } from './environment/planetReliefNormals.js';
 import {
   createSurfaceRing,
   HORIZON_RING_OUTER_M,
@@ -235,8 +247,30 @@ const FAR_RELIEF_FALLBACK_SINK_M = 5;
  */
 const HORIZON_RING_BLEND_M = 1_800;
 const HORIZON_RING_LIP_M = 8;
-/** Polar arc where the coarse globe must not draw; the ring covers well past it. */
-const FAR_RELIEF_CUT_M = 18_000;
+
+/**
+ * Altitude above which the transition ring gives way to the whole globe.
+ *
+ * The ring exists to close the seam between the 620 m play disc and the body at
+ * eye level; from a few kilometres up it is a separate, browner surface with a
+ * radial grid far finer than a pixel, and above this it is the globe's job.
+ */
+const HORIZON_RING_FADE_START_M = 3_000;
+const HORIZON_RING_FADE_END_M = 4_200;
+/**
+ * Polar arc where the coarse globe must not draw.
+ *
+ * It only has to reach past the play disc, whose own surface hides it: a globe
+ * triangle with a vertex outside the cut still has its fragments over the disc
+ * dropped, which is what stopped the 1.5 km facets bridging overhead. It used to
+ * be 18 km, on the assumption that the transition ring covers that arc - but the
+ * ring is not drawn above the eye's own climb and, measured in the client, the
+ * whole band between the disc's rim and 18 km was sky. That was the world the
+ * player saw from any camera a few metres up: a brown square of ground with
+ * blue around it, and the sky's cloud field showing through the hole. The cut
+ * now ends where the disc does.
+ */
+const FAR_RELIEF_CUT_M = 700;
 /** Arc distance that still counts as the detailed near pole, metres. */
 const NEAR_POLE_ARC_M = 6_200;
 
@@ -262,6 +296,12 @@ export class EnvironmentRenderer {
   private planetDetailMesh: THREE.Object3D | null = null;
   /** The planet's face at orbital range; see environment/orbitalShell. */
   private orbitalShell: OrbitalShell | null = null;
+  /** The body's limb air; see environment/atmosphereShell. */
+  private atmosphereShell: AtmosphereShell | null = null;
+  /** The body's cloud deck; see environment/cloudShell. */
+  private cloudShell: CloudShell | null = null;
+  /** The globe's real relief normals, baked from the terrain field. */
+  private reliefNormalCube: THREE.CubeTexture | null = null;
   /**
    * The static globe: one mesh, built once, never re-tessellated or rebuilt as
    * the camera climbs. It is the backdrop outside the play disc.
@@ -291,6 +331,15 @@ export class EnvironmentRenderer {
   // The cavity as real geometry: a dug bowl of earth under the opening.
   private cavityBowl: THREE.Mesh | null = null;
   private terrainVolume: THREE.Mesh | null = null;
+  /** T56 slice 3: the ground under the player as a body with a top and a floor. */
+  private crustVolume: THREE.Mesh | null = null;
+  /** Where that block is centred now; the eye's x/z against it decides a rebuild. */
+  private crustCentreX = 0;
+  private crustCentreZ = 0;
+  /** What the block was built from, so it can be rebuilt without the boot scope. */
+  private crustParams: TerrainVolumeParams | null = null;
+  private crustGround: ((x: number, z: number) => number) | null = null;
+  private crustSoil: THREE.Color | null = null;
   // The soil's cut face at the aperture boundary, so the skin's edge is not a
   // see-through line with nothing behind it.
   /**
@@ -338,6 +387,22 @@ export class EnvironmentRenderer {
   private timeFrozen = false;
   /** Dev control: multiplier on how fast the clock runs. */
   private timeScale = 1;
+
+  /**
+   * The one cloud number: 0 is clear, 1 is overcast.
+   *
+   * Three things draw cloud - the dome's picture of the sky, the deck shell and
+   * the veil on the orbital face - and they used to decide how much cloud there
+   * was by three different laws. That is why a clear patch of sky from orbit was
+   * solid cloud the moment the eye dropped under the deck. All three read this.
+   */
+  private cloudCoverage(): number {
+    // The floor is a real deck, not a hint of one. At 0.34 the threshold sat so
+    // high that on this planet - 628 km around, so a 20 km patch of sky is what
+    // an eye a few kilometres up sees - most views were genuinely clear, which
+    // reads as "there are no clouds" rather than "this patch is clear".
+    return 0.5 + 0.45 * (1 - this.lightMultiplier);
+  }
 
   private soilMoisture = 0.2;
 
@@ -558,6 +623,26 @@ export class EnvironmentRenderer {
           this.groundMaterial,
         );
         if (this.terrainVolume) scene.add(this.terrainVolume);
+        // 2c. T56 slice 3: the ground itself as a volume, under the player. The
+        //     arch above is scenery; this is the earth an eye stands in when it
+        //     goes under the surface. It is centred on the eye and follows it
+        //     (`followCrust`), so the earth under the camera is real wherever it
+        //     goes. The block's top sits under the drawn sheet, so nothing about
+        //     the surface view changes - the sheet is opaque and in front.
+        this.crustParams = tuning.volume ?? null;
+        this.crustGround = (x, z) => planetTerrainY(config.planetRadiusM, x, z, getTerrainParams());
+        this.crustSoil = worldColour('soil_mid').lerp(worldColour('soil_wet'), 0.2);
+        this.crustCentreX = camera.position.x;
+        this.crustCentreZ = camera.position.z;
+        this.crustVolume = createCrustVolumeMesh(
+          tuning.volume,
+          this.crustGround,
+          this.crustCentreX,
+          this.crustCentreZ,
+          this.crustSoil,
+          this.groundMaterial,
+        );
+        if (this.crustVolume) scene.add(this.crustVolume);
       }
       // Water is scenery, not a Root Sight effect: rain lands on the ground and
       // runs into hollows, and the soil holds pools in pockets of its own all
@@ -637,6 +722,15 @@ export class EnvironmentRenderer {
         Math.max(50, (config.planetReliefAmplitudeM ?? 0) + 120),
       );
       scene.add(this.orbitalShell.mesh);
+      // 2c-bis. Air and cloud as real shells, not a repaint. The dome owns both
+      // while the eye is on the ground; these take over as it climbs, so the
+      // body has a limb and a deck instead of a bare soil ball in space.
+      this.atmosphereShell = createAtmosphereShell({ radiusM: config.planetRadiusM });
+      scene.add(this.atmosphereShell.mesh);
+      this.cloudShell = createCloudShell({
+        radiusM: config.planetRadiusM,
+      });
+      scene.add(this.cloudShell.mesh);
       // S35: the sea survives the climb. Up here the ocean dome is subpixel and
       // the shell is opaque, so the shell paints the sea from the far relief
       // field (see ensureOrbitalFarMask). One field for the whole face: a second,
@@ -1337,12 +1431,29 @@ export class EnvironmentRenderer {
         Math.max(2_500, (this.planetViewActive ? 10 : 4) * this.planetRadiusM),
       );
       const horizonNear = Math.max(0.1, this.eyeAltitudeM * 0.002);
+      // While the eye is buried, the near plane has to be buried with it. The
+      // soil above a buried eye is the sheet, and an eye just under the grass is
+      // centimetres from the underside of it: at the ordinary tenth of a metre
+      // those fragments are in front of the near plane, so they are clipped and
+      // the sky shows through the ground around the camera. That is the band -
+      // a hard-edged dark shape with the sky above it, appearing only at the
+      // heights where the eye is just under the sheet and only at the angles
+      // that look along it (2026-11-28: eye 2.4 cm under the surface, the top
+      // of the frame's soil 5-8 cm away, every one of those fragments inside
+      // near = 0.1). Half the burial depth keeps the clip inside the soil, so
+      // the underside above the eye is drawn; deeper than about a fifth of a
+      // metre the ordinary plane is already inside the soil and this is the
+      // same number it was.
+      const burialM = Math.max(0, nearPole ? surfaceY - this.camera.position.y : -radialAlt);
+      const soilNear = eyeUnder
+        ? THREE.MathUtils.clamp(burialM * 0.5, 0.004, horizonNear)
+        : horizonNear;
       if (
         Math.abs(this.camera.far - horizonFar) > 1 ||
-        Math.abs(this.camera.near - horizonNear) > 0.01
+        Math.abs(this.camera.near - soilNear) > 0.0005
       ) {
         this.camera.far = horizonFar;
-        this.camera.near = horizonNear;
+        this.camera.near = soilNear;
         this.camera.updateProjectionMatrix();
       }
       const airTarget = airDensityAt(this.eyeAltitudeM);
@@ -1351,9 +1462,39 @@ export class EnvironmentRenderer {
       this.airDensity += (airTarget - this.airDensity) * Math.min(1, dt * 4);
       const skyAir = this.sky.material.uniforms;
       if (skyAir.uAirDensity) skyAir.uAirDensity.value = this.airDensity;
+      // The orbit is vacuum whatever the eased air column still holds: the dome
+      // must not paint its below-horizon ground there.
+      if (skyAir.uInSpace) skyAir.uInSpace.value = this.planetViewActive ? 1 : 0;
       if (skyAir.uCloudAbove) {
+        // Below the deck the sky's cloud is the dome's picture of it; above the
+        // deck the eye looks down on the shell itself. The hand-over is at the
+        // deck's top (see `cloudCoverAbove`), so there is no altitude at which
+        // both pictures are off - which is what made zooming out show a cloudless
+        // sky between about 1.5 km and 2.5 km.
         skyAir.uCloudAbove.value = cloudCoverAbove(this.eyeAltitudeM);
       }
+      // The eye's offset from the body's centre, and the deck's radius: the dome
+      // intersects each view ray with the deck shell and samples the cloud field
+      // in the same body-centred frame the shell itself uses, so the cloud that
+      // is overhead from the ground is the cloud that is over that ground from
+      // above it.
+      if (skyAir.uCloudEye) {
+        skyAir.uCloudEye.value.set(
+          this.camera.position.x,
+          this.camera.position.y + this.planetRadiusM,
+          this.camera.position.z,
+        );
+      }
+      if (skyAir.uCloudDeckRadius) {
+        skyAir.uCloudDeckRadius.value = this.planetRadiusM + CLOUD_SHELL_ALTITUDE_M;
+      }
+      // The ground's cloud shadow cuts the same field at the same threshold the
+      // deck does, so a shadow lies under a cloud and nowhere else.
+      const soilCloud = getGroundShader(this.groundMaterial)?.uniforms;
+      if (soilCloud?.uCloudCover) soilCloud.uCloudCover.value = this.cloudCoverage();
+      // Same clock as the dome's `uCloudTime` above and the deck's `setTime`: one
+      // number for the whole cloud system, shadow included.
+      if (soilCloud?.uCloudTime) soilCloud.uCloudTime.value = this.elapsedSeconds;
       // The planet's limb, in dome coordinates: from the eye the horizon dips
       // by arccos(R / (R + altitude)), and that dip is where the last of the
       // air is seen edge-on and glows. From the soil it is zero: the edge of the
@@ -1397,20 +1538,66 @@ export class EnvironmentRenderer {
         groundUniforms.uEyeUnderGround.value = eyeBuried ? 1 : 0;
       }
       this.updatePlanetBodyVisibility(eyeBuried);
+      // Following the eye is not visibility: it rebuilds the block, so it is a
+      // step of its own in the frame order rather than something the planet
+      // body's visibility switch happens to do.
+      this.followCrust();
       // The planet's own face at orbital range. The soil shader is a plot
       // shader - from 50 km up it averages into one brown disc - so above the
       // altitude where the play patch is subpixel a shell paints the world's
       // provinces, terminator and air instead (see environment/orbitalShell).
+      // Air and cloud shells: lit and coloured from the same sky and sun the
+      // dome and the ground use, so the body's limb and deck agree with the sky
+      // the player is standing under.
+      if (this.atmosphereShell) {
+        this.atmosphereShell.setColors(this.sky.horizonColor, this.sky.zenithColor);
+        this.atmosphereShell.setLighting(
+          this.bodies.sunDir,
+          this.sunLight.color,
+          this.sunLight.intensity,
+        );
+        this.atmosphereShell.setFade(
+          eyeBuried ? 0 : atmosphereShellFadeForAltitude(this.eyeAltitudeM),
+        );
+      }
+      if (this.cloudShell) {
+        this.cloudShell.setLighting(
+          this.bodies.sunDir,
+          this.sunLight.color,
+          this.sunLight.intensity,
+        );
+        this.cloudShell.setHorizon(this.sky.horizonColor);
+        // The deck the player sees from below is the same field, drifting on the
+        // same clock; a still deck from orbit is a painted texture.
+        this.cloudShell.setTime(this.elapsedSeconds);
+        // Only from above it. Below the deck the sky's cloud is the dome's
+        // picture of the same field; the shell itself is a 2.4 km sphere that the
+        // ground camera's far plane cuts away and that paints over the ground
+        // when it is a few hundred metres overhead, which is a ceiling, not a
+        // sky.
+        this.cloudShell.mesh.visible = this.eyeAltitudeM > 3_000;
+        // The same weather term the dome's overcast uses, with the clear-air
+        // deck the dome always carries as its floor. This is the one cloud
+        // number: the shell, the veil on the orbital face and the dome's own
+        // picture all cut the same field at the same place, so a clear patch of
+        // sky is clear from below and from orbit.
+        this.cloudShell.setCoverage(this.cloudCoverage());
+      }
       if (this.orbitalShell) {
         this.orbitalShell.setSunDir(this.bodies.sunDir);
         this.orbitalShell.setTime(this.elapsedSeconds);
-        // The weather's own cloudiness, the same number that thickens the sky's
-        // overcast: orbit shows the sky the player is standing under, so a clear
-        // day has no veil on the disc at all.
-        this.orbitalShell.setCloudCover(
-          THREE.MathUtils.clamp((1 - this.lightMultiplier) * 1.3, 0, 1),
-        );
+        // The deck's own coverage, not a second law: the veil on the disc is the
+        // cloud the player is standing under, so it cannot be cloudy overhead
+        // and clear from above.
+        this.orbitalShell.setCloudCover(this.cloudCoverage());
         this.orbitalShell.setFade(eyeBuried ? 0 : orbitalShellFadeForAltitude(this.eyeAltitudeM));
+        // The earth's body is a plot surface, and a plot surface has to stay
+        // readable at night for the player standing on it: it never goes dark.
+        // From orbit that same rule paints a sunlit brown ball at any hour - the
+        // whole reason planet view looked daylit at midnight - and it is the
+        // sphere the orbital face is drawn around. Once the shell is the face,
+        // the crust is behind it and must not draw over the terminator.
+
         // The coarse far sea is only worth building once the shell starts to
         // cover the real world; before that the ocean dome is what is on screen.
         // The mask is baked terrain, not a per-frame effect, and the shell
@@ -1744,6 +1931,7 @@ export class EnvironmentRenderer {
           sunDir: this.bodies.sunDir,
           sunColor: this.sunLight.color,
           skyColor: this.sky.horizonColor,
+          skyZenith: this.sky.zenithColor,
           atmosphere: this.atmosphere,
         });
         const cave = this.undergroundWaterMesh;
@@ -1754,6 +1942,7 @@ export class EnvironmentRenderer {
             sunDir: this.bodies.sunDir,
             sunColor: this.sunLight.color,
             skyColor: this.sky.horizonColor,
+            skyZenith: this.sky.zenithColor,
             atmosphere: this.atmosphere,
           });
         }
@@ -1770,6 +1959,7 @@ export class EnvironmentRenderer {
       (uniforms.uSunDir.value as THREE.Vector3).copy(this.bodies.sunDir);
       (uniforms.uSunColor.value as THREE.Color).copy(this.sunLight.color);
       (uniforms.uSkyColor.value as THREE.Color).copy(this.sky.horizonColor);
+      (uniforms.uSkyZenith.value as THREE.Color).copy(this.sky.zenithColor);
     }
     // The planet-wide sea is the same water and must be lit like it: without
     // this its waves would stand still and it would keep noon's colour after
@@ -1780,6 +1970,7 @@ export class EnvironmentRenderer {
       (uniforms.uSunDir.value as THREE.Vector3).copy(this.bodies.sunDir);
       (uniforms.uSunColor.value as THREE.Color).copy(this.sunLight.color);
       (uniforms.uSkyColor.value as THREE.Color).copy(this.sky.horizonColor);
+      (uniforms.uSkyZenith.value as THREE.Color).copy(this.sky.zenithColor);
       // The sea's wave trains retire by distance, and how far that is depends on
       // how high the eye is: a sixty-metre eye resolves a ripple for a few
       // hundred metres, a two-kilometre one for kilometres. Nothing wrote this
@@ -1840,18 +2031,58 @@ export class EnvironmentRenderer {
     // shell appeared. Only soil can hide it now; the ring is still a surface-
     // view detail and gives way to the whole globe at planet scale.
     globe.visible = !this.eyeUnderSoil;
+    // The ring is a metre-scale seam closure: 1,948 radial spokes from the play
+    // disc's rim out to 20 km. From orbit those spokes are far below a pixel and
+    // alias into a starburst, while the ring's own browner shading paints a
+    // disc that is not there. Above the altitude where the globe can stand on
+    // its own, give way to it.
+    const ringFade = this.planetViewActive
+      ? 1
+      : THREE.MathUtils.smoothstep(
+          this.eyeAltitudeM,
+          HORIZON_RING_FADE_START_M,
+          HORIZON_RING_FADE_END_M,
+        );
+    const groundUniforms = getGroundShader(this.groundMaterial)?.uniforms;
+    if (groundUniforms?.uRingFade) groundUniforms.uRingFade.value = ringFade;
+    // Bake the field's own normals once the relief parameters exist. This is the
+    // sub-facet detail the icosphere cannot carry, not a second terrain.
+    if (this.reliefParams && !this.reliefNormalCube) {
+      this.reliefNormalCube = createReliefNormalCube(this.reliefParams, this.planetRadiusM);
+    }
+    if (groundUniforms?.uPlanetNormalCube && this.reliefNormalCube) {
+      groundUniforms.uPlanetNormalCube.value = this.reliefNormalCube;
+      if (groundUniforms.uPlanetNormalAvailable) groundUniforms.uPlanetNormalAvailable.value = 1;
+    }
+    const ringShown = ringFade < 0.999;
     if (this.horizonRing) {
-      this.horizonRing.visible = !this.eyeUnderSoil && !this.planetViewActive;
+      this.horizonRing.visible = !this.eyeUnderSoil && !this.planetViewActive && ringShown;
     }
     // The globe's coarsest triangles span more than the play cap, so at ground
     // level one can bridge overhead as a brown ceiling. Cut them out under the
     // fine ring; planet view has no ring and needs the complete globe.
-    const farCut = getGroundShader(this.groundMaterial)?.uniforms?.uFarReliefCutRadius;
+    //
+    // The cut must end exactly when the ring starts fading, not when it is gone:
+    // a dithered ring is holes, and holes over a cut globe were sky - the terrain
+    // broke into white speckles during the climb. Releasing the cut at the fade's
+    // start lets the globe sit *under* the dissolving ring, so the two terrains
+    // cross-fade instead of the ground tearing open.
+    const farCut = groundUniforms?.uFarReliefCutRadius;
     if (farCut) {
-      farCut.value = this.horizonRing && !this.planetViewActive ? FAR_RELIEF_CUT_M : 0;
+      farCut.value =
+        this.horizonRing && !this.planetViewActive && ringFade <= 0 ? FAR_RELIEF_CUT_M : 0;
     }
     for (const mesh of this.terrainMeshes) {
-      mesh.visible = !this.eyeUnderSoil && !this.planetViewActive;
+      // The ground stays drawn under the soil. It used to be hidden outright
+      // while the eye was buried, which took the surface away from a camera
+      // standing inside the earth: what was left was the sky dome's inside and
+      // the earth body's wall, a brown band across the bottom of a dark frame.
+      // The soil shader already has the view from inside the earth (its
+      // `uEyeUnderGround` branch) and the camera-centred near-side cut, which
+      // drops the pit-facing cap of a hand-sized bubble around the eye - so the
+      // surface reads as the roof and walls of the space the eye is in, and the
+      // roots stay visible through the cut. Planet view still hides the cap.
+      mesh.visible = !this.planetViewActive;
     }
     // The terrain is world-fixed. It used to be turned by the hour, but only
     // the far levels and the shell were turned: the authored six-kilometre
@@ -1862,6 +2093,8 @@ export class EnvironmentRenderer {
     // one surface; rotating the ground as well is what made the seam.
     this.planetSpinRad = 0;
     if (this.farReliefMesh) this.farReliefMesh.rotation.y = this.planetSpinRad;
+    const spinUniform = getGroundShader(this.groundMaterial)?.uniforms?.uPlanetSpin;
+    if (spinUniform) spinUniform.value = this.planetSpinRad;
     if (this.planetSea) this.planetSea.mesh.rotation.y = this.planetSpinRad;
     if (this.orbitalShell) this.orbitalShell.mesh.rotation.y = this.planetSpinRad;
     if (this.moonBody) {
@@ -1974,6 +2207,40 @@ export class EnvironmentRenderer {
     // The arch stands on the skin, so it is scenery of the surface: a buried
     // eye is inside the earth and sees none of it.
     if (this.terrainVolume) this.terrainVolume.visible = !eyeUnder;
+    // The crust block is the opposite case: it is the earth a buried eye stands
+    // in, so it is drawn while the eye is under the surface, which is the whole
+    // reason it exists. It must not be drawn from above it - the block's lid is
+    // 14 m down, but anywhere the ground sheet has a gap (the Root Sight cut, a
+    // near-plane clip, an LOD seam) it showed as a hard-edged brown patch in a
+    // corner of the frame, which read exactly like the ground failing to draw
+    // over the earth beneath it.
+    if (this.crustVolume) this.crustVolume.visible = !this.planetViewActive && eyeUnder;
+  }
+
+  /**
+   * Move the crust block with the eye.
+   *
+   * The block is one square of ground, so it is only the earth under the eye
+   * while the eye stays inside it. This rebuilds it where the eye has gone, and
+   * only when `crustNeedsRebuild` says the ground under the eye has changed by
+   * enough to matter - a quarter of the block's width of travel, not every
+   * metre. The build is the only cost: 6.3 ms for the shipped 30 m block at its
+   * 0.6 m cell (10.8 ms at 0.5 m, measured in the client 2026-11-28), so
+   * following spends one frame's spare time every few strides instead of every
+   * frame. Planet view skips it, because the block is not drawn there.
+   */
+  private followCrust(): void {
+    const mesh = this.crustVolume;
+    const params = this.crustParams;
+    const ground = this.crustGround;
+    const soil = this.crustSoil;
+    if (!mesh || !params || !ground || !soil || this.planetViewActive) return;
+    const eye = this.camera.position;
+    if (!crustNeedsRebuild(this.crustCentreX, this.crustCentreZ, eye.x, eye.z, params)) return;
+    const vertices = rebuildCrustVolumeMesh(mesh, params, ground, eye.x, eye.z, soil);
+    if (vertices === null) return;
+    this.crustCentreX = eye.x;
+    this.crustCentreZ = eye.z;
   }
 
   /**
@@ -2138,6 +2405,8 @@ export class EnvironmentRenderer {
       ambientIntensity: ambient.intensity,
       lightMultiplier: this.lightMultiplier,
       sunOrbitalDistance: this.config.sunOrbitalDistance,
+      // In orbit the globe is lit by the real sun, not by the ground's beam.
+      planetView: this.planetViewActive,
     });
   }
 
@@ -2390,6 +2659,12 @@ export class EnvironmentRenderer {
       this.terrainVolume.geometry.dispose();
       (this.terrainVolume.material as THREE.Material).dispose();
       this.terrainVolume = null;
+    }
+    if (this.crustVolume) {
+      this.scene.remove(this.crustVolume);
+      this.crustVolume.geometry.dispose();
+      (this.crustVolume.material as THREE.Material).dispose();
+      this.crustVolume = null;
     }
     if (this.cavityBowl) {
       this.scene.remove(this.cavityBowl);

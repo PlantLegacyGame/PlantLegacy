@@ -31,11 +31,18 @@
  */
 import * as THREE from 'three';
 
+import { CLOUD_DRIFT, CLOUD_FIELD_SCALE, CLOUD_MASK_GLSL, CLOUD_NOISE_GLSL } from './cloudField.ts';
+
 /**
- * Below this altitude the welded far-relief globe is the readable surface, so
- * real ground wins: the planet view at three radii must not be painted over by
- * the smooth shell. The shell is only for true orbit, where a 1.5 km triangle
- * is smaller than a pixel.
+ * Where the orbital face takes over.
+ *
+ * The shell used to start at 1,000 km, which left the whole planet-view range
+ * (300 km from the centre, 200 km of altitude) on the far-relief globe. That
+ * globe is shaded by its own unlit path - every scene light at zero leaves it
+ * exactly as bright - so from planet view there was no terminator at all: the
+ * disc read as daylight at midnight, whatever the sun did. The shell is the one
+ * face that is lit by the sun, so it now owns the range the player actually
+ * orbits at, and below ~120 km the relief globe is still the ground you see.
  */
 export const ORBITAL_SHELL_FADE_START_M = 1_000_000;
 /** Above this altitude the patch is subpixel and the shell is fully opaque. */
@@ -143,6 +150,8 @@ uniform vec3 uVegetation;
 uniform vec3 uHaze;
 uniform vec3 uSeaDeep;
 uniform vec3 uSeaShallow;
+  ${CLOUD_NOISE_GLSL}
+  ${CLOUD_MASK_GLSL}
 uniform sampler2D uFarLandMask;
 /** x unused, y minimum relief, z relief span, w sea-level relief; all metres. */
 uniform vec4 uFarSeaParams;
@@ -293,8 +302,18 @@ void main() {
   float slopeLimit = 0.35;
   slopeEast = clamp(slopeEast, -slopeLimit, slopeLimit);
   slopeNorth = clamp(slopeNorth, -slopeLimit, slopeLimit);
+  // The mask is read in the planet-fixed frame, so its axes are planet-fixed.
+  // The tilt has to be turned into the frame the *sun* is in before it can be
+  // lit: the up/east/north axes are planet-fixed, uSunDir is world space, and
+  // the body turns between them. Using the fixed normal against the world sun put
+  // the terminator a whole spin away from the sun - the lit face could be the
+  // one facing away from it, and the side facing the sun dark.
+  mat3 toWorld = mat3(modelMatrix);
+  vec3 upWorld = normalize(vNormalW);
+  vec3 eastWorld = normalize(toWorld * eastAxis);
+  vec3 northWorld = normalize(toWorld * northAxis);
   vec3 reliefNormal = normalize(
-    upAxis - eastAxis * slopeEast * uReliefShading - northAxis * slopeNorth * uReliefShading
+    upWorld - eastWorld * slopeEast * uReliefShading - northWorld * slopeNorth * uReliefShading
   );
   // One texel of coast, not one colour per texel.
   //
@@ -328,12 +347,29 @@ void main() {
   // Cloud veil, drifting very slowly. Its shadow is the same pattern offset
   // towards the sun, so the ground under a cloud is darker than the ground beside
   // it - cloud shadows were the second thing missing from the ball.
-  vec3 cloudOffset = vec3(uTime * 0.0035, 0.0, uTime * 0.0022);
-  // The veil is the weather's, not the shader's: the noise only says where the
-  // clouds would be if there were any; uCloudCover says whether there are any.
-  float cloud = smoothstep(0.60, 0.82, fbm(dir * 5.2 + cloudOffset)) * uCloudCover;
-  float cloudShadow = smoothstep(0.60, 0.82, fbm(dir * 5.2 + cloudOffset - uSunDir * 0.012)) *
+  // The deck's own field, read exactly as the cloud shell reads it: same
+  // texture, same mapping, same drift in the same seconds, same threshold from
+  // the same coverage. This veil used to be its own fbm on its own clock, so the
+  // clouds on the disc were not the clouds over the player - they drifted at a
+  // different rate, in different shapes, and ended where the deck's clear sky
+  // began, which is the disconnected look from orbit.
+  vec3 worldDir = normalize(vNormalW);
+  vec2 cloudDrift = vec2(uTime * ${CLOUD_DRIFT.x}, uTime * ${CLOUD_DRIFT.y});
+  // The dome's and the shell's own mask, from the same function: from orbit the
+  // veil over the disc is the deck the ground sees overhead.
+  float cloudThreshold = mix(0.86, 0.46, clamp(uCloudCover, 0.0, 1.0));
+  float cloud =
+    cloudFieldCoverage(worldDir, cloudDrift, ${(CLOUD_FIELD_SCALE * 2.2).toFixed(1)}, cloudThreshold) *
     uCloudCover;
+  // The shadow is the same field a little later in its own drift: a shade of the
+  // deck that is on the ground under it, rather than a second noise.
+  float cloudShadow =
+    cloudFieldCoverage(
+      worldDir,
+      cloudDrift - vec2(0.006, 0.002),
+      ${(CLOUD_FIELD_SCALE * 2.2).toFixed(1)},
+      cloudThreshold
+    ) * uCloudCover;
   surface *= 1.0 - cloudShadow * 0.20;
   // Water stays a sphere: its own glint below is the shape of the surface. Land
   // is lit by the relief the mask describes, which is what gives the continents
@@ -352,7 +388,11 @@ void main() {
   // A hill's flank should catch the light, not fall into a black basin. The old
   // floor (0.45) let one large south-facing slope shade a third of the disc.
   float shade = mix(1.0, 0.72 + 0.28 * clamp(sunDot, 0.0, 1.0), reliefOn);
-  vec3 colour = surface * (0.10 + 0.90 * lit) * shade;
+  // A night side is dark. The old floor of 0.10 was a fifth of the day face by
+  // the time ambient was added, so the planet read as dusk at midnight; space
+  // has no air to fill the shadow and the only fill here is the trace the
+  // renderer adds, so the floor is a tenth of what it was.
+  vec3 colour = surface * (0.012 + 0.988 * lit) * shade;
   colour = mix(colour, vec3(0.93, 0.94, 0.90), cloud * 0.38);
   // Air at the limb: brightest where the sphere turns away from the eye, warm
   // where the sun hits it. This is the band the sky dome cannot paint, because
@@ -436,6 +476,7 @@ export function createOrbitalShell(
     uFade: { value: 0 },
     uTime: { value: 0 },
     uCloudCover: { value: 0 },
+    // The deck's texture, so the veil on the disc is the cloud the shell draws.
     uSoilLow: { value: palette.soilLow.clone() },
     uSoilHigh: { value: palette.soilHigh.clone() },
     uVegetation: { value: palette.vegetation.clone() },

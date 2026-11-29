@@ -25,6 +25,19 @@ import {
 } from './planetSurface.ts';
 import type { RootSightUniforms } from './rootSightUniforms.js';
 
+/**
+ * How thick the earth's body is at minimum, in metres.
+ *
+ * The configured `soil_depth_m` is the topsoil layer the strata and the roots
+ * live in - 1.6 m - and the body used to be exactly that thick, which is a sheet
+ * with a lid: a camera a couple of metres down was under the planet, looking at
+ * the body's underside from outside with the sky behind it. The free camera has
+ * no depth limit, so the crust is thick enough to hold the deepest burrow the
+ * config allows (12 m) with headroom under it, and every depth the game can put
+ * the eye at is inside earth rather than under it.
+ */
+export const SOIL_BODY_MIN_DEPTH_M = 20;
+
 export interface Ground {
   mesh: THREE.Mesh | null;
   material: THREE.MeshStandardMaterial;
@@ -434,6 +447,28 @@ export function createGround(
     shader.uniforms.uWaterTime = { value: 0 };
     shader.uniforms.uRainStrength = { value: 0 };
     shader.uniforms.uSnowCover = { value: 0 };
+    // The shadow is read from the same procedural field the sky draws, so the
+    // cloud overhead and the shadow it casts are one cloud. This is the deck's
+    // coverage, which is also the sky's threshold.
+    shader.uniforms.uCloudCover = { value: 0.5 };
+    // 1.5, not 0.7. The shader's dip is `mix(1.0, 0.42, cloud * strength)`, and
+    // at 0.7 a full cloud only reached 0.59 of the direct term - which the
+    // ground's own colour law turns into a tone shift you cannot see. At 1.5 a
+    // full cloud reaches the floor, so the shade is as deep as it was authored
+    // to be and still only multiplies the sun's share, never the sky fill.
+    shader.uniforms.uCloudShadowStrength = { value: 1.5 };
+    // The sky's clock, so the shadow of a cloud moves when the cloud does.
+    shader.uniforms.uCloudTime = { value: 0 };
+    // The globe's relief normals are baked by EnvironmentRenderer once the
+    // planet's relief parameters exist; until then the shader must keep the
+    // geometry normals rather than sample an empty cube.
+    shader.uniforms.uPlanetNormalCube = { value: null };
+    // Hillshade exaggeration of the field's own slope, not a different terrain.
+    shader.uniforms.uPlanetNormalStrength = { value: 3 };
+    shader.uniforms.uPlanetNormalAvailable = { value: 0 };
+    shader.uniforms.uPlanetSpin = { value: 0 };
+    // 0 = ring fully drawn, 1 = fully faded. Set from the eye's altitude.
+    shader.uniforms.uRingFade = { value: 0 };
     shader.uniforms.uPlanetCenter = {
       value: new THREE.Vector3(0, -Math.max(planetRadius, 0), 0),
     };
@@ -528,17 +563,42 @@ export function createGround(
           soilUniforms.uRootSightRadius.value,
           soilUniforms.uRootSightApertureRadius.value,
         );
-        const bodyDepthM = Math.max(config.soilDepthM, cavityDepthM(widestMouthM) + 0.6);
+        //
+        // The body is twenty metres thick, not the 1.6 m topsoil layer: the
+        // camera flies free under the surface, and an eye below the underside is
+        // under the planet, where the shader has no earth left to be inside of.
+        // Twenty covers the deepest burrow the config allows (12 m) and the
+        // headroom under it, so every depth the game can put the eye at stays
+        // inside the body. `getSoilBodyDepthM` clamps the burrow to this.
+        const bodyDepthM = Math.max(
+          config.soilDepthM,
+          cavityDepthM(widestMouthM) + 0.6,
+          SOIL_BODY_MIN_DEPTH_M,
+        );
+        // The body spans what the play disc spans, not the fine patch's square.
+        // It was `min(180, patchRadiusM * 2)`, a 176 m square sitting at the
+        // world's centre: every eye past its rim was standing outside the earth,
+        // so a metre under the surface it saw the sky dome's dark inside with the
+        // slab's distant wall as a brown band across the bottom of the frame -
+        // exactly the band a camera underground kept reporting. The play disc is
+        // the ground the player can reach, and its rim is already buried in the
+        // globe, so the earth has to reach it minus the same inset.
+        const bodyRadiusM = Math.max(20, config.terrainRadius) - SOIL_SLAB_INSET_M;
+        const bodyExtentM = bodyRadiusM * 2;
         const slab = createSoilSlab({
           radius: planetRadius,
           field: getTerrainParams(),
           material,
-          segments: Math.max(16, Math.round(config.terrainMeshSubdivisions * 0.75)),
-          // Inside the fine patch's own square, and a centimetre under its surface:
-          // at the seam, a wall's top edge is a cut through the strata. See
-          // SOIL_SLAB_INSET_M.
-          extentM:
-            Math.min(180, Math.max(20, getTerrainParams().patchRadiusM) * 2) - SOIL_SLAB_INSET_M,
+          // Three-metre cells around the wall: the body has to read as earth seen
+          // from inside it and in cross-section at the rim, and its walls are what
+          // a buried eye looks at. The fine surface keeps its own two-metre disc.
+          segments: Math.max(64, Math.min(2048, Math.round((Math.PI * 2 * bodyRadiusM) / 3))),
+          // A centimetre under the surface: at the seam, a wall's top edge is a cut
+          // through the strata. See SOIL_SLAB_INSET_M.
+          extentM: bodyExtentM,
+          // Round, because the ground it fills is the play disc: a square body of
+          // this width would stand its corners 250 m outside the ground's rim.
+          discRadiusM: bodyRadiusM,
           skinM: TERRAIN_SKIN_M - SOIL_SLAB_SINK_M,
           depthM: Math.max(0.2, bodyDepthM),
           // No hole: the underside now sits below the deepest floor the bowl can

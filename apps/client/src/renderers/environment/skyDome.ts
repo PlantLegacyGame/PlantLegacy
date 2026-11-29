@@ -7,6 +7,7 @@
  */
 import * as THREE from 'three';
 import type { RenderConfig } from '../../config/clientConfig.js';
+import { CLOUD_DRIFT, CLOUD_FIELD_SCALE, CLOUD_MASK_GLSL, CLOUD_NOISE_GLSL } from './cloudField.ts';
 
 export interface SkyDome {
   mesh: THREE.Mesh;
@@ -27,6 +28,8 @@ const SKY_VERTEX_SHADER = /* glsl */ `
 `;
 
 const SKY_FRAGMENT_SHADER = /* glsl */ `
+  ${CLOUD_NOISE_GLSL}
+  ${CLOUD_MASK_GLSL}
   varying vec3 vDirection;
   uniform vec3 uZenithColor;
   uniform vec3 uHorizonColor;
@@ -59,13 +62,27 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
   // The sky IS that column glowing, so it dims to space as the eye climbs into
   // thinner air; the fog on the ground reads the same number.
   uniform float uAirDensity;
+  // 1 while the eye is in orbit rather than under the sky. Out here there is no
+  // air below the eye to paint: the body is drawn as geometry, and a ground
+  // wash from this dome is a dark slab across the frame whose edge follows the
+  // sphere's own triangulation.
+  uniform float uInSpace;
   // 0 below the cloud deck, 1 above it. The deck is a layer in the air, not a
   // picture on the sky, so it is not between the eye and the sky once crossed.
   uniform float uCloudAbove;
+  // Where the eye is relative to the body's centre, and the radius of the deck
+  // shell. The view ray is intersected with that shell, and the direction from
+  // the centre to the hit is the coordinate the deck samples its field at - so
+  // the cloud in the sky is the cloud over that piece of ground.
+  uniform vec3 uCloudEye;
+  uniform float uCloudDeckRadius;
   // Where the planet's own edge is in the dome, as a direction y: from the eye
   // the last air is seen along a tangent that dips below the astronomical
   // horizon by the curvature of the planet, and that is where the limb glows.
   uniform float uLimbY;
+  // Baked cumulus (R), cirrus (G) and erosion (B): see cloudField.ts. The sky
+  // reads it two or three times at different scales instead of evaluating three
+  // octaves of noise per pixel.
 
   float hash21(vec2 p) {
     p = fract(p * vec2(123.34, 456.21));
@@ -116,16 +133,22 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
 
   void main() {
     vec3 dir = normalize(vDirection);
-    // A buried eye is surrounded by soil, not by a sky that happens to be below
-    // the horizon. Keep the cone overhead open for the Root Sight aperture; all
-    // other directions are the inside of the earth. This also prevents the sky
-    // from leaking between the remaining detail patch and the hidden distant
-    // shells when the camera is underground.
-    if (uEyeUnderGround > 0.5 && dir.y < 0.35) {
-      gl_FragColor = vec4(uEarthColor, 1.0);
-      #include <colorspace_fragment>
-      return;
-    }
+    // The dome paints NO earth. A buried eye gets sky here, in every direction.
+    //
+    // It used to fill every direction below dir.y 0.35 with uEarthColor, on the
+    // reasoning that a buried eye is inside soil. What that actually draws is a
+    // flat unlit brown field with a hard elliptical edge where the fill stops -
+    // the band, which the player reports at some heights and angles and which
+    // vanishes as soon as the eye rises above the surface. Widening it to every
+    // direction made the band the whole screen (2026-11-28). A solid colour can
+    // never read as soil; the earth has to be geometry, and this dome is what
+    // shows through wherever that geometry does not cover. The uniform stays
+    // because the renderer still sets it and other passes may want it.
+    //
+    // uEarthColor is still used by the opening's own floor below (uEyeInPit):
+    // that eye is not inside earth, it is standing in the pit, and the pale air
+    // under its horizon reads as a sheet of sky lying along the bottom of the
+    // frame. That is a different case from this one and is not the band.
     // The eye in the opening is under the sheet too, and its sky overhead is
     // real: the mouth is open, so the cone above it must stay sky (R23). Its
     // half below the horizon is not - there is no air under the soil to paint -
@@ -184,14 +207,19 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
       // is the "bottom half is random colours" seen from a cloud deck.
       float below = clamp(-dir.y, 0.0, 1.0);
       vec3 ground = uHorizonColor * (1.0 - 0.45 * below);
-      sky = mix(space, ground, airShare);
+      // No ground share in vacuum. The share used to come from the air column
+      // alone, and in orbit it still painted the lower half of the sky a flat
+      // slate - the polygon that covered the frame at 400 km. Space gets the
+      // stars and the body's own geometry, nothing else.
+      float groundShare = uInSpace > 0.5 ? 0.0 : airShare;
+      sky = mix(space, ground, groundShare);
       // From altitude the lower half of the frame is still sky before a body
       // covers it. The old early return made it opaque ground at every height,
       // so half the stars vanished the moment the eye left the soil. Only the
       // share that has actually become air hides them; the planet mesh (drawn
       // in front of the dome) hides the rest.
       float lowStarSky = max(night, 1.0 - smoothstep(0.02, 0.35, air));
-      sky += starField(dir) * lowStarSky * (1.0 - airShare);
+      sky += starField(dir) * lowStarSky * (1.0 - groundShare);
       // This branch used to return here, before the solar and lunar discs. In
       // planet view the eye looks *down* at the body, so every ray that can see
       // a sun or moon beyond its limb has dir.y < 0 - and the bodies were
@@ -199,11 +227,26 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
       // discs now; the ground has already been mixed in above.
     } else {
     float h = clamp(dir.y, 0.0, 1.0);
-    float grad = pow(1.0 - h, 2.2);
+    // 2.2 kept the horizon colour over most of a standing player's view: at 15
+    // degrees up the mix was still three quarters haze, so the sky read as a
+    // beige wall instead of blue. 3.2 puts the zenith's blue at eye level and
+    // higher while leaving a thin band of air at the horizon.
+    float grad = pow(1.0 - h, 3.2);
     sky = mix(uZenithColor, uHorizonColor, grad);
 
     // Soft haze right at the horizon.
-    sky = mix(sky, uHorizonColor, (1.0 - smoothstep(0.0, 0.18, h)) * 0.35);
+    sky = mix(sky, uHorizonColor, (1.0 - smoothstep(0.0, 0.14, h)) * 0.28);
+
+    // The sky has a sun side. One horizon hue all the way round made noon read as
+    // a printed backdrop: the air toward the sun scatters warmer and brighter
+    // than the air away from it, and that difference is what says where the light
+    // is when the disc itself is behind you or out of frame. Scattering only - it
+    // fades out in vacuum and it never touches the below-horizon branch.
+    vec3 sunFlat = normalize(vec3(uSunDir.x, 0.0, uSunDir.z) + vec3(1e-4));
+    vec3 rayFlat = normalize(vec3(dir.x, 0.0, dir.z) + vec3(1e-4));
+    float towardSun = max(0.0, dot(rayFlat, sunFlat));
+    float lowBand = pow(1.0 - smoothstep(0.0, 0.42, h), 2.0);
+    sky += uSunColor * towardSun * lowBand * 0.05 * airShare * (0.4 + 0.6 * uSunWarmth);
 
     // Space above the atmosphere. During the day the sky colour still fills
     // the view; at night the high sky becomes the near-black of space while the
@@ -236,27 +279,62 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
     // drifts with time and the bands are layered at two scales, so it reads as
     // moving air rather than a still pattern; a storm raises the coverage and
     // lowers the ceiling into an overcast instead of only tinting the sky.
-    if (dir.y > 0.02) {
-      vec2 drift = vec2(uCloudTime * 0.010, uCloudTime * 0.004);
-      vec2 cloudUV = dir.xz / dir.y + drift;
+    if (dir.y > 0.0) {
       float storm = clamp(uStorm, 0.0, 1.0);
-      float clouds =
-        valueNoise2(cloudUV * 0.75) * 0.62 +
-        valueNoise2(cloudUV * 1.8 + drift * 1.7) * 0.26 +
-        valueNoise2(cloudUV * 4.3 - drift * 0.8) * 0.12;
-      // Clear air keeps only the high wisps; rain and storm fill the ceiling.
-      clouds = smoothstep(mix(0.70, 0.42, storm), mix(0.92, 0.62, storm), clouds);
-      float cloudFade = smoothstep(0.0, mix(0.28, 0.10, storm), dir.y);
-      vec3 cloudColor =
-        mix(uHorizonColor, vec3(1.0), 0.55 * (1.0 - storm)) *
-        (0.65 + 0.35 * clamp(uSunIntensity, 0.0, 1.0)) *
-        (1.0 - storm * 0.55);
+      // The deck's own sample coordinate: where this view ray crosses the deck
+      // shell, as a direction from the body's centre. It used to be a plane
+      // projection of the ray's own direction, which is a different field
+      // entirely from the one the shell draws - cloudy overhead from the ground,
+      // clear from above the same spot - and its scale was not the shell's
+      // either.
+      vec3 cloudDir = dir;
+      float rayB = dot(uCloudEye, dir);
+      float rayC = dot(uCloudEye, uCloudEye) - uCloudDeckRadius * uCloudDeckRadius;
+      float rayDisc = rayB * rayB - rayC;
+      if (rayDisc > 0.0) {
+        float rayT = -rayB - sqrt(rayDisc);
+        if (rayT > 0.0) cloudDir = normalize(uCloudEye + dir * rayT);
+      }
+      vec2 drift = vec2(uCloudTime * ${CLOUD_DRIFT.x}, uCloudTime * ${CLOUD_DRIFT.y});
+      // The very mask the deck shell draws, from the same function: same field,
+      // same scale, same drift, same threshold. The sky used to paint cumulus on
+      // a threshold of its own and add a cirrus layer the shell did not have, so
+      // the sky could be full of cloud while the deck over that same ground was
+      // empty - clouds overhead from below, clear water from above it.
+      float deckCoverage = 0.5 + 0.45 * storm;
+      float deckThreshold = mix(0.86, 0.46, deckCoverage);
+      float density = cloudFieldCoverage(
+        cloudDir,
+        drift,
+        ${(CLOUD_FIELD_SCALE * 2.2).toFixed(1)},
+        deckThreshold
+      );
+      float cloudFade = smoothstep(0.0, mix(0.30, 0.12, storm), dir.y);
+
+      // Clouds are lit, not tinted. The sunward side of a puff catches the
+      // light while its shadow side keeps the sky's fill, and the thin lit edge
+      // gets a silver rim - the cheap, in-shader part of what the bloom pass
+      // then makes glow.
+      vec3 sunFlat = normalize(vec3(uSunDir.x, 0.0, uSunDir.z) + vec3(1e-4));
+      vec3 dirFlat = normalize(vec3(dir.x, 0.0, dir.z) + vec3(1e-4));
+      float toSun = clamp(dot(dirFlat, sunFlat), 0.0, 1.0);
+      vec3 cloudShade =
+        mix(uHorizonColor * 0.50, uHorizonColor * 0.80, toSun) *
+        (0.60 + 0.40 * clamp(uSunIntensity, 0.0, 1.0));
+      vec3 cloudLit = mix(cloudShade, uSunColor * 1.15 + vec3(0.06), 0.55);
+      float lining = pow(toSun, 2.5) * pow(1.0 - density, 1.6) * 0.45;
+      vec3 cloudColor = mix(cloudShade, cloudLit, density) + uSunColor * lining;
+      cloudColor *= 1.0 - storm * 0.42;
       // Clouds are air. Above the shell there is none, and a deck drawn on the
       // dome over a planet seen from orbit is a white veil across the disc.
-      float coverage = mix(0.30, 0.95, storm) * (1.0 - night * 0.65) * airShare;
+      // Clear air still carries a real deck: at 0.34 the mask never reached
+      // full opacity and the clouds read as a thin veil over a gradient. 0.62
+      // gives them a body without turning a clear day overcast.
+      float coverage = 0.86 * (1.0 - night * 0.62) * airShare;
       // Once the eye is over the deck there is no cloud between it and the sky:
       // the bands belong to the air below, not to the dome.
-      sky = mix(sky, cloudColor, clouds * cloudFade * coverage * (1.0 - uCloudAbove));
+      float cloudMask = density * cloudFade * coverage;
+      sky = mix(sky, cloudColor, clamp(cloudMask, 0.0, 1.0) * (1.0 - uCloudAbove));
     }
 
     // Golden-hour scattering: a wide warm lobe around the sun plus a band lying
@@ -278,7 +356,16 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
     // of about half a degree with a sharp, anti-aliased edge, darkens it towards
     // that edge (limb darkening, and a warm chromosphere right at it) and keeps
     // the glare in the air *around* the disc where scattering actually puts it.
-    if (uSunDir.y > -0.1) {
+    // On the ground the sun is gated by the horizon, but not by a step: the old
+    // \`uSunDir.y > -0.1\` test switched the disc, its corona and its whole glare
+    // off in one frame as the sun crossed a fixed height, and the edge of that
+    // switch was a dead-straight horizontal line of light across the sky with
+    // nothing above it - the boxy cut-off around the sun. The gate is a fade over
+    // the last degrees above the horizon instead, so the light thins out the way
+    // air does. In space there is no horizon at all: the sun is a body and it is
+    // where it is.
+    float sunAbove = uInSpace > 0.5 ? 1.0 : smoothstep(-0.12, 0.05, uSunDir.y);
+    if (sunAbove > 0.002) {
       vec3 sunC = normalize(uSunDir);
       float sunAngle = acos(clamp(dot(dir, sunC), -1.0, 1.0));
       // Readable, not true-scale. At its real half a degree the sun is a tenth of
@@ -286,7 +373,13 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
       // size that says "sun" at a glance while staying a body with an edge.
       const float SUN_RADIUS = 0.034;
       float across = clamp(sunAngle / SUN_RADIUS, 0.0, 1.0);
-      float disc = 1.0 - smoothstep(0.94, 1.0, across);
+      // One screen pixel of edge, whatever the sun's size on screen: the disc
+      // used to end in a fixed fraction of its own radius, which is a smooth
+      // edge only while the sun is a fixed number of pixels wide. The dome is
+      // camera-centred, so it is - but the pixel derivative is the honest edge
+      // and it cannot break when the dome's radius or the FOV changes.
+      float edge = max(fwidth(sunAngle), 1e-4);
+      float disc = 1.0 - smoothstep(SUN_RADIUS - edge, SUN_RADIUS + edge, sunAngle);
       float mu = sqrt(max(0.0, 1.0 - across * across));
       float limb = 0.42 + 0.58 * pow(mu, 0.6);
       vec3 discColor = mix(uSunColor * vec3(1.0, 0.70, 0.48), uSunColor, limb);
@@ -297,8 +390,8 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
       float glare =
         (exp(-sunAngle * 130.0) * 0.55 + exp(-sunAngle * 16.0) * 0.11) * airGlow;
       float corona = exp(-sunAngle * 900.0) * 1.1;
-      sky += discColor * disc * limb * (2.4 + 0.8 * intensity);
-      sky += uSunColor * (glare * (0.55 + 0.45 * intensity) + corona);
+      sky += discColor * disc * limb * (2.4 + 0.8 * intensity) * sunAbove;
+      sky += uSunColor * (glare * (0.55 + 0.45 * intensity) + corona) * sunAbove;
     }
 
     // The lunar disc.
@@ -308,7 +401,13 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
     // sampled on that frame, so they stay put on the moon instead of swimming as
     // the sky turns; a dusty surface darkens to the limb, and the highlands catch
     // a little more light there than the maria do.
-    if (uMoonDir.y > -0.1) {
+    // The dome's moon is the disc a player standing *under* it looks up at: it is
+    // painted at full brightness, because from the ground the moon is behind the
+    // planet and therefore full. In orbit that same disc is a second moon - a
+    // bright white circle at the anti-solar point that reads as a second sun,
+    // while the sun itself is behind the camera. Out here the body drawn at 6R
+    // is the moon; this one is air.
+    if (uMoonDir.y > -0.1 && uInSpace < 0.5) {
       vec3 moonC = normalize(uMoonDir);
       float moonAngle = acos(clamp(dot(dir, moonC), -1.0, 1.0));
       const float MOON_RADIUS = 0.027;
@@ -342,6 +441,10 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
       sky += uMoonColor * moonGlow * moonShow;
     }
 
+    // A dome is the one surface with a gradient this large and this smooth, so
+    // it is where an 8-bit display bands first. One bit of noise, applied
+    // before the encode, costs nothing and removes the rings.
+    sky += (hash21(gl_FragCoord.xy) - 0.5) / 255.0;
     gl_FragColor = vec4(sky, 1.0);
     // Three.js uniforms are in linear working space; convert back to the
     // renderer's output color space so the sky is not displayed dark.
@@ -363,7 +466,9 @@ export function createSkyDome(
   moonDir: THREE.Vector3,
 ): SkyDome {
   const radius = Math.max(300, config.terrainRadius * 1.5);
-  const geometry = new THREE.SphereGeometry(radius, 32, 16);
+  // 64 x 32: at orbit the whole sky is this sphere's interior, and a coarser
+  // mesh drew the below-horizon boundary as long straight segments.
+  const geometry = new THREE.SphereGeometry(radius, 64, 32);
 
   const zenithColor = new THREE.Color(config.skyZenithDay);
   const horizonColor = new THREE.Color(config.skyHorizonDay);
@@ -391,7 +496,11 @@ export function createSkyDome(
       uStorm: { value: 0 },
       // Set every frame from the eye's altitude above the terrain.
       uAirDensity: { value: 1 },
+      // 1 in orbit: see the uniform's note. Set from the planet-view state.
+      uInSpace: { value: 0 },
       uCloudAbove: { value: 0 },
+      uCloudEye: { value: new THREE.Vector3(0, 0, 0) },
+      uCloudDeckRadius: { value: 1 },
       uLimbY: { value: 0 },
       // The earth tone as configured, not quartered. At a quarter it was #0e0a07
       // - black to any eye - and every patch of "ground" painted with it read as

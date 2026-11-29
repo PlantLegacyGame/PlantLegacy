@@ -8,7 +8,16 @@
  * edits buried between uniform assignments. These two functions take the stock
  * Three.js shader and return the soil shader; nothing else lives here.
  */
+
 import { CAVITY_CUT_OVERREACH } from '../cavity/profile.ts';
+import {
+  CLOUD_DRIFT,
+  CLOUD_FIELD_SCALE,
+  CLOUD_MASK_LITE_GLSL,
+  CLOUD_NOISE_GLSL,
+  CLOUD_SHADOW_CELL_SCALE,
+} from '../cloudField.ts';
+import { CLOUD_SHELL_ALTITUDE_M } from '../cloudShell.ts';
 
 /**
  * Radius of the air bubble the soil drops around a buried eye, in metres.
@@ -31,11 +40,11 @@ export function applySoilVertexShader(source: string): string {
   return source
     .replace(
       '#include <common>',
-      '#include <common>\nattribute float aSurfaceCut;\nattribute float aFarRelief;\nattribute float aSkirt;\nattribute vec3 aSkirtTop;\nvarying float vSurfaceCut;\nvarying float vFarRelief;\nvarying float vSoilSkirt;\nvarying vec3 vSoilWorldPos;\nvarying vec3 vSoilNormal;',
+      '#include <common>\nattribute float aSurfaceCut;\nattribute float aFarRelief;\nattribute float aRing;\nattribute float aSkirt;\nattribute vec3 aSkirtTop;\n// Baked curvature occlusion as an offset from neutral (0 = open sky). A\n// geometry that does not carry it reads the default 0, which is why this is an\n// offset and not an absolute value: the transition rings and the globe have no\n// attribute and must not come out black.\nattribute float aSoilAo;\nvarying float vSurfaceCut;\nvarying float vFarRelief;\nvarying float vRing;\nvarying float vSoilSkirt;\nvarying float vSoilAo;\nvarying vec3 vSoilWorldPos;\nvarying vec3 vSoilNormal;',
     )
     .replace(
       '#include <begin_vertex>',
-      '#include <begin_vertex>\nvSurfaceCut = aSurfaceCut;\nvFarRelief = aFarRelief;\nvSoilSkirt = aSkirt;\nvec3 soilActualWorld = (modelMatrix * vec4(position, 1.0)).xyz;\nvec3 soilSkirtTopWorld = (modelMatrix * vec4(aSkirtTop, 1.0)).xyz;\nvSoilWorldPos = mix(soilActualWorld, soilSkirtTopWorld, step(0.5, aSkirt));',
+      '#include <begin_vertex>\nvSurfaceCut = aSurfaceCut;\nvFarRelief = aFarRelief;\nvRing = aRing;\nvSoilSkirt = aSkirt;\nvSoilAo = aSoilAo;\nvec3 soilActualWorld = (modelMatrix * vec4(position, 1.0)).xyz;\nvec3 soilSkirtTopWorld = (modelMatrix * vec4(aSkirtTop, 1.0)).xyz;\nvSoilWorldPos = mix(soilActualWorld, soilSkirtTopWorld, step(0.5, aSkirt));',
     )
     .replace(
       '#include <beginnormal_vertex>',
@@ -45,20 +54,62 @@ export function applySoilVertexShader(source: string): string {
 
 export function applySoilFragmentShader(source: string, sources: SoilShaderSources): string {
   const { prelude: ATMOSPHERE_FRAGMENT_PRELUDE, apply: ATMOSPHERE_APPLY } = sources;
-  return source
-    .replace('#include <fog_pars_fragment>', ATMOSPHERE_FRAGMENT_PRELUDE)
-    .replace(
-      '#include <colorspace_fragment>',
-      `${ATMOSPHERE_APPLY}\n#include <colorspace_fragment>`,
-    )
-    .replace(
-      '#include <common>',
-      `#include <common>
+  return (
+    source
+      .replace('#include <fog_pars_fragment>', ATMOSPHERE_FRAGMENT_PRELUDE)
+      .replace(
+        '#include <colorspace_fragment>',
+        `${ATMOSPHERE_APPLY}\n#include <colorspace_fragment>`,
+      )
+      // The globe's normal is the terrain's, not its facets': the cube carries
+      // the field's own gradient, which is finer than any triangle on the body.
+      .replace(
+        '#include <normal_fragment_begin>',
+        `#include <normal_fragment_begin>
+if (uPlanetNormalAvailable > 0.5 && vFarRelief > 0.5 && uPlanetEnabled > 0.5) {
+  // World -> body frame (inverse of the spin), sample there, back to world.
+  float spinCos = cos(uPlanetSpin);
+  float spinSin = sin(uPlanetSpin);
+  vec3 spinWorld = normalize(vSoilWorldPos - uPlanetCenter);
+  vec3 planetDir = vec3(
+    spinCos * spinWorld.x - spinSin * spinWorld.z,
+    spinWorld.y,
+    spinSin * spinWorld.x + spinCos * spinWorld.z
+  );
+  // The field's real gradient, exaggerated by the strength: 650 m over 9 km is
+  // an eight-degree slope, true but nearly invisible from orbit, so the normal
+  // map is scaled the way a hillshade is. Structure and direction are the
+  // field's; only the depth reading is amplified, and no colour is invented.
+  vec3 reliefNormal = normalize(mix(planetDir, normalize(textureCube(uPlanetNormalCube, planetDir).xyz * 2.0 - 1.0), uPlanetNormalStrength));
+  vec3 worldNormal = vec3(
+    spinCos * reliefNormal.x + spinSin * reliefNormal.z,
+    reliefNormal.y,
+    -spinSin * reliefNormal.x + spinCos * reliefNormal.z
+  );
+  normal = normalize((viewMatrix * vec4(worldNormal, 0.0)).xyz);
+}`,
+      )
+      // The ring stops being drawn one hash cell at a time as the eye climbs; at
+      // four kilometres the pattern is finer than a pixel and cannot be seen.
+      .replace(
+        'void main() {',
+        `void main() {
+  if (vRing > 0.5 && fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) < uRingFade) discard;`,
+      )
+      .replace(
+        '#include <common>',
+        `#include <common>
+// Only the lite read: the soil never evaluates the full five-octave field, and
+// compiling it into this shader was half a kilobyte of dead GPU code.
+${CLOUD_NOISE_GLSL}
+${CLOUD_MASK_LITE_GLSL}
 varying vec3 vSoilWorldPos;
 varying vec3 vSoilNormal;
 varying float vSurfaceCut;
 varying float vFarRelief;
+varying float vRing;
 varying float vSoilSkirt;
+varying float vSoilAo;
 uniform float uFarReliefCutRadius;
 uniform float uRootSightProgress;
 uniform vec3 uRootSightCenter;
@@ -143,6 +194,27 @@ uniform float uPuddleDamp;
 uniform float uWaterTime;
 uniform float uRainStrength;
 uniform float uSnowCover;
+// The same baked cloud field the sky draws, sampled over the ground and offset
+// along the sun. One fetch, no shadow map, and the shadow the cloud casts and
+// the cloud the player sees are the same cloud.
+uniform float uCloudCover;
+uniform float uCloudShadowStrength;
+// The sky's own clock, not the water's: the shadow must drift at exactly the
+// rate the cloud overhead drifts, or the shade crawls across the ground while
+// the cloud it belongs to sits still.
+uniform float uCloudTime;
+// Screen-door fade of the metre-scale transition ring as the eye climbs. It is
+// discarded in a hash pattern instead of blended: the ring shares the opaque
+// ground material, so an alpha would need a second transparent pass over the
+// whole terrain, and a dither at four kilometres is invisible anyway.
+uniform float uRingFade;
+// The globe's real relief normals (planetReliefAt's gradient, baked to a cube).
+// A 1 km triangle cannot carry a 160 m hill; this can, and it adds no colour.
+uniform samplerCube uPlanetNormalCube;
+uniform float uPlanetNormalStrength;
+uniform float uPlanetNormalAvailable;
+// The globe spins about Y; the cube is baked in the body's own frame.
+uniform float uPlanetSpin;
 
 // --- Procedural soil -------------------------------------------------------
 // Every grain, clod and stone is generated from world position. There are no
@@ -213,9 +285,31 @@ float soilNoise3(vec3 x) {
 float soilFbm3(vec3 p) {
   float sum = 0.0;
   float amp = 0.5;
+  // Rotate before the FIRST sample too. Rotating only between octaves left the
+  // base octave on the world's own axes, and the macro colour fields are its
+  // cells: at 0.0028 per metre that is a 357 m cube, and three hundred metres of
+  // ground is a clearly visible square of slightly different brown with straight
+  // edges - the patch the player keeps reporting at the edge of the play disc,
+  // where the disc's own fine mottle stops and one cell of this lattice is the
+  // first thing past it. Oblique cells read as blotches of earth, not as a grid.
+  p = mat3(
+    0.00, 0.80, 0.60,
+    -0.80, 0.36, -0.48,
+    -0.60, -0.48, 0.64
+  ) * p;
   for (int i = 0; i < 3; i++) {
     sum += soilNoise3(p) * amp;
-    p *= 2.03;
+    // Rotate between octaves, do not just scale. Value noise lives on an
+    // axis-aligned lattice, and multiplying by the same scale put every octave on that same
+    // lattice: the cubic cells lined up and the sum came out as a regular grid
+    // of identical blobs across the whole plain - the "tiling" that repeated
+    // everywhere the same motif. A fixed rotation per octave makes the three
+    // lattices disagree, so the sum reads as ground rather than as a tile.
+    p = mat3(
+      0.00, 0.80, 0.60,
+      -0.80, 0.36, -0.48,
+      -0.60, -0.48, 0.64
+    ) * p * 2.03;
     amp *= 0.5;
   }
   return sum;
@@ -274,10 +368,10 @@ vec3 soilBumpNormal(vec3 normal, vec2 uv, float strength) {
   return normalize(normal + vec3(dx, 0.0, dz) * strength);
 }
 `,
-    )
-    .replace(
-      '#include <colorspace_fragment>',
-      `#include <colorspace_fragment>
+      )
+      .replace(
+        '#include <colorspace_fragment>',
+        `#include <colorspace_fragment>
   // T02 Root Sight cutaway: the earth peels back along the subterranean root
   // system. Each underground node contributes an envelope sphere and the whole
   // set is fused with a smooth minimum, so the opening follows branching root
@@ -329,7 +423,16 @@ vec3 soilBumpNormal(vec3 normal, vec2 uv, float strength) {
   // is now the pit-facing cap of the same bubble: everything from the eye toward
   // the opening goes, and the small crescent behind the eye - which is the eye's
   // own side of the wall, never between it and the roots - stays.
-  if (eyeIsUnder && uRootSightEyeInPit < 0.5) {
+  //
+  // And it only runs while the cavity is open. The cut exists to reveal the
+  // pit; with Root Sight shut there is no pit to reveal, and the ball it drops
+  // out of the ground is a hole with the sky behind it. That hole was the band
+  // (2026-11-28): an eye two centimetres under the surface looks *along* the
+  // sheet, so the sheet crosses this 0.45 m ball over a large solid angle - the
+  // ground ahead vanished and what was left stood as a dark band with a faceted
+  // edge against the sky. Measured at the reported pose: eye y 1.716, surface
+  // 1.740, and the frame was sky above a hard-edged dark band.
+  if (eyeIsUnder && uRootSightEyeInPit < 0.5 && uRootSightProgress > 0.01) {
     vec3 fromEye = vSoilWorldPos - uRootSightCamera;
     float nearLen = length(fromEye);
     vec3 toPit = uRootSightApertureCenter - uRootSightCamera;
@@ -631,25 +734,36 @@ vec3 soilBumpNormal(vec3 normal, vec2 uv, float strength) {
   // The dry provinces are deliberately gentle: they are a change of soil, not a
   // second palette fighting the first, and 0.14 keeps them a tone apart.
   float province = soilFbm3(soilField * 0.00055 + vec3(71.3, 17.2, 5.1));
-  dynamicSoil = mix(dynamicSoil, uSoilClodLiftColor, smoothstep(0.5, 0.72, province) * 0.14);
+  dynamicSoil = mix(dynamicSoil, uSoilClodLiftColor, smoothstep(0.5, 0.72, province) * 0.2);
+  // A second, independent province field, darker and cooler. One pale crust at
+  // 0.14 was all the variation the plain had past the clods, so a hillside from
+  // forty metres read as one flat brown; a warm rise and a damp basin a few
+  // hundred metres apart give the ground its own light and shade at that range.
+  float basin = soilFbm3(soilField * 0.0011 + vec3(9.7, 43.1, 27.8));
+  dynamicSoil = mix(dynamicSoil, uSoilWetColor, smoothstep(0.56, 0.78, basin) * 0.16);
 
   // Bedding and erosion (AG 3.2.6). Sediment is laid in near-horizontal layers,
   // so a cut through it shows bands that follow the contours - which is why this
   // is keyed to world height and not to a texture. Two things keep it from
   // reading as a contour map: it is only drawn on exposed slopes, and the band
   // height is warped by noise so no layer is perfectly flat.
-  float slopeCut = 1.0 - smoothstep(0.55, 0.95, abs(vSoilNormal.y));
+  // A cut face, not merely ground that is not level. The old band (0.55..0.95)
+  // started at a 30-degree slope, and the play area's own swells are inside it:
+  // the bedding seams and gullies were drawn across open ground as bands of dark
+  // earth - the "ripples" and the fur-like lines a player sees while walking.
+  // A section is what shows strata, so the gate now wants a real face.
+  float slopeCut = 1.0 - smoothstep(0.30, 0.62, abs(vSoilNormal.y));
   float strataPhase = vSoilWorldPos.y * 0.21 + soilFbm3(soilDetail * 0.05) * 2.2;
   float strataSeam = smoothstep(0.3, 0.5, abs(fract(strataPhase) - 0.5));
   // A band 4.8 m apart is still finer than a pixel at 300 m; it fades with the
   // footprint like every other detail, and never reaches more than a step of the
   // palette because rock and dirt here are the same earth.
   float strataFade = (1.0 - smoothstep(0.25, 1.2, footprint)) * patchFade;
-  dynamicSoil *= mix(1.0, 0.8, strataSeam * slopeCut * strataFade * 0.65);
+  dynamicSoil *= mix(1.0, 0.86, strataSeam * slopeCut * strataFade * 0.5);
   // Erosion: water leaves channels down a slope, so the darkening is stretched
   // along the fall line rather than being round blobs.
   float gully = 1.0 - smoothstep(0.0, 0.075, abs(soilFbm3(soilDetail * 0.085 + vec3(13.1, 7.7, 4.3)) - 0.47));
-  dynamicSoil *= mix(1.0, 0.84, gully * slopeCut * patchFade * 0.55);
+  dynamicSoil *= mix(1.0, 0.9, gully * slopeCut * patchFade * 0.4);
 
   dynamicSoil = mix(dynamicSoil, uSoilMineralColor, mineralNoise * uSoilGrainStrength + tileMinerals * uSoilMineralStrength);
 
@@ -726,7 +840,23 @@ vec3 soilBumpNormal(vec3 normal, vec2 uv, float strength) {
   // every slope and left the terrain looking flat no matter how it was lit.
   vec3 nightFill = uGroundSkyColor * uGroundSkyIntensity;
   vec3 dayFill = uSunColor * uGroundSkyIntensity * 2.4 + nightFill;
-  vec3 skyFill = mix(nightFill, dayFill, daylight) * (0.35 + 0.65 * upness);
+  // How much of that fill the ground is allowed to keep.
+  //
+  // The fill exists so a player can read their own ground at night: at 0.03 of
+  // the sky colour underfoot it is the difference between a dark field and a
+  // black hole in front of the plant. The same term, seen from orbit, is the
+  // *whole* night side glowing: the globe is one surface, every patch of it
+  // contributes its fill, and a body 200 km below the eye came out brown at
+  // 22:00 with the sun behind it. Space has no air above it to justify a fill,
+  // and the terminator is already in \`daylight\`, so the fill is scaled by the
+  // sun's own answer once the eye is far enough off the ground to be looking at
+  // the body rather than standing on it.
+  float eyeReach = length(cameraPosition - vSoilWorldPos);
+  float orbitalView = smoothstep(60000.0, 160000.0, eyeReach);
+  vec3 skyFill =
+    mix(nightFill, dayFill, daylight) *
+    (0.35 + 0.65 * upness) *
+    mix(1.0, daylight, orbitalView);
   // Existing relief is gentle (a metre over ten), so plain Lambert barely
   // separates a slope from the flat. A steep power curve on the up component
   // makes those small normal changes read as hills without moving geometry.
@@ -736,7 +866,60 @@ vec3 soilBumpNormal(vec3 normal, vec2 uv, float strength) {
   // following the terrain's contours - the "colour changing bands". x^3 keeps
   // the hill shading and removes the quantisation.
   float slopeLight = mix(0.88, 1.06, pow(upness, 3.0));
-  vec3 lightColor = (uSunColor * uSunIntensity * NdotL + skyFill) * slopeLight;
+  // Cloud shadow: the baked cumulus field, projected on the ground and shifted
+  // along the sun by the height the deck is authored at. A 600 m deck at a
+  // low sun lays its shadow far across the ground, which is what makes the
+  // light feel like it is coming through moving air rather than from a lamp.
+  vec3 sunDirLight = normalize(uSunDir);
+  float cloudShade = 1.0;
+  if (uCloudShadowStrength > 0.001) {
+    // The deck point the sun's ray from this piece of ground passes through, as
+    // a direction from the body's centre - the same coordinate the sky and the
+    // deck read their field in. The shadow is therefore the cloud that is
+    // actually between this ground and the sun, not a second projection of a
+    // different picture.
+    vec3 soilRel = uPlanetEnabled > 0.5
+      ? vSoilWorldPos - uPlanetCenter
+      : vSoilWorldPos + vec3(0.0, uPlanetRadius, 0.0);
+    vec3 sunDir = normalize(uSunDir);
+    float deckRise = ${CLOUD_SHELL_ALTITUDE_M.toFixed(1)};
+    float vertical = max(0.20, dot(sunDir, normalize(soilRel)));
+    vec3 shadowDir = normalize(soilRel + sunDir * (deckRise / vertical));
+    // The sky's own drift, so the shadow moves exactly as the cloud does.
+    // The sky's own drift, unchanged - even though this field's cells are three
+    // times finer. The ground speed of the field is the drift times the deck
+    // radius and does not depend on the cell count at all: a cell is
+    // deckRadius/cells metres and the field advances drift*cells cells per
+    // second, so the cell count cancels. Scaling the drift for the finer field
+    // made the shade crawl at a third of its cloud's speed, which is what
+    // cloudField.test.ts now pins.
+    vec2 cloudDrift = vec2(uCloudTime * ${CLOUD_DRIFT.x}, uCloudTime * ${CLOUD_DRIFT.y});
+    float cloudThreshold = mix(0.86, 0.46, clamp(uCloudCover, 0.0, 1.0));
+    // Finer cells than the cloud's own. The deck's cells are about two
+    // kilometres, which is wider than any frame a player stands in: from the
+    // ground or a few hundred metres up, the whole view sat inside one cell, so
+    // the shadow could only ever dim the frame evenly instead of drawing a shape
+    // under a cloud. Three times the frequency puts three or four shadows in one
+    // frame, and the soft edge means they read as shade rather than as stencils.
+    float cloud = cloudFieldCoverageLite(
+      shadowDir,
+      cloudDrift,
+      ${(CLOUD_FIELD_SCALE * 2.2 * CLOUD_SHADOW_CELL_SCALE).toFixed(1)},
+      cloudThreshold
+    );
+    // Deep enough to read. At 0.70 the dip was thirty percent of the direct
+    // term, which the ground's own colour law turns into about twelve percent of
+    // the final pixel - a tone shift on a tan plain, not a shadow. 0.42 is a
+    // clear drop in the light without going to charcoal.
+    cloudShade = mix(1.0, 0.42, clamp(cloud * uCloudShadowStrength, 0.0, 1.0));
+  }
+  // The baked hollow occlusion darkens the fill more than the sun: a dip still
+  // catches direct light on its sunny side, but it sees less of the sky.
+  float soilAo = clamp(1.0 + vSoilAo, 0.45, 1.0);
+  vec3 lightColor =
+    (uSunColor * uSunIntensity * NdotL * cloudShade * mix(0.78, 1.0, soilAo) +
+      skyFill * soilAo) *
+    slopeLight;
 
 
   // Output in the renderer's color space. The soil/sun uniforms are linear
@@ -832,7 +1015,10 @@ vec3 soilBumpNormal(vec3 normal, vec2 uv, float strength) {
       // A sheet of water is only worth drawing once it is deep enough to hold a
       // reflection: below half a centimetre it is a wet film, and the damp stain
       // below already draws that without turning the whole field into a lake.
-      float cover = smoothstep(0.004, 0.03, edge);
+      // The rim is the waterline: a three-centimetre ramp drew it as a cut-out
+      // sticker. Ten centimetres of depth moves the alpha over a distance the
+      // eye reads as a shore rather than an outline.
+      float cover = smoothstep(0.006, 0.1, edge);
       if (cover > 0.001) {
         if (uSnowCover > 0.5) {
           // A drift is white where it is deep and grey-blue where it thins, which
@@ -858,23 +1044,21 @@ vec3 soilBumpNormal(vec3 normal, vec2 uv, float strength) {
           // pit in the middle of the ring is what makes it read as a dimple.
           float rings = soilRainRings(vSoilWorldPos.xz, t) * uRainStrength;
           float ndv = clamp(dot(rippleNormal, view), 0.0, 1.0);
-          // How much water the eye ray crosses: shallow water shows the soil,
-          // deep water has already eaten its red.
-          float path = waterDepth / max(0.25, ndv);
-          vec3 absorb = exp(-path * uWaterAbsorption * vec3(1.7, 0.85, 0.65));
           // The body colour is a material, so it is lit like one: an unlit teal
-          // add made every pool glow at midnight.
+          // add made every pool glow at midnight. It is also darker than the
+          // palette's display step: water is a medium the light crosses twice,
+          // and at 1.0 the body came out brighter than the sand it lay on, so
+          // every film read as a pale smear of milk instead of a wet patch.
           vec3 body =
             mix(uWaterBodyColor, uWaterDeepColor, smoothstep(0.0, 0.3, waterDepth)) *
-            (0.3 + 0.7 * clamp(lightColor, 0.0, 1.4));
-          // A six-centimetre pool is almost transparent water, so a physically
-          // exact mix is a damp stain. A base tint of the body colour, growing
-          // with absorption, is what makes the shallow pool read as water while
-          // the soil still shows through it.
-          // A shallow film over bright soil is mostly soil, and that is what
-          // broke the pools into pale cyan islands. Keep the water body dominant
-          // while the depth still controls how much bottom colour comes through.
-          float murk = 0.78 + 0.15 * (1.0 - absorb.g);
+            (0.3 + 0.7 * clamp(lightColor, 0.0, 1.4)) *
+            0.62;
+          // The water column decides how much of the bed survives. A constant
+          // 0.78 mix made a five-centimetre film as opaque as a deep pool: every
+          // puddle was the same flat cyan lid over the ground, which is the
+          // "blue paint" read. A film now shows the soil it lies on and only
+          // deeper water covers it; the fresnel sheen still says "wet".
+          float murk = mix(0.30, 0.92, smoothstep(0.008, 0.18, waterDepth));
           vec3 seen = mix(finalSoil, body, murk);
           // Fresnel: the sky is in the water at grazing angles and the bottom is
           // in it underfoot, which is the whole difference between a puddle and a
@@ -885,6 +1069,10 @@ vec3 soilBumpNormal(vec3 normal, vec2 uv, float strength) {
           // pool visibly wet when it is looked at from above. Without the sheen a
           // six-centimetre pool is 2% reflection over soil, i.e. a damp stain.
           float fresnel = 0.015 + 0.10 * pow(1.0 - ndv, 5.0) + 0.01;
+          // A film two centimetres deep cannot mirror the sky at a grazing
+          // angle; without this the puddles were flat white stickers on the
+          // sand at low sun. The sheen grows with the water column.
+          fresnel *= smoothstep(0.004, 0.05, waterDepth);
           // A puddle reflects the water's own body, not the near-white horizon.
           // Sampling the sky hemisphere here broke into pale islands wherever
           // the ripple normal caught it. The Fresnel term still moves the sheen,
@@ -927,5 +1115,6 @@ vec3 soilBumpNormal(vec3 normal, vec2 uv, float strength) {
     finalSoil *= mix(0.34, 0.92, enclosure);
   }
   gl_FragColor = linearToOutputTexel(vec4(finalSoil, 1.0));`,
-    );
+      )
+  );
 }
