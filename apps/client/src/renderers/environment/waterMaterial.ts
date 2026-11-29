@@ -69,6 +69,8 @@ const WATER_FRAGMENT_SHADER = /* glsl */ `
   uniform float uWaterSubmergeM;
   /** Shallowest standing water the sheet draws at all, in metres. */
   uniform float uMinVisibleDepth;
+  // Metres of column over which a sheet's rim fades in (see the edge fade below).
+  uniform float uShoreFadeM;
   uniform float uNearDiscard;
   // Metres at which this surface starts and finishes fading out with distance.
   // The sheet follows the fine ground, the drawn ground gets coarser with
@@ -148,6 +150,10 @@ const WATER_FRAGMENT_SHADER = /* glsl */ `
   uniform float uRiverFlow;
   uniform vec3 uDeepColor;
   uniform vec3 uShallowColor;
+  // The horizon (uSkyColor) and the zenith. A reflection is a direction, not a
+  // colour: a grazing ray sees the bright horizon band and a steep one sees the
+  // dark zenith, and that gradient is most of what makes water read as deep.
+  uniform vec3 uSkyZenith;
   uniform vec3 uSkyColor;
   uniform vec3 uSunDir;
   uniform vec3 uSunColor;
@@ -502,23 +508,67 @@ if (vWaterDepth <= 0.0) discard;
     // the whole surface sat at 97% of it. Real water keeps its own blue-green
     // even when it is mostly reflecting: the reflection is filtered through the
     // surface and the water below it.
-    vec3 reflected = mix(uSkyColor, uShallowColor * 2.1, 0.55);
-    reflected = mix(reflected, uDeepColor * 1.8, 0.18);
+    // The reflected ray, not one flat colour. The old reflection mixed a single
+    // sky constant, so a crest and a trough reflected exactly the same thing
+    // and wave motion could only show up in the highlight. Sampling the dome's
+    // gradient by direction is what makes a puddle a window on the sky and a
+    // river a sheet of the hour it is seen in.
+    vec3 sunDirN = normalize(uSunDir);
+    vec3 reflectDir = reflect(-viewDir, normal);
+    // Never reflect below the horizon: there is ground there, and a downward
+    // sample is what used to tint water with the far side of the world.
+    reflectDir.y = abs(reflectDir.y) + 0.002;
+    reflectDir = normalize(reflectDir);
+    // The dome's own gradient (3.2) so a puddle and the sky above it agree; at
+    // 2.2 a grazing ray saw almost nothing but the horizon band.
+    float skyGradient = pow(1.0 - clamp(reflectDir.y, 0.0, 1.0), 3.2);
+    // The horizon band is haze, not water: reflecting it at full strength turned
+    // every puddle into a white plate in daylight. A third of the way toward the
+    // zenith keeps the reflected sky pale at the rim but blue overhead.
+    vec3 reflectedSky = mix(uSkyColor, uSkyZenith, 0.35);
+    vec3 skyReflection = mix(uSkyZenith, reflectedSky, skyGradient);
+    // The sun's scattering in the reflected direction, not only its mirror
+    // highlight: this is the warm patch that crosses water at dusk.
+    float sunGlow = pow(max(dot(reflectDir, sunDirN), 0.0), 8.0);
+    skyReflection += uSunColor * sunGlow * 0.32;
+    // The shallow tint is a tint, not a second light source: at 2.1x it turned
+    // the reflection electric cyan wherever the sky was bright. 1.35 keeps the
+    // body's colour in the reflection without painting over the sky.
+    vec3 reflected = mix(skyReflection, uShallowColor * 1.15, 0.30);
+    reflected = mix(reflected, uDeepColor * 1.4, 0.16);
+    // A puddle seen from standing height used to cap at 12% sky, which is why
+    // it read as a tinted sheet rather than water. Fresnel now carries it to
+    // 62% at a glancing angle while a steep view keeps the body's own colour.
+    // No gain on the mirror. It was tried - multiply the reflection by Fresnel to
+    // get LOWLIGHT's glare - and on our water it does the opposite: a reflection
+    // with no gradient and no wave, amplified, is a flat uniform pale-cyan plate,
+    // brighter and more plastic than before. Light has to arrive with structure
+    // to be worth multiplying, so this waits until the surface has some.
     float skyMix = uOceanMode > 0.5
-      ? clamp(0.20 + 0.56 * fresnel + 0.5 * (normal.x * uSunDir.x + normal.z * uSunDir.z), 0.0, 0.80)
-      : clamp(0.03 + 0.08 * fresnel, 0.0, 0.12);
+      ? clamp(0.20 + 0.58 * fresnel + 0.5 * (normal.x * sunDirN.x + normal.z * sunDirN.z), 0.0, 0.86)
+      : clamp(0.08 + 0.70 * fresnel, 0.0, 0.70);
     // The shallow rim is water over a bright bed, not a white shore. Keep the
     // reflection out of the first centimetres so the fading alpha reveals the
     // body's own darker shallow colour instead of a pale fringe.
     if (uOceanMode < 0.5) {
       float shallowFade = smoothstep(0.0, max(0.02, uMinVisibleDepth * 3.0), vWaterDepth);
       skyMix *= mix(0.45, 1.0, shallowFade);
+      // A film is not a mirror. At grazing sun a two-centimetre sheet took the
+      // full sky fresnel and came out as a flat white sticker lying on the sand.
+      // The reflection now grows with the water column, so a thin film stays a
+      // dark, wet patch with only a sheen, and a real pool still mirrors the sky.
+      float film = smoothstep(0.0, 0.2, vWaterDepth);
+      skyMix *= mix(0.22, 1.0, film);
     }
     vec3 color = mix(body, reflected, skyMix);
-    // A puddle is not a mirror of the sun. The old 0.62 lobe on every ripple made
-    // the sheet a field of white pinpricks from any altitude; open water keeps
-    // its glint path, while standing water keeps only a restrained sparkle.
-    color += reflected * (0.01 * fresnel) + uSunColor * specular * (uOceanMode > 0.5 ? 0.95 : 0.05);
+    // The glint was damped to 5% because a 0.62 lobe on every ripple made a
+    // puddle a field of white pinpricks. That cured the pinpricks by removing
+    // the light, which is why the sun had no path on the water at all. The
+    // tight lobe is back at a readable strength with a broad sheen underneath
+    // it, so the path reads as a path and not as one hot pixel.
+    float sunSheen = pow(max(dot(reflect(-sunDirN, normal), viewDir), 0.0), 24.0);
+    color += reflected * (0.02 * fresnel) +
+      uSunColor * (specular * (uOceanMode > 0.5 ? 0.95 : 0.42) + sunSheen * (uOceanMode > 0.5 ? 0.08 : 0.10));
     // The body's sea also carries its swell in its colour, not only in its
     // normal. A wave's *slope* is invisible from two kilometres up - the sun is
     // high, the eye looks down, and a five-degree tilt moves neither the fresnel
@@ -558,7 +608,7 @@ if (vWaterDepth <= 0.0) discard;
     float riffle = smoothstep(0.72, 1.0, 0.5 + 0.5 * sin(rifflePhase));
     color = mix(
       color,
-      uSkyColor * 1.08,
+      mix(uSkyZenith, uSkyColor, 0.5) * 1.08,
       uStreakStrength * (0.16 * streaks * streakAA + 0.1 * riffle * riffleAA)
     );
 
@@ -580,7 +630,18 @@ if (vWaterDepth <= 0.0) discard;
     // pale bed showed straight through and its white stones read as foam on the
     // surface. The water keeps its own tint even when it is shallow, while the
     // shoreline fade still opens the very edge.
-    float alpha = uOpacity * (uOceanMode > 0.5 ? 1.0 : mix(0.72, 0.98, 1.0 - transmit));
+    // A puddle is mostly the bed it sits in, not a lid on it. At 0.72 base alpha
+    // a two-centimetre film was a flat blue plate over the soil - the "blue paint
+    // on a brown rug" read. Opacity follows the water column now: a film is a
+    // wet sheen over dark, damp ground, a pool is a body with its own colour, and
+    // the shore fade opens the last centimetres.
+    // The whole puddle field tops out at 24 cm, so a window that reached full
+    // opacity by 10 cm made even a rain film a lid: the bed - the soil the water
+    // sits on - could not be seen through any of it, and every pool read as one
+    // flat cyan plate. The ramp now spans the field's real range, so a film is a
+    // sheen over wet ground and only the deepest water hides its bed.
+    float depthWindow = smoothstep(0.03, 0.8, vWaterDepth);
+    float alpha = uOpacity * (uOceanMode > 0.5 ? 1.0 : mix(0.12, 0.95, depthWindow));
     // A fade is only a fade when it has somewhere to fade over. The "no fade"
     // setting is a pair of equal numbers (1e9, 1e9), and smoothstep(e, e, x)
     // is a division by zero: D3D/ANGLE answers 1, so 1 - 1 wiped the alpha
@@ -633,18 +694,33 @@ if (vWaterDepth <= 0.0) discard;
         ? smoothstep(
             0.0,
             mix(
-              max(0.06, fwidth(waterColumn) * 1.5),
+              // A shelf, not a pixel. The land is defined at the sea's bed
+              // resolution - twelve-metre texels - so the column climbs from
+              // nothing to metres across that much ground, and an edge fade of
+              // one screen pixel put an opaque teal rim straight on the sand:
+              // no shallows, no foam, no beach, which is the plastic read. Two
+              // and a half metres of column fades in over the shelf, and the
+              // foam band lands on it.
+              max(0.06, fwidth(waterColumn) * 1.5) + 2.5,
               6.0,
               smoothstep(1200.0, 4000.0, distance(cameraPosition, vWaterWorld))
             ),
             waterColumn
           )
-        // Alpha is the water column, antialiased by its own screen derivative.
-        // The old ramp to four times the visible depth painted a wide grey band
-        // along every bank; this is one pixel of fade wherever the eye is.
+        // Alpha is the water column, antialiased by its own screen derivative
+        // and given a shallow shelf of its own (uShoreFadeM).
+        //
+        // One pixel of fade was right for antialiasing and wrong for looks: the
+        // alpha jumped from 0 to ~0.9 of the column within a pixel, so every
+        // puddle at any distance was a flat plate ending on the contour's own
+        // polygon edge - two straight blue shapes lying on a slope was exactly
+        // what a play test reported. A world-space shelf (10 cm of column by
+        // default) turns the rim into wet ground and the whole film of a few
+        // centimetres into a sheen over the soil, while a body deeper than the
+        // shelf keeps its full colour.
         : smoothstep(
             0.0,
-            max(fwidth(vWaterDepth) * 1.5, uMinVisibleDepth * 0.5),
+            max(max(fwidth(vWaterDepth) * 1.5, uMinVisibleDepth * 0.5), uShoreFadeM),
             vWaterDepth
           );
     #endif
@@ -664,14 +740,39 @@ if (vWaterDepth <= 0.0) discard;
     if (dot(viewDir, localUp) < 0.0) {
       float cosUp = clamp(-dot(viewDir, localUp), 0.0, 1.0);
       // Ripples wobble the edge of the window; without them it is a perfect
-      // circle, which reads as a texture rather than a surface.
-      float wobble = rippleNormal(ripplePos * 1.7, uTime * 1.3).x * 6.0;
+      // circle, which reads as a texture rather than a surface. The swing is a
+      // ripple's, not a jump: at six units of cosine it crossed the smoothstep
+      // several times per pixel at a grazing angle, and that is the corduroy
+      // lattice the ceiling showed instead of a surface.
+      float wobble = rippleNormal(ripplePos * 1.7, uTime * 1.3).x * 1.6;
       float windowEdge = smoothstep(0.56, 0.76, cosUp + wobble);
-      vec3 under = mix(uDeepColor * 0.5, uSkyColor * 1.2, windowEdge);
+      vec3 under = mix(uDeepColor * 0.5, uSkyColor, windowEdge);
       under = mix(under, uShallowColor, 0.2);
+      // Water eats light. The underside had none of that: thirteen hundred metres
+      // down, the ceiling was the brightest thing in the frame - brighter than the
+      // sky it was showing through - because the view from under the surface used
+      // no absorption at all. This is the same Beer-Lambert the sheet already
+      // applies to the water below it, now applied to the water above: red first,
+      // so a deep column goes teal and then black instead of fading to grey.
+      float eyeDepthBelow = uPlanetSeaCentre.w > 0.5
+        ? max(0.0, uPlanetSeaRadius - length(cameraPosition - uPlanetSeaCentre.xyz))
+        : max(0.0, vWaterWorld.y - cameraPosition.y);
+      under *= exp(-eyeDepthBelow * vec3(0.055, 0.022, 0.012));
       color = under;
       alpha *= mix(0.95, 0.62, windowEdge);
     }
+
+    // Light playing at the water's edge. LOWLIGHT paints a moving bright line
+    // along its shoreline, and that one detail is most of what separates water
+    // from wet ground: without it the shore is only the sheet's alpha ramp, which
+    // is exactly the wet-clay read. The band is a few centimetres of column, it
+    // rides the same clock as the ripples so it moves with them, and it is gone
+    // by the time the water is deep enough to be a body.
+    float shoreBand =
+      smoothstep(0.0, 0.04, vWaterDepth) * (1.0 - smoothstep(0.05, 0.22, vWaterDepth));
+    float shorePhase =
+      sin(vWaterDepth * 80.0 - uTime * 2.6 + vWaterWorld.x * 1.7 + vWaterWorld.z * 1.1);
+    color += mix(uSkyColor, uSunColor, 0.35) * shoreBand * (0.16 + 0.10 * shorePhase);
 
     // Foam where the water is barely deep enough to cover the bed: it breaks on
     // the shore and on the shoals, which is what ties the sea's edge to the
@@ -778,6 +879,9 @@ export function createWaterMaterial(options: WaterMaterialOptions = {}): WaterMa
       // and anything hovering over the ground is not drawn at all.
       uWaterSubmergeM: { value: 0.08 },
       uMinVisibleDepth: { value: 0.02 },
+      // The sheet's own shallow shelf: a rim fades in over this much column, so a
+      // puddle ends in wet ground instead of on the contour's polygon edge.
+      uShoreFadeM: { value: 0.1 },
       uGroundHeight: { value: null },
       uGroundHeightOrigin: { value: new THREE.Vector2(0, 0) },
       uGroundHeightSize: { value: 1 },
@@ -805,6 +909,7 @@ export function createWaterMaterial(options: WaterMaterialOptions = {}): WaterMa
       uRiverFlow: { value: 0 },
       uDeepColor: { value: deepColor },
       uShallowColor: { value: shallowColor },
+      uSkyZenith: { value: worldColour('sky_zenith') },
       uSkyColor: { value: skyColor },
       uSunDir: { value: sunDir },
       uSunColor: { value: sunColor },

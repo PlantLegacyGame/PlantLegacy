@@ -234,8 +234,8 @@
     },
     "ocean_enabled": {
       "type": "boolean",
-      "value": false,
-      "notes": "Draw the planet-wide sea. Off: the world is dry land, so there is no ocean sphere, no orbital sea mask and no water at the horizon. Puddles, the river and the water table still come from the surface field. Sea_level_m is retained for the water table but is no longer a rendered level."
+      "value": true,
+      "notes": "Draw the planet-wide sea. Off: the world is dry land, so there is no ocean sphere, no orbital sea mask and no water at the horizon. Puddles, the river and the water table still come from the surface field. Sea_level_m is retained for the water table but is no longer a rendered level. On: the sea is drawn and its surface is the level the water shader reflects the sky from."
     },
     "sea_level_m": {
       "type": "number",

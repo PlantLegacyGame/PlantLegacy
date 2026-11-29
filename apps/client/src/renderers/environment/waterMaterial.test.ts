@@ -29,6 +29,21 @@ describe('water alpha fades', () => {
     assert.match(SOURCE, /if \(uSheetFade\.y > 0\.0\) \{/);
   });
 
+  it('gives a sheet a shallow shelf at its rim, not one pixel of fade', () => {
+    // One screen pixel of fade made every puddle a flat plate ending on the
+    // contour mesh's own polygon edge, which read as two straight blue shapes
+    // lying on the slope. The standing-water ramp now fades in over a world-space
+    // column, so its rim is wet ground and a film of a couple of centimetres is a
+    // sheen over the soil.
+    assert.match(
+      SOURCE,
+      /max\(max\(fwidth\(vWaterDepth\) \* 1\.5, uMinVisibleDepth \* 0\.5\), uShoreFadeM\)/,
+      'the sheet rim must fade over the shore shelf, not only the derivative',
+    );
+    assert.match(SOURCE, /uniform float uShoreFadeM;/, 'the shader must declare uShoreFadeM');
+    assert.match(SOURCE, /uShoreFadeM: \{ value: 0\.1 \}/, 'the shelf needs a non-zero default');
+  });
+
   it('makes the sea swell noise, not a train of cosines', () => {
     // Two long trains were a corduroy of parallel stripes across the whole disc
     // at thirty kilometres, and a crossing pair was a woven checkerboard: any
@@ -44,6 +59,26 @@ describe('water alpha fades', () => {
       /kSwellA/,
       'a periodic swell train is back; it will band at altitude',
     );
+  });
+
+  it('does not gain the sky mirror before the reflection has structure', () => {
+    // The gain was added to imitate LOWLIGHT's glare and removed after a
+    // screenshot: a reflection with no gradient and no wave, multiplied, is a
+    // flat uniform pale-cyan plate. Pinned so it is not re-added blind.
+    assert.doesNotMatch(SOURCE, /reflected \*= 1\.0 \+ [0-9.]+ \* fresnel;/);
+    assert.match(
+      SOURCE,
+      /vec3 reflected = mix\(skyReflection/,
+      'the sky mirror must still come first',
+    );
+  });
+
+  it('has light playing at the shoreline', () => {
+    // The waterline was only the sheet's alpha ramp, which is the wet-ground
+    // read. The shimmer is a thin band of column that moves with the ripples.
+    assert.match(SOURCE, /float shoreBand =/);
+    assert.match(SOURCE, /smoothstep\(0\.0, 0\.04, vWaterDepth\)/);
+    assert.match(SOURCE, /uTime \* 2\.6/, 'the band must ride the water clock');
   });
 
   it('retires each swell octave on its own screen footprint', () => {

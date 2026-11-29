@@ -341,9 +341,15 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
       // light while its shadow side keeps the sky's fill, and the thin lit edge
       // gets a silver rim - the cheap, in-shader part of what the bloom pass
       // then makes glow.
-      vec3 sunFlat = normalize(vec3(uSunDir.x, 0.0, uSunDir.z) + vec3(1e-4));
-      vec3 dirFlat = normalize(vec3(dir.x, 0.0, dir.z) + vec3(1e-4));
-      float toSun = clamp(dot(dirFlat, sunFlat), 0.0, 1.0);
+      // The sun's real angle, not its shadow on the ground. Flattening both
+      // vectors onto the horizon is what made a view of the zenith flat: overhead
+      // every direction has the same horizontal bearing, the lighting term stops
+      // varying across the frame, and a whole cloud sheet reads as one pale wash.
+      // Measured against the true direction, the sky on the sun's side is lit and
+      // the sky opposite it is not, and that gradient is what gives a field of
+      // clouds its depth.
+      vec3 sunFlat = normalize(uSunDir);
+      float toSun = clamp(dot(dir, sunFlat), 0.0, 1.0);
       vec3 cloudShade =
         mix(uHorizonColor * 0.50, uHorizonColor * 0.80, toSun) *
         (0.60 + 0.40 * clamp(uSunIntensity, 0.0, 1.0));
@@ -380,6 +386,12 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
       // through.
       float lining = pow(toSun, 6.0) * pow(1.0 - density, 1.6) * (0.28 + 0.85 * sunReach);
       vec3 cloudColor = mix(cloudShade, cloudLit, density) + uSunColor * lining;
+      // A cloud has a top and a base. Density reads as thickness: the thin rim of
+      // a puff catches the light while the body behind it sits in its own shade,
+      // so a bank gains a lit crown and a heavy underside. That single gradient is
+      // most of what makes a cloud look like it occupies space rather than being a
+      // flat shape with a silver edge drawn around it.
+      cloudColor *= mix(0.78, 1.10, smoothstep(0.10, 0.80, density));
       cloudColor *= 1.0 - storm * 0.42;
       // Clouds are air. Above the shell there is none, and a deck drawn on the
       // dome over a planet seen from orbit is a white veil across the disc.

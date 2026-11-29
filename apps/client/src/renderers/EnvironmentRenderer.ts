@@ -1744,6 +1744,15 @@ export class EnvironmentRenderer {
     const reach = fogReachAt(baseFog.far, this.eyeAltitudeM) / Math.max(1e-3, baseFog.far);
     const airFog = { near: baseFog.near * reach, far: baseFog.far * reach };
     const fogTargets = underwater ? underwaterFog(airFog, underwater) : airFog;
+    // What the water does to everything seen through it. The fog was lerped only
+    // 55% of the way to the tint and then held at that value at every depth, so a
+    // dive ended in a flat blue-grey field a few metres out: the fog wall, drawn
+    // in a colour lighter than the sea it was supposed to be. The tint now goes
+    // all the way and is dimmed by the column's own transmission, so the murk
+    // deepens with the dive instead of brightening the frame.
+    const waterDim = underwater
+      ? 0.16 + 0.84 * Math.pow(THREE.MathUtils.clamp(underwater.transmission, 0, 1), 0.3)
+      : 1;
     if (this.scene.fog instanceof THREE.Fog) {
       this.scene.fog.near = THREE.MathUtils.lerp(this.scene.fog.near, fogTargets.near, lerpRate);
       this.scene.fog.far = THREE.MathUtils.lerp(this.scene.fog.far, fogTargets.far, lerpRate);
@@ -1753,7 +1762,11 @@ export class EnvironmentRenderer {
       if (this.airDensity < 0.999) {
         this.scene.fog.color.multiplyScalar(0.04 + 0.96 * this.airDensity);
       }
-      if (underwater) this.scene.fog.color.lerp(this.underwaterTint, underwater.amount * 0.55);
+      if (underwater) {
+        this.scene.fog.color
+          .lerp(this.underwaterTint, Math.min(1, underwater.amount * 0.95))
+          .multiplyScalar(waterDim);
+      }
     }
     if (this.scene.background instanceof THREE.Color) {
       // The clear colour is only ever seen where the sky dome is not - and from
@@ -1764,6 +1777,14 @@ export class EnvironmentRenderer {
       // the fog, so the two cannot disagree at the limb.
       const vacuum = 0.04 + 0.96 * THREE.MathUtils.clamp(this.airDensity, 0, 1);
       this.backgroundTarget.copy(this.sky.horizonColor).multiplyScalar(vacuum);
+      // No dome behind the geometry under water: what is behind the last surface
+      // is water, so the clear colour has to be the same murk the fog is, not a
+      // pale sky the sea is supposedly hiding.
+      if (underwater) {
+        this.backgroundTarget
+          .copy(this.underwaterTint)
+          .multiplyScalar(waterDim * (0.35 + 0.65 * underwater.amount));
+      }
       this.scene.background.lerp(this.backgroundTarget, lerpRate);
     }
 
@@ -2030,7 +2051,14 @@ export class EnvironmentRenderer {
     // the zoomed-out camera looking at empty space until the separate orbital
     // shell appeared. Only soil can hide it now; the ring is still a surface-
     // view detail and gives way to the whole globe at planet scale.
-    globe.visible = !this.eyeUnderSoil;
+    // The globe is the planet from *both* sides. It used to be hidden the moment
+    // the eye went under the soil, and what a burrowed camera saw then was the
+    // play-area slab - a six-hundred-metre disc - with the sky dome visible all
+    // around it: the world's underside rendered as a circle floating in daylight.
+    // The body is a closed surface, so from inside it is the underside of the
+    // sky: keep it on, and the slab becomes the detailed patch in the ceiling
+    // instead of the whole of it.
+    globe.visible = true;
     // The ring is a metre-scale seam closure: 1,948 radial spokes from the play
     // disc's rim out to 20 km. From orbit those spokes are far below a pixel and
     // alias into a starburst, while the ring's own browner shading paints a

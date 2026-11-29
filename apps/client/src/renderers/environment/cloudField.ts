@@ -87,6 +87,12 @@ export const CLOUD_MASK_GLSL = /* glsl */ `
 float cloudFieldCoverage(vec3 dir, vec2 drift, float cells, float threshold) {
   float coverage = clamp((0.86 - threshold) / 0.40, 0.0, 1.0);
   float cut = mix(0.60, 0.38, coverage);
+  // Weather cells. One cut for the whole sky makes every cloud in view the same
+  // size on the same spacing - a pattern rather than weather. A slow field lifts
+  // and lowers the cut over a few kilometres, so one part of the sky carries deep
+  // towers while the next holds thin scraps. One noise read, shared by the dome,
+  // the deck, the veil and the ground shadow, so they all see the same change.
+  cut += (cloudNoise(dir * 3.1 + vec3(41.0, 7.0, 23.0)) - 0.5) * 0.10;
 
   vec3 p = dir * cells + vec3(drift.x, drift.y * 0.35, drift.y) * cells;
   float pixel = length(fwidth(p));
@@ -148,6 +154,12 @@ float cloudFbmLite(vec3 p, float pixel) {
 float cloudFieldCoverageLite(vec3 dir, vec2 drift, float cells, float threshold) {
   float coverage = clamp((0.86 - threshold) / 0.40, 0.0, 1.0);
   float cut = mix(0.60, 0.38, coverage);
+  // Weather cells. One cut for the whole sky makes every cloud in view the same
+  // size on the same spacing - a pattern rather than weather. A slow field lifts
+  // and lowers the cut over a few kilometres, so one part of the sky carries deep
+  // towers while the next holds thin scraps. One noise read, shared by the dome,
+  // the deck, the veil and the ground shadow, so they all see the same change.
+  cut += (cloudNoise(dir * 3.1 + vec3(41.0, 7.0, 23.0)) - 0.5) * 0.10;
   vec3 p = dir * cells + vec3(drift.x, drift.y * 0.35, drift.y) * cells;
   float density = cloudFbmLite(p, length(fwidth(p)));
   return smoothstep(cut - 0.04, cut + 0.12, density);
