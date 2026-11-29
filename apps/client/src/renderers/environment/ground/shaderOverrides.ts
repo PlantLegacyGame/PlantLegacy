@@ -1101,7 +1101,15 @@ vec3 soilBumpNormal(vec3 normal, vec2 uv, float strength) {
   }
   // Seen from underneath, the ground is the inside of the earth: no sunlight
   // reaches it, so it must not read as a sunlit surface while underground.
-  if (!gl_FrontFacing && vSoilSkirt < 0.5) finalSoil *= 0.75;
+  // Inside the earth no sky reaches anything, and a diffuse term of zero times
+  // any fraction is still zero: the underside of the world came out as a void,
+  // pure black under the seabed. Light does travel a little way through soil, so
+  // the ceiling keeps a floor of its own - dim, warm, and darker the deeper the
+  // column above it - instead of being multiplied away.
+  if (!gl_FrontFacing && vSoilSkirt < 0.5) {
+    finalSoil = max(finalSoil, uSoilDryColor * 0.085);
+    finalSoil *= 0.85;
+  }
   // Buried, the earth has to enclose the camera. Without this the underside of
   // the thin ground shell reads as a lit plain running to a horizon, and the
   // opening above it looks like a dome standing on that plain. Fading soil to
