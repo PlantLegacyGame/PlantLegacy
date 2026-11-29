@@ -57,7 +57,9 @@ import {
   type CelestialBodies,
   createMoonBody,
   gradeExposure,
+  MOON_RADIUS_RATIO,
   type MoonBody,
+  moonSourceFor,
   placeMoonBody,
   stepAmbientLighting,
   sunWarmth,
@@ -401,7 +403,16 @@ export class EnvironmentRenderer {
     // high that on this planet - 628 km around, so a 20 km patch of sky is what
     // an eye a few kilometres up sees - most views were genuinely clear, which
     // reads as "there are no clouds" rather than "this patch is clear".
-    return 0.5 + 0.45 * (1 - this.lightMultiplier);
+    // A clear sky is mostly clear. Half the dome under cloud read as "there are
+    // no gaps" - one field of rags with holes in it - so the floor is low and the
+    // overcast end is what climbs.
+    //
+    // Rain thickens the deck it falls from. A shower under a broken sky is not
+    // weather, it is a sprite; the water has to be somewhere, so the same number
+    // that makes the dome heavy also makes the rain cloud. This is what lets the
+    // sky read as "those are rain clouds" rather than "it is raining anyway".
+    const raining = this.weatherMachine.isRaining() ? 0.28 : 0;
+    return Math.min(1, 0.2 + 0.72 * (1 - this.lightMultiplier) + raining);
   }
 
   private soilMoisture = 0.2;
@@ -476,6 +487,8 @@ export class EnvironmentRenderer {
    * the eye is above most of it).
    */
   private eyeAltitudeM = 0;
+  /** The authored play-area slab, kept so the play cap can give way at altitude. */
+  private soilSlabMesh: THREE.Mesh | null = null;
   /** Smoothed share of the air column still overhead, 1 at the soil, 0 in space. */
   private airDensity = 1;
   /** The rain field samples the real terrain once the planet radius is known. */
@@ -573,6 +586,7 @@ export class EnvironmentRenderer {
         // from outside, with the sky behind it. Its thickness is the datum that
         // keeps the eye inside the world (see `soilBodyDepthM`).
         this.soilBodyDepthM = Number(object.userData.bodyDepthM ?? 0);
+        this.soilSlabMesh = object;
       }
     });
 
@@ -1751,7 +1765,7 @@ export class EnvironmentRenderer {
     // all the way and is dimmed by the column's own transmission, so the murk
     // deepens with the dive instead of brightening the frame.
     const waterDim = underwater
-      ? 0.16 + 0.84 * Math.pow(THREE.MathUtils.clamp(underwater.transmission, 0, 1), 0.3)
+      ? 0.16 + 0.84 * THREE.MathUtils.clamp(underwater.transmission, 0, 1) ** 0.3
       : 1;
     if (this.scene.fog instanceof THREE.Fog) {
       this.scene.fog.near = THREE.MathUtils.lerp(this.scene.fog.near, fogTargets.near, lerpRate);
@@ -1868,7 +1882,11 @@ export class EnvironmentRenderer {
 
     const precipitating = weatherTargets.isRaining || weatherTargets.isSnowing;
     const snowing = weatherTargets.isSnowing;
-    if (precipitating) {
+    // Rain falls from a thick sky, never from a clear one: the cloud number is
+    // the gate, so a shower that the weather machine asked for still has to have
+    // cloud overhead to fall out of.
+    const skyThickEnoughToRain = this.cloudCoverage() > 0.55;
+    if (precipitating && skyThickEnoughToRain) {
       // Weather does not fall inside the earth. A shower drawn over the cavity and
       // through the soil face was the one thing that made Root Sight read as an
       // outdoor scene with a brown filter on it.
@@ -2086,6 +2104,17 @@ export class EnvironmentRenderer {
     if (this.horizonRing) {
       this.horizonRing.visible = !this.eyeUnderSoil && !this.planetViewActive && ringShown;
     }
+    // The authored play cap - a 620 m disc sitting on a square slab - is the
+    // surface while the eye is near it, and a floating square plate with a
+    // circular island stamped on it from three kilometres up. Above the ring's
+    // fade the globe and the ring own the ground, so the cap gives way instead
+    // of hovering over it.
+    // From the *start* of the ring's fade, not its end: the ring is already
+    // dissolving at three kilometres, and the cap it is replacing has to be gone
+    // by the time the plate would show - at four kilometres it still hovered.
+    const capVisible = !this.planetViewActive && this.eyeAltitudeM < HORIZON_RING_FADE_START_M;
+    if (this.planetDetailMesh) this.planetDetailMesh.visible = capVisible;
+    if (this.soilSlabMesh) this.soilSlabMesh.visible = capVisible;
     // The globe's coarsest triangles span more than the play cap, so at ground
     // level one can bridge overhead as a brown ceiling. Cut them out under the
     // fine ring; planet view has no ring and needs the complete globe.
@@ -2095,10 +2124,16 @@ export class EnvironmentRenderer {
     // broke into white speckles during the climb. Releasing the cut at the fade's
     // start lets the globe sit *under* the dissolving ring, so the two terrains
     // cross-fade instead of the ground tearing open.
+    // Decided from the altitude itself, not from the fade that was computed for
+    // this frame's shading. Reading it off `ringFade` left the cut open whenever
+    // the two disagreed by a frame - and an open cut with the ring already hidden
+    // is a twenty-kilometre hole in the globe, ringed by the coarse icosphere's
+    // own triangle edges and showing the inside of the earth through it.
     const farCut = groundUniforms?.uFarReliefCutRadius;
     if (farCut) {
+      const nearSurface = this.eyeAltitudeM < HORIZON_RING_FADE_START_M;
       farCut.value =
-        this.horizonRing && !this.planetViewActive && ringFade <= 0 ? FAR_RELIEF_CUT_M : 0;
+        this.horizonRing && !this.planetViewActive && nearSurface ? FAR_RELIEF_CUT_M : 0;
     }
     for (const mesh of this.terrainMeshes) {
       // The ground stays drawn under the soil. It used to be hidden outright
@@ -2127,9 +2162,33 @@ export class EnvironmentRenderer {
     if (this.orbitalShell) this.orbitalShell.mesh.rotation.y = this.planetSpinRad;
     if (this.moonBody) {
       // The dome's disc is for an eye on the ground; a body 600 km out over the
-      // same sky would be a second moon. It is drawn once the eye is high enough
-      // that the dome's disc is no longer the thing being looked at.
-      this.moonBody.mesh.visible = this.planetViewActive || this.eyeAltitudeM > 20_000;
+      // same sky would be a second moon. The two are now exclusive: the dome draws
+      // its disc only while `uInSpace` is 0, and the body is visible only while it
+      // is 1. This used to come on at 20 km of altitude as well, which put the
+      // body and the disc in the same sky for the whole climb - two moons, one
+      // behind the other - so it follows planet view exactly instead.
+      // Whether the body is actually drawable decides which moon is shown, not
+      // whether we happen to be in planet view. It sits at six planet radii, and
+      // the far plane is recomputed from the eye's altitude every frame, so the
+      // body can be outside it - and when it is, this sphere is invisible and the
+      // sky would have no moon at all. Compare the two numbers instead of
+      // assuming: the body takes the moon's place only when its far side is
+      // inside the frustum.
+      const moonSource = moonSourceFor({
+        planetViewActive: this.planetViewActive,
+        moonDistanceFromEye: this.moonBody.mesh.position.distanceTo(this.camera.position),
+        moonRadius: this.config.planetRadiusM * MOON_RADIUS_RATIO,
+        farPlane: this.camera.far,
+        moonElevation: this.bodies.moonDir.y,
+      });
+      // The body draws the moon only when the decision says so; every other case
+      // leans on the dome's disc, so a clipped body degrades instead of vanishing.
+      const bodyDrawsMoon = moonSource === 'body';
+      this.moonBody.mesh.visible = bodyDrawsMoon;
+      const skyAir = this.sky.material.uniforms as unknown as {
+        uMoonBodyDrawn?: { value: number };
+      };
+      if (skyAir.uMoonBodyDrawn) skyAir.uMoonBodyDrawn.value = bodyDrawsMoon ? 1 : 0;
       placeMoonBody(this.moonBody, this.planetCenter, this.bodies.moonDir, this.planetRadiusM);
     }
   }

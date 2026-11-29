@@ -76,6 +76,10 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
   // wash from this dome is a dark slab across the frame whose edge follows the
   // sphere's own triangulation.
   uniform float uInSpace;
+  // 1 while the body drawn at six radii is itself the moon this frame. The disc
+  // below is the fallback for when that body is not on screen - behind the far
+  // plane, or not yet placed - so the sky always has a moon in it.
+  uniform float uMoonBodyDrawn;
   // 0 below the cloud deck, 1 above it. The deck is a layer in the air, not a
   // picture on the sky, so it is not between the eye and the sky once crossed.
   uniform float uCloudAbove;
@@ -391,7 +395,11 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
       // so a bank gains a lit crown and a heavy underside. That single gradient is
       // most of what makes a cloud look like it occupies space rather than being a
       // flat shape with a silver edge drawn around it.
-      cloudColor *= mix(0.78, 1.10, smoothstep(0.10, 0.80, density));
+      // From underneath a cloud is the other way round: its thin edges are the
+      // light coming through it, and its thick core is the grey of a body with
+      // almost no light behind it. Brightening the thick part turned every puff
+      // into a flat white shape, which is why the sky read as cut paper.
+      cloudColor *= mix(1.08, 0.66, smoothstep(0.08, 0.75, density));
       cloudColor *= 1.0 - storm * 0.42;
       // Clouds are air. Above the shell there is none, and a deck drawn on the
       // dome over a planet seen from orbit is a white veil across the disc.
@@ -486,7 +494,15 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
     // bright white circle at the anti-solar point that reads as a second sun,
     // while the sun itself is behind the camera. Out here the body drawn at 6R
     // is the moon; this one is air.
-    if (uMoonDir.y > -0.1 && uInSpace < 0.5) {
+    // One moon, and this disc is it from the ground.
+    //
+    // In planet view the body drawn at six radii is the moon - a real sphere with
+    // its own face - so this disc must not also be painted, or the sky carries two
+    // moons in the same direction: a small hard one and a large soft one behind
+    // it. The two are exclusive by construction: the body is visible exactly while
+    // uInSpace is 1 (see EnvironmentRenderer, the moon body's visibility), and
+    // this disc is drawn exactly while it is 0.
+    if (uMoonDir.y > -0.1 && uMoonBodyDrawn < 0.5) {
       vec3 moonC = normalize(uMoonDir);
       float moonAngle = acos(clamp(dot(dir, moonC), -1.0, 1.0));
       const float MOON_RADIUS = 0.027;
@@ -609,6 +625,8 @@ export function createSkyDome(
       uAirDensity: { value: 1 },
       // 1 in orbit: see the uniform's note. Set from the planet-view state.
       uInSpace: { value: 0 },
+      uMoonBodyDrawn: { value: 0 },
+
       uCloudAbove: { value: 0 },
       uCloudEye: { value: new THREE.Vector3(0, 0, 0) },
       uCloudDeckRadius: { value: 1 },
