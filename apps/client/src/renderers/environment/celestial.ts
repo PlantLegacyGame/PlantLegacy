@@ -27,8 +27,14 @@ export interface CelestialElevation {
   sunElev: number;
   /** 0 at night, 1 in full day. */
   dayFactor: number;
+  // No `duskFactor`: it was computed here, covered by tests, and read by nobody.
+  // The two things it was meant to express already have owners - `dayFactor`
+  // carries the day/night curve (localBrightness, the ambient step) and
+  // `sunWarmth` carries the warm light (the sky's uSunWarmth, the fibre shaders,
+  // the exposure grade). A third curve describing the same hour was a number to
+  // keep in sync by hand, so it is gone rather than wired to a new consumer.
   /** Peaks at the horizon and fades by mid-morning. */
-  duskFactor: number;
+
 }
 
 /**
@@ -39,6 +45,21 @@ export interface CelestialElevation {
  * point, and it fits inside the orbit view's own far plane.
  */
 export const MOON_ORBIT_RADII = 6;
+/**
+ * How far the moon's arc is tilted out of the plane the sun travels in, in
+ * radians. A real moon is about five degrees off the ecliptic; this one is a
+ * little over ten, because five degrees is a braid nobody can see at a glance
+ * and the point of the moon having its own arc is that it reads as one.
+ */
+export const MOON_ORBIT_TILT_RAD = 0.18;
+/**
+ * How far the moon lags the anti-solar point along its own arc, in radians.
+ * Half a degree of lag is enough that the moon is not exactly opposite the sun
+ * at midnight: it keeps a full moon from being pinned to one spot all night.
+ */
+export const MOON_ORBIT_LAG_RAD = 0.22;
+const ORBIT_TILT_AXIS = new THREE.Vector3(1, 0, 0);
+const scratchMoon = new THREE.Vector3();
 /** The Moon's radius as a fraction of Earth's, i.e. its real proportion. */
 export const MOON_RADIUS_RATIO = 0.27;
 
@@ -83,6 +104,17 @@ function moonAlbedoTexture(): THREE.CanvasTexture | null {
   };
   ctx.fillStyle = '#efece4';
   ctx.fillRect(0, 0, width, height);
+  // Each feature is drawn three times, at x - width, x and x + width. A sphere's
+  // UVs run 0..1 around the azimuth and meet at a meridian, so the texture's
+  // left and right edges are the same line of the body: painted once, a sea that
+  // crossed the edge was cut there and the seam drew a straight dark line down
+  // the middle of the moon. Painting past both edges and letting the repeat wrap
+  // makes the field continuous across that meridian.
+  const wrapped = (draw: (offsetX: number) => void): void => {
+    draw(0);
+    draw(-width);
+    draw(width);
+  };
   // Maria: a handful of soft dark seas, kept away from the poles so the sphere's
   // UV pinch does not stretch them into streaks.
   for (let i = 0; i < 7; i += 1) {
@@ -90,26 +122,39 @@ function moonAlbedoTexture(): THREE.CanvasTexture | null {
     const y = height * (0.22 + random() * 0.56);
     const rx = 26 + random() * 54;
     const ry = rx * (0.5 + random() * 0.5);
-    const gradient = ctx.createRadialGradient(x, y, 0, x, y, Math.max(rx, ry));
-    gradient.addColorStop(0, 'rgba(150, 148, 143, 0.85)');
-    gradient.addColorStop(1, 'rgba(150, 148, 143, 0)');
-    ctx.fillStyle = gradient;
-    ctx.beginPath();
-    ctx.ellipse(x, y, rx, ry, random() * Math.PI, 0, Math.PI * 2);
-    ctx.fill();
+    const rotation = random() * Math.PI;
+    wrapped((offsetX) => {
+      const gradient = ctx.createRadialGradient(
+        x + offsetX,
+        y,
+        0,
+        x + offsetX,
+        y,
+        Math.max(rx, ry),
+      );
+      gradient.addColorStop(0, 'rgba(150, 148, 143, 0.85)');
+      gradient.addColorStop(1, 'rgba(150, 148, 143, 0)');
+      ctx.fillStyle = gradient;
+      ctx.beginPath();
+      ctx.ellipse(x + offsetX, y, rx, ry, rotation, 0, Math.PI * 2);
+      ctx.fill();
+    });
   }
   // Craters: the rim is the shadowed wall, the floor is lit by the same sun.
   for (let i = 0; i < 90; i += 1) {
     const x = random() * width;
     const y = height * (0.06 + random() * 0.88);
     const r = 1.6 + random() ** 2.4 * 12;
-    ctx.beginPath();
-    ctx.arc(x, y, r, 0, Math.PI * 2);
-    ctx.fillStyle = `rgba(120, 118, 114, ${0.18 + random() * 0.3})`;
-    ctx.fill();
-    ctx.lineWidth = Math.max(0.6, r * 0.22);
-    ctx.strokeStyle = 'rgba(255, 253, 246, 0.45)';
-    ctx.stroke();
+    const shade = 0.18 + random() * 0.3;
+    wrapped((offsetX) => {
+      ctx.beginPath();
+      ctx.arc(x + offsetX, y, r, 0, Math.PI * 2);
+      ctx.fillStyle = `rgba(120, 118, 114, ${shade})`;
+      ctx.fill();
+      ctx.lineWidth = Math.max(0.6, r * 0.22);
+      ctx.strokeStyle = 'rgba(255, 253, 246, 0.45)';
+      ctx.stroke();
+    });
   }
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
@@ -135,44 +180,67 @@ export function createMoonBody(planetRadiusM: number, surfaceColor: THREE.Color)
   return { mesh };
 }
 
-/** Reused by `placeMoonBody`, so a per-frame placement allocates nothing. */
-const moonOrbitScratch = new THREE.Vector3();
-const moonSideScratch = new THREE.Vector3();
-
 /**
  * Put the moon on its orbit around the planet's centre.
  *
- * It rides the opposite direction to the sun, which is the same fact the sky
- * dome's lunar disc is drawn from: a full moon at midnight and a new moon at
- * noon. It is nudged up out of the anti-solar line by `lift` so a camera on the
- * lit face can still see it clear of the planet's limb.
+ * It rides the anti-solar direction the sky dome draws its lunar disc from: a
+ * full moon at midnight, a new moon at noon. It used to be stepped ~47 degrees
+ * sideways so it cleared the planet's limb, which put the body in a different
+ * place from the disc overhead - from orbit the two moons disagreed. On the line
+ * it disappears behind the planet at full moon, which is what a full moon does.
  */
+/** Which moon the sky draws: the body out at six radii, the dome's disc, or none. */
+export type MoonSource = 'body' | 'disc' | 'none';
+
+/**
+ * The moon the sky is wearing this frame.
+ *
+ * Two moons exist and only one may be drawn: the sphere parked at
+ * `MOON_ORBIT_RADII` and the disc the dome paints. Choosing between them used to
+ * be `planetViewActive ? body : disc`, which assumed the sphere is always inside
+ * the frustum. It is not: `camera.far` is recomputed from eye altitude every
+ * frame, so a body six planet radii away can sit past it and be invisible while
+ * the disc stays suppressed - a night sky with no moon in it, the one failure
+ * nobody notices until they look up.
+ *
+ * Deciding here rather than inline in the renderer is what makes the fallback
+ * testable: the inputs are the two numbers and two flags, and the answer is one
+ * of three states.
+ */
+export function moonSourceFor(params: {
+  planetViewActive: boolean;
+  moonDistanceFromEye: number;
+  moonRadius: number;
+  farPlane: number;
+  /** `moonDir.y`: the disc is only painted above the horizon. */
+  moonElevation: number;
+}): MoonSource {
+  const { planetViewActive, moonDistanceFromEye, moonRadius, farPlane, moonElevation } = params;
+  // The body's far side, not its centre: a sphere whose centre is inside the
+  // plane but whose limb is past it is half-cut, which is worse than a disc.
+  // An infinite far plane sees everything, so it is a *reachable* body, not an
+  // unreachable one: `Number.isFinite(farPlane)` would have thrown the good case
+  // away with the bad. Only NaN - which makes every comparison false and would
+  // silently hide both moons - is treated as unreachable.
+  const farReaches = !Number.isNaN(farPlane);
+  const bodyInReach =
+    Number.isFinite(moonDistanceFromEye) &&
+    farReaches &&
+    moonDistanceFromEye + Math.max(0, moonRadius) < farPlane;
+  if (planetViewActive && bodyInReach) return 'body';
+  // The disc is the fallback, and it needs the moon to be up at all.
+  if (moonElevation > -0.1) return 'disc';
+  return 'none';
+}
+
 export function placeMoonBody(
   body: MoonBody,
   planetCentre: THREE.Vector3,
   moonDir: THREE.Vector3,
   planetRadiusM: number,
-  lift = 0.34,
 ): void {
   const distance = Math.max(1, planetRadiusM) * MOON_ORBIT_RADII;
-  // The lift is an angle, not an extra radius: the direction is normalised
-  // after it, so the body stays on its 6R orbit instead of drifting outwards.
-  //
-  // The vertical lift alone did nothing when the moon was on the pole - at
-  // noon and at midnight it is exactly the anti-solar axis - so the moon sat
-  // dead behind the planet in the two views that most want a moon. Step it
-  // sideways instead, about 45-50 degrees off that axis: enough that the
-  // planet's 24.6-degree limb at 2.4R no longer covers it, and still inside
-  // the horizontal field when the eye is on the daylight side. The tiny lift
-  // keeps it a little above the orbital plane rather than on the line.
-  moonSideScratch.set(0, 1, 0).cross(moonDir);
-  if (moonSideScratch.lengthSq() < 1e-6) moonSideScratch.set(1, 0, 0);
-  else moonSideScratch.normalize();
-  moonOrbitScratch.copy(moonDir).addScaledVector(moonSideScratch, 1.1);
-  moonOrbitScratch.y += Math.min(Math.max(lift, 0), 0.08);
-  if (moonOrbitScratch.lengthSq() < 1e-9) moonOrbitScratch.set(0, 1, 0);
-  moonOrbitScratch.normalize();
-  body.mesh.position.copy(planetCentre).addScaledVector(moonOrbitScratch, distance);
+  body.mesh.position.copy(planetCentre).addScaledVector(moonDir, distance);
 }
 
 /** Move the sun and moon to their position for `timeOfDay` (0..1). */
@@ -184,12 +252,31 @@ export function updateCelestialBodies(
   const sunElev = Math.sin(sunAngle);
 
   bodies.sunDir.set(Math.cos(sunAngle) * 0.8, sunElev, Math.sin(sunAngle) * 0.4).normalize();
-  bodies.moonDir.set(-bodies.sunDir.x, -bodies.sunDir.y, -bodies.sunDir.z).normalize();
 
-  const dayFactor = THREE.MathUtils.smoothstep(sunElev, -0.05, 0.35);
-  const duskFactor = (1.0 - Math.abs(sunElev * 3.0)) * (1.0 - dayFactor);
+  // The moon has an arc of its own, not the sun's negative.
+  //
+  // `-sunDir` is the anti-solar point, and that is what the moon used to be: a
+  // mirror on the far side of the planet. It costs one line and gets the moon
+  // exactly where it belongs geometrically - and gives a sky in which the moon
+  // rises where the sun set, crosses the zenith the sun crossed, and sets where
+  // the sun rose. No moon looks like that. This one is tilted out of the sun's
+  // plane and slightly lagging it, so the two arcs cross instead of tracing each
+  // other: the moon is high when the sun is low and vice versa, and at some
+  // hours it stands off to the side of the anti-solar point entirely.
+  const moonAngle = sunAngle + Math.PI + MOON_ORBIT_LAG_RAD;
+  scratchMoon
+    .set(Math.cos(moonAngle) * 0.8, Math.sin(moonAngle), Math.sin(moonAngle) * 0.4)
+    .applyAxisAngle(ORBIT_TILT_AXIS, MOON_ORBIT_TILT_RAD);
+  bodies.moonDir.copy(scratchMoon).normalize();
 
-  return { sunElev, dayFactor, duskFactor };
+  // The band from day to night is the sun's whole setting, not a switch at the
+  // horizon. It used to reach *full night* at sunElev -0.05, three degrees below
+  // the horizon: the sun touched the line and the world went dark in the same
+  // handful of frames. Night now arrives over the sun's last sixty miles of sky,
+  // from 0.42 above the horizon down to 0.12 below it - about half a radian of
+  // travel, which is a dusk you can watch.
+  const dayFactor = THREE.MathUtils.smoothstep(sunElev, -0.12, 0.42);
+  return { sunElev, dayFactor };
 }
 
 export interface CelestialLightingTargets {
@@ -201,6 +288,11 @@ export interface CelestialLightingTargets {
   elevation: CelestialElevation;
   /** Orbit radius that puts the directional light on the visual sun. */
   sunOrbitalDistance: number;
+  /**
+   * The eye is in orbit, so the body is lit by the sun rather than by the
+   * ground's day/night beam. See the early return in `applyCelestialLighting`.
+   */
+  planetView?: boolean;
   /**
    * Ambient intensity for this frame: the smoothed baseline plus the lightning
    * flash. Composed by `stepAmbientLighting`, never accumulated into the value
@@ -229,7 +321,19 @@ export function sunWarmth(sunElev: number): number {
   // second ramp, warmth was 1 all night, which put golden-hour mist in, and a
   // warm backlight on, every dark hour.
   const low = 1 - THREE.MathUtils.smoothstep(sunElev, 0.02, 0.45);
-  const above = THREE.MathUtils.smoothstep(sunElev, -0.16, 0.02);
+  // The warm light outlives the disc.
+  //
+  // This ramp used to be gone by sunElev -0.16 - about nine degrees - so the sky
+  // turned from orange to grey in the same breath as the sun touching the line,
+  // while `dayFactor` still said it was evening. The air does not stop being lit
+  // because the disc has slipped behind the ground: it keeps the last of the
+  // sunset until the sun is roughly twenty degrees under. -0.34 is that number,
+  // and the upper edge moved with it so the warm end still arrives gradually
+  // rather than at a step.
+  // Upper edge stays at 0.02: the exposure grade reads warmth at the horizon and
+  // expects exactly 1 there, and moving that edge up made golden hour itself
+  // slightly cool. Only the far end widened.
+  const above = THREE.MathUtils.smoothstep(sunElev, -0.34, 0.02);
   return THREE.MathUtils.clamp(low * above, 0, 1);
 }
 
@@ -349,7 +453,27 @@ export function applyCelestialLighting(targets: CelestialLightingTargets): void 
   // the direct beam and its disk at clear-sky brightness, so the world was
   // grey-blue around a full-strength sun.
   const weatherLight = Math.min(1, Math.max(0, targets.lightMultiplier));
-
+  if (targets.planetView) {
+    // Seen from orbit, the body is lit by the sun itself. The day/night switch
+    // below is about the *ground's* beam: handing the one directional light to
+    // the moon at night put the light on the anti-solar side, so the planet's
+    // night hemisphere was lit while its sunlit hemisphere went dark - day and
+    // night disagreed with where the sun and moon actually were in the sky.
+    sunLight.position.copy(sunDir).multiplyScalar(orbit);
+    const spaceColor = gradeSunColor(sunElev, cfg, scratchSunColor);
+    sunLight.color.copy(spaceColor);
+    sunLight.intensity = Math.max(0.05, cfg.sunIntensityDay * weatherLight);
+    skyMaterial.uniforms.uSunDir.value.copy(sunDir);
+    skyMaterial.uniforms.uSunColor.value.copy(spaceColor);
+    skyMaterial.uniforms.uSunIntensity.value = sunLight.intensity;
+    skyMaterial.uniforms.uSunWarmth.value = sunWarmth(sunElev) * weatherLight;
+    skyMaterial.uniforms.uMoonDir.value.copy(moonDir);
+    skyMaterial.uniforms.uMoonIntensity.value = moonStrength(sunElev) * weatherLight;
+    // There is no air out here to fill the shadow: a trace of ambient keeps the
+    // night side from being a pure black hole, and no more than that.
+    targets.ambientLight.intensity = Math.min(0.06, targets.ambientIntensity);
+    return;
+  }
   if (sunElev >= -0.1) {
     // A DirectionalLight shines from its position toward its target (the
     // origin), so the position must sit on the same side as the visual sun.

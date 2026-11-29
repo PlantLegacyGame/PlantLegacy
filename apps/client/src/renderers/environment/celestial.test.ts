@@ -22,8 +22,8 @@ const CONFIG: AmbientLightingConfig = {
   ambientFadeTauS: 0.35,
 };
 
-const DAY: CelestialElevation = { sunElev: 1, dayFactor: 1, duskFactor: 0 };
-const NIGHT: CelestialElevation = { sunElev: -1, dayFactor: 0, duskFactor: 0 };
+const DAY: CelestialElevation = { sunElev: 1, dayFactor: 1 };
+const NIGHT: CelestialElevation = { sunElev: -1, dayFactor: 0 };
 
 const near = (a: number, b: number, eps = 1e-9): boolean => Math.abs(a - b) <= eps;
 
@@ -131,7 +131,7 @@ describe('stepAmbientLighting', () => {
     const firstLight = stepAmbientLighting({
       currentBaseline: CONFIG.ambientIntensityNight,
       config: CONFIG,
-      elevation: { sunElev: 0.05, dayFactor: 0.1, duskFactor: 0.5 },
+      elevation: { sunElev: 0.05, dayFactor: 0.1 },
       sunIntensity: 0.03,
       lightningIntensity: 0,
       alpha: 1,
@@ -144,7 +144,7 @@ describe('stepAmbientLighting', () => {
     const higher = stepAmbientLighting({
       currentBaseline: firstLight.baseline,
       config: CONFIG,
-      elevation: { sunElev: 0.2, dayFactor: 0.4, duskFactor: 0.2 },
+      elevation: { sunElev: 0.2, dayFactor: 0.4 },
       sunIntensity: 0.2,
       lightningIntensity: 0,
       alpha: 1,
@@ -247,8 +247,12 @@ describe('sun and moon grading', () => {
   });
 
   it('drops to no warmth below the horizon', () => {
-    assert.equal(sunWarmth(-0.05) < 0.7, true, 'fading as it sets');
-    assert.equal(sunWarmth(-0.2), 0, 'no sunset light once the sun is under');
+    assert.ok(sunWarmth(-0.05) < 0.95, 'fading as it sets');
+    // The ramp was gone by -0.16, which made dusk a switch. The warm light now
+    // outlives the disc: still a real colour twenty degrees after sunset, and
+    // only then does the night's cold take over.
+    assert.ok(sunWarmth(-0.2) > 0.15, `warm light died as the sun set: ${sunWarmth(-0.2)}`);
+    assert.ok(sunWarmth(-0.34) === 0, 'but it cannot last all night');
     assert.equal(sunWarmth(-0.9), 0, 'and none at midnight');
   });
 
@@ -298,7 +302,7 @@ describe('sun and moon grading', () => {
         ambientLight: ambient,
         skyMaterial,
         bodies,
-        elevation: { sunElev, dayFactor: 0, duskFactor: 0 },
+        elevation: { sunElev, dayFactor: 0 },
         sunOrbitalDistance: 100,
         ambientIntensity: 0.2,
         lightMultiplier: 1,
