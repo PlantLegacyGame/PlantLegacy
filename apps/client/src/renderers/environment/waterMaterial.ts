@@ -407,7 +407,15 @@ if (vWaterDepth <= 0.0) discard;
       // against the pit's rim. Water is transparent, so the alpha fades over the
       // last tenth of the radius and the surface dissolves into the soil instead.
       float cavityDist = length(cavity);
-      cavityAlpha = smoothstep(uCavityRadius * 0.9, uCavityRadius, cavityDist);
+      // A circle, and it read as one from altitude: a stamped island with a
+      // compass-drawn coast. The opening is a hole in the ground, so its edge is
+      // where the soil gave way - a few degrees out of round, in lobes, and
+      // feathered over a fifth of its radius so water thins into the shore.
+      float lobeAngle = atan(cavity.y, cavity.x);
+      float lobe =
+        1.0 + 0.09 * sin(lobeAngle * 5.0 + 1.7) + 0.05 * sin(lobeAngle * 11.0 - 0.6);
+      float cavityEdge = uCavityRadius * lobe;
+      cavityAlpha = smoothstep(cavityEdge * 0.82, cavityEdge, cavityDist);
       if (cavityAlpha <= 0.002) discard;
     }
     // Water right at the camera clips through the near plane and smears a sheet
@@ -665,10 +673,29 @@ if (vWaterDepth <= 0.0) discard;
       // Keep the wavy cutoff inside the square for every phase: the waves only
       // pull the shore inward, never past the field's rim where a hard mesh edge
       // would show again.
+      //
+      // The ripple is measured in the sheet's own size. Fixed metres were right
+      // for a puddle and wrong for an ocean: on the six-kilometre sea the same
+      // expression moved the edge by two metres, which is a perfect circle, and
+      // from three kilometres up the sea ended in a compass-drawn rim with the
+      // grid's own square corners outside it. Scaled to the sheet, the fade ends
+      // in bays and points hundreds of metres across, well inside the grid.
+      float span = max(1.0, uSheetFade.y);
+      vec2 rimVec = vWaterWorld.xz - uSheetCenter;
+      float rimAngle = atan(rimVec.y, rimVec.x);
+      // Lobes around the rim, not two long waves across the map: a pair of low
+      // order sinusoids in world position drew the shore as a few straight chords
+      // meeting in cusps, which reads as a cut-out bowtie from altitude. Measured
+      // in angle, the same amplitude is a coast of many bays at any sheet size.
+      // Many small lobes, not a few big ones: five lobes of a quarter kilometre
+      // are a pentagon with a coastline drawn on top, which is what the sea's rim
+      // looked like from altitude.
+      float wobbleAmp = clamp(span * 0.04, 1.2, 300.0);
       float rimWobble =
-        sin(vWaterWorld.x * 0.37 + vWaterWorld.z * 0.23) * 1.6 +
-        sin(vWaterWorld.z * 0.53 - 1.3) * 0.9 -
-        2.5;
+        (sin(rimAngle * 9.0 + 1.1) * 0.45 +
+          sin(rimAngle * 23.0 - 0.7) * 0.3 +
+          sin(rimAngle * 41.0 + 2.2) * 0.25) * wobbleAmp -
+        wobbleAmp;
       alpha *= 1.0 - smoothstep(
         uSheetFade.x + rimWobble,
         uSheetFade.y + rimWobble,
@@ -701,7 +728,13 @@ if (vWaterDepth <= 0.0) discard;
               // no shallows, no foam, no beach, which is the plastic read. Two
               // and a half metres of column fades in over the shelf, and the
               // foam band lands on it.
-              max(0.06, fwidth(waterColumn) * 1.5) + 2.5,
+              // A metre-scale shelf, not the deep ocean's two and a half. The sea
+              // now carries its real per-vertex column, and a basin a couple of
+              // metres deep fell entirely below the old floor: the ramp's start
+              // (2.5 m) was past the column, so smoothstep returned zero and the
+              // water turned into the pale wash it looked like from altitude. The
+              // shelf still softens the waterline where the column reaches zero.
+              max(0.06, fwidth(waterColumn) * 1.5) + 0.9,
               6.0,
               smoothstep(1200.0, 4000.0, distance(cameraPosition, vWaterWorld))
             ),

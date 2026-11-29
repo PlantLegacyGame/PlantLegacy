@@ -194,6 +194,24 @@ export function createOcean(
   // height where a player first looks out over it. The last few kilometres are
   // the only fade left, and they sit below the horizon.
   uniforms.uFadeRange.value.set(OCEAN_DOME_REACH_M - 4000, OCEAN_DOME_REACH_M - 300);
+  // The dome is a square tangent grid, and from altitude its rim is the edge of
+  // the world: straight sides, four corners, and the ground showing past them.
+  // The shader's radial sheet fade dissolves a sheet's own boundary, and it was
+  // only ever set for the puddles' square. Given the sea's six kilometres, its
+  // wobble scales up with the sheet, so the water ends in bays a few hundred
+  // metres wide well inside the grid instead of at a visible mesh edge.
+  uniforms.uSheetCenter.value.set(0, 0);
+  uniforms.uSheetFade.value.set(OCEAN_DOME_REACH_M * 0.6, OCEAN_DOME_REACH_M * 0.97);
+  // The dome is a sea, not a film. Its water stands twelve metres above the bed
+  // across the open ocean, and the standing-water guard - discard water more than
+  // eight centimetres above the ground, right for a puddle lifted off a lawn -
+  // was discarding all of it. What survived was the thin annulus where the bed
+  // happens to graze the surface, and that annulus's outer edge followed the
+  // coarse ground texture's own linear cells: a sheet with straight chords and two
+  // cusps, an island stamped in the middle, and no sea anywhere else. Where the
+  // waterline is belongs to the shore fade, which reads the bed's depth, so the
+  // guard is opened for the dome.
+  uniforms.uWaterSubmergeM.value = 1e3;
   // A transparent surface that writes depth hides everything drawn after it. The
   // sea is drawn in front of the rain, the plant and the shore, so it must not
   // own the depth buffer: it is a single layer of the dome, and the shader
@@ -373,8 +391,22 @@ export function createPlanetSea(
   // the coast, which is the "pattern of terrain and water" an eye saw at any
   // zoom between the shell's fade and the play area. The coastline is the orbital
   // face's job (it has a kilometre-per-texel mask and paints it as a shore).
-  uniforms.uOceanVertexDepth.value = 0;
+  // The geometry already bakes the column above each vertex from the relief, and
+  // the material was discarding it for one constant fourteen-metre figure: a
+  // single flat colour for the whole planet's water, ending on a bare silhouette
+  // wherever the land rose through it - the flat pale sheet with a hard cut that
+  // read as a rectangle from altitude. The banding that made per-vertex depth a
+  // bad idea was 128 rings; at 512 the facets are 1.2 km and the coast shades
+  // from pale shelf to dark basin the way every other water surface does.
+  uniforms.uOceanVertexDepth.value = 1;
   uniforms.uOceanDepthM.value = 14;
+  // And the shoreline the column describes has to exist in the shader. The edge
+  // fade is what turns a column into a waterline - a soft ramp from zero depth, a
+  // band of foam, the pale shelf - and this material was compiled without it, so
+  // the sea met the land on a bare depth-test silhouette: water pixels, then sand
+  // pixels, one hard line, and that line read as the sheet's own edge.
+  material.material.defines.WATER_EDGE_FADE = '';
+  material.material.needsUpdate = true;
   uniforms.uAbsorption.value = 1.1;
   uniforms.uRippleStrength.value = 1.6;
   uniforms.uRippleScale.value.setScalar(2 / 5.5);
