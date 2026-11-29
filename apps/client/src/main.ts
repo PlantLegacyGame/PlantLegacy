@@ -64,6 +64,7 @@ import {
   type ShopConfig,
   type SizeClassConfig,
 } from './config/clientConfig.js';
+import { fetchConfigDocument } from './config/configSource.js';
 import {
   type ControlOverrides,
   loadControlOverrides,
@@ -83,6 +84,7 @@ import { loadPlantRendererConfig } from './config/plantRendererConfig.js';
 import { loadWaterTuning } from './config/waterConfig.js';
 import { type BenchmarkPose, type BenchmarkReport, BenchmarkRunner } from './dev/benchmark.js';
 import { type CavityProbe, createCavityProbe } from './dev/cavityProbe.ts';
+import { pressInsideTapSlop, pressWasDrag } from './input/pressGesture.js';
 import {
   createDispatchTable,
   type MessageContext,
@@ -112,6 +114,7 @@ import {
 } from './render/growthAimGizmo.ts';
 import { planNodeClick } from './render/growthNodeClick.ts';
 import { interpolationDurationMs, NodeInterpolator } from './render/PlantInterpolation.js';
+import { PostPipeline } from './render/PostPipeline.ts';
 import { clientNodeHealth, resolveDrawnProgress } from './render/plantProgress.js';
 import { createQualityController, type QualityController } from './render/QualityController.js';
 import { rivalTagLabel } from './render/rivalTagLabel.js';
@@ -131,7 +134,13 @@ import {
   rimModeFor,
   rootCavityShape,
 } from './renderers/environment/cavity/shape.ts';
-import { planetTerrainY, surfaceUpAt } from './renderers/environment/planetSurface.js';
+import {
+  PLAY_DISK_RADIUS_M,
+  planetSurfaceY,
+  planetTerrainY,
+  surfaceUpAt,
+  TERRAIN_SKIN_M,
+} from './renderers/environment/planetSurface.js';
 import {
   apertureRadiusFor,
   applyRootSightConfig,
@@ -189,6 +198,8 @@ import {
   plantLateralExtent,
   resolveCutawayRadius,
 } from './renderers/rootSight/rootSightCutaway.js';
+import { SeasonRings } from './renderers/SeasonRings.js';
+import type { ScarNodeView, SeasonRingView } from './renderers/seasonRingLayout.js';
 import { configureTerrain, getTerrainParams } from './renderers/terrain/terrainState.js';
 import { WorldDrops } from './renderers/WorldDrops.js';
 import { resolveDrawnNodePosition } from './renderers/webgpu/PlantMeshBuilder.js';
@@ -391,10 +402,9 @@ let onboardingConfig: OnboardingConfig = {
 
 async function loadOnboardingConfig(): Promise<void> {
   try {
-    const response = await fetch(`${httpOrigin}/config/onboarding`, { cache: 'no-store' });
+    const response = await fetchConfigDocument(httpOrigin, '/config/onboarding');
     if (response.ok) {
-      const config = await response.json();
-      onboardingConfig = config;
+      onboardingConfig = (await response.json()) as typeof onboardingConfig;
     }
   } catch {
     // Use defaults
@@ -422,6 +432,8 @@ interface WelcomePayload {
   };
   /** Set when the previous plant died while the player was away. */
   previousPlantDied?: { cause: string; source?: string; secondsAgo: number };
+  /** Seasons this plant carries, oldest first; an ancestor's when inherited. */
+  seasonRings?: SeasonRingView[];
   /** T12 seed identity and geographic origin. */
   archetype?: {
     id: string;
@@ -1427,6 +1439,33 @@ let growthAimLastY = 0;
 // canvas, or releasing the arrow would close the panel it is aiming from.
 let suppressGrowthClickUntil = 0;
 
+/**
+ * Pixels of pointer travel below which a press is a tap, not a drag.
+ *
+ * Orbiting the camera is a drag, and the browser still delivers the `click`
+ * that follows it. Two of those inside the double-click interval make a
+ * `dblclick`, which recentres the camera on the plant: a player who tilted the
+ * view down twice in a row watched the camera fly in to the seed by itself, and
+ * read it as the tilt zooming into them. A tap of a few pixels at most is the
+ * only thing allowed to mean `click` here.
+ */
+const CLICK_SLOP_PX = 8;
+/**
+ * How far a finger may slide before the press stops being a possible tap.
+ *
+ * The orbit answers a touch press from its first pixel, so a tap with an ordinary
+ * wobble turned the camera four degrees and the part slid out from under the
+ * finger: the tap landed and selected nothing. Wider than the mouse's slop
+ * because a fingertip is wider than a mouse button and cannot hold still.
+ */
+const TOUCH_TAP_SLOP_PX = 10;
+/** Travel of the press in progress, from where it went down. */
+let pressTravelPx = 0;
+let pressStartX = 0;
+let pressStartY = 0;
+/** What pressed: a mouse drag is filtered, a finger's tap never is. */
+let pressPointerType = 'mouse';
+
 // A lateral root or branch buds part-way along its parent's own segment, so the
 // aim gizmo has to start where the server will attach it, not at the parent's
 // tip. The drawn ring/arrow and the drag/pick hit tests all ask this helper, so
@@ -2342,6 +2381,13 @@ function focusCameraOnNode(
   // two nodes on opposite sides of a plant; a short eased travel reads as the
   // camera moving rather than the world being replaced.
   const destination = nodePos.clone().addScaledVector(horizontal, frameDist);
+  // The binding follows the part that was actually clicked. `cameraBindingPoint`
+  // is what a later refit, a Space recentre or the orbit's own hold reads, and
+  // it was only ever written by the recentre paths - never by a node focus. A
+  // double-click on another player's plant therefore framed it for one tween and
+  // left the binding naming your own seed, so the next refit threw the view back
+  // to the seed the player had just clicked away from.
+  cameraBindingPoint.copy(nodePos);
   startCameraFocus(nodePos, destination);
 }
 
@@ -2406,6 +2452,235 @@ function updateCameraFocus(deltaTime: number): void {
   cameraFocusOffset.lerp(tempCameraOffset, eased);
   camera.position.copy(controls.target).add(cameraFocusOffset);
   if (t >= 1) cameraFocusTween = null;
+}
+
+/**
+ * What the camera is orbiting.
+ *
+ * A double-click binds the view to whatever was clicked - a plant node, a patch
+ * of ground, or the planet itself from far enough out - and Space brings it back
+ * to the player's own plant. Without this the target was only ever "wherever the
+ * last framing put it", so a double-click on the ground was indistinguishable
+ * from a recenter: the next automatic refit took the view back.
+ */
+type CameraBinding = 'plant' | 'ground' | 'planet';
+let cameraBinding: CameraBinding = 'plant';
+const cameraBindingPoint = new THREE.Vector3();
+
+interface CameraBindTween {
+  fromTarget: THREE.Vector3;
+  fromPosition: THREE.Vector3;
+  toTarget: THREE.Vector3;
+  toPosition: THREE.Vector3;
+  elapsedMs: number;
+  durationMs: number;
+}
+let cameraBindTween: CameraBindTween | null = null;
+
+/** Scratch for picking the world under the pointer. */
+const cameraBindRaycaster = new THREE.Raycaster();
+const cameraBindNdc = new THREE.Vector2();
+const cameraBindPoint = new THREE.Vector3();
+const cameraBindCentre = new THREE.Vector3();
+const cameraBindSphere = new THREE.Sphere();
+const cameraBindSurfaceDir = new THREE.Vector3();
+
+/**
+ * Height of the ground that is actually *drawn* at a world x/z.
+ *
+ * The play disk is built from the authored field, so `clientSurfaceY` is exact
+ * over it - and exactness matters: a standing eye is less than a metre above the
+ * soil, and a relief error of a metre made a horizontal ray hit ground 7 m away
+ * when it was aimed at a hill a kilometre out. Past the disk's edge the ground is
+ * the horizon ring and the globe's relief, drawn from the spun relief field; the
+ * renderer's `reliefAtDirection` is the same function those shells read, so a
+ * distant hill is now where its pixels say it is.
+ */
+function bindGroundY(x: number, z: number): number {
+  const radius = renderConfig?.planetRadiusM ?? 0;
+  if (radius <= 0 || !environmentRenderer) return clientSurfaceY(x, z, 0);
+  if (Math.hypot(x, z) <= PLAY_DISK_RADIUS_M) return clientSurfaceY(x, z, 0);
+  const relief = environmentRenderer.reliefAtDirection(cameraBindSurfaceDir.set(x, radius, z));
+  return planetSurfaceY(radius, x, z) + relief + TERRAIN_SKIN_M;
+}
+
+/** Aim the shared pick ray through a screen position. */
+function aimCameraBindRay(clientX: number, clientY: number): void {
+  const rect = renderer.domElement.getBoundingClientRect();
+  cameraBindNdc.set(
+    ((clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1,
+    -((clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1,
+  );
+  cameraBindRaycaster.setFromCamera(cameraBindNdc, camera);
+}
+
+/**
+ * The terrain point under a screen position, by marching the view ray against
+ * the surface height. A double-click is a request to orbit a *place*, and a flat
+ * plane intersect is the wrong place on a curved, hilly body.
+ */
+function groundPointUnderPointer(clientX: number, clientY: number): THREE.Vector3 | null {
+  aimCameraBindRay(clientX, clientY);
+  const origin = cameraBindRaycaster.ray.origin;
+  const dir = cameraBindRaycaster.ray.direction;
+  const startGround = bindGroundY(origin.x, origin.z);
+  if (origin.y < startGround) return null;
+  // Reach is the optical horizon from this eye height, doubled: a hill just past
+  // the horizon is still worth a try, and a standing eye on a 100 km body sees
+  // about 1.5 km. The old `origin.y * 3` cap (80 m) made every distant hill
+  // unpickable, which is exactly the tap that did nothing.
+  const radius = renderConfig?.planetRadiusM ?? 0;
+  const eyeHeight = Math.max(0.5, origin.y - startGround);
+  const reach = THREE.MathUtils.clamp(
+    Math.max(2_000, Math.sqrt(2 * radius * eyeHeight) * 2),
+    2_000,
+    400_000,
+  );
+  const steps = 200;
+  let prevT = 0;
+  for (let i = 1; i <= steps; i += 1) {
+    // Super-linear spacing: dense near the eye, tens of metres apart far out, so
+    // a 2 km hill is sampled thoroughly without every sample landing in the
+    // first 20 m of ground.
+    const t = reach * (i / steps) ** 1.6;
+    cameraBindPoint.copy(origin).addScaledVector(dir, t);
+    if (cameraBindPoint.y <= bindGroundY(cameraBindPoint.x, cameraBindPoint.z)) {
+      let lo = prevT;
+      let hi = t;
+      for (let k = 0; k < 18; k += 1) {
+        const mid = (lo + hi) * 0.5;
+        cameraBindPoint.copy(origin).addScaledVector(dir, mid);
+        if (cameraBindPoint.y > bindGroundY(cameraBindPoint.x, cameraBindPoint.z)) lo = mid;
+        else hi = mid;
+      }
+      cameraBindPoint.copy(origin).addScaledVector(dir, hi);
+      return new THREE.Vector3(
+        cameraBindPoint.x,
+        bindGroundY(cameraBindPoint.x, cameraBindPoint.z),
+        cameraBindPoint.z,
+      );
+    }
+    prevT = t;
+  }
+  return null;
+}
+
+/** Travel to a new binding in one eased move, target and eye together. */
+function bindCameraTo(kind: CameraBinding, target: THREE.Vector3, position: THREE.Vector3): void {
+  cameraBinding = kind;
+  cameraBindingPoint.copy(target);
+  cameraUserMoved = true;
+  // The player asked to go here; a pending automatic refit must not outrun it.
+  cancelCameraAutoMove();
+  const travel = camera.position.distanceTo(position) + controls.target.distanceTo(target);
+  cameraBindTween = {
+    fromTarget: controls.target.clone(),
+    fromPosition: camera.position.clone(),
+    toTarget: target.clone(),
+    toPosition: position.clone(),
+    elapsedMs: 0,
+    // Long hops get longer, short ones stay snappy.
+    durationMs: THREE.MathUtils.clamp(320 + travel * 8, 320, 900),
+  };
+}
+
+/**
+ * What is under the cursor, measured in three dimensions.
+ *
+ * A double-click on a patch of ground is a request to look at *that thing*, and
+ * "that thing" is not the same size twice: a pebble, a dune crest, a hillside and
+ * a ridge all deserve different framing distances. The height falloff around the
+ * picked point says which one this is - how far it stands above its surroundings
+ * (prominence) and how far that shape reaches (footprint) - and both numbers are
+ * read from the drawn surface, so the frame matches what was clicked.
+ */
+interface TerrainFeatureFrame {
+  /** Radius of the shape being framed, metres. */
+  radiusM: number;
+  /** How far it stands above or below the ground around it, metres. */
+  prominenceM: number;
+}
+
+function measureTerrainFeature(point: THREE.Vector3): TerrainFeatureFrame {
+  const base = bindGroundY(point.x, point.z);
+  const rings = [2, 4, 8, 16, 32, 64, 128];
+  let prominence = 0;
+  let footprint = 1.5;
+  for (const ring of rings) {
+    let sameLevel = 0;
+    for (let i = 0; i < 8; i += 1) {
+      const angle = (i / 8) * Math.PI * 2;
+      const h = bindGroundY(point.x + Math.cos(angle) * ring, point.z + Math.sin(angle) * ring);
+      const drop = Math.abs(h - base);
+      prominence = Math.max(prominence, drop);
+      // A sample still at the picked point's level is part of the same shape.
+      if (drop <= Math.max(1.2, prominence * 0.35)) sameLevel += 1;
+    }
+    // The shape ends where its rim has left the level it was picked on.
+    if (sameLevel >= 5) footprint = ring;
+    else break;
+  }
+  const radiusM = THREE.MathUtils.clamp(footprint * 0.55 + prominence * 0.9, 1.5, 140);
+  return { radiusM, prominenceM: prominence };
+}
+
+/**
+ * Bind the orbit to a picked patch of terrain and frame the shape it belongs to,
+ * from a viewpoint at the angle the player was already looking from - with the
+ * point itself in the middle of the screen.
+ */
+function bindOrbitToTerrain(point: THREE.Vector3): void {
+  const radius = renderConfig?.planetRadiusM ?? 0;
+  const feature = measureTerrainFeature(point);
+  const halfVertical = (camera.fov * Math.PI) / 360;
+  const aspect = camera.aspect > 0 ? camera.aspect : 1;
+  const halfHorizontal = Math.atan(Math.tan(halfVertical) * aspect);
+  const halfAngle = Math.max(0.05, Math.min(halfVertical, halfHorizontal));
+  // Fill about three quarters of the frame with the shape. A pebble gets a metre
+  // of ground in view, a ridge gets a few hundred. The floor keeps the eye out of
+  // the soil; the ceiling stops a whole plain being framed from the stratosphere.
+  const wanted = THREE.MathUtils.clamp(
+    feature.radiusM / Math.tan(halfAngle * 0.75),
+    Math.max(6, currentCameraMinDistance() * 2),
+    260,
+  );
+  const up = surfaceUpAt(radius, point.x, point.z);
+  // Keep the compass direction the player was looking from, so the move reads as
+  // "go closer to that", not a jump to a new side of the hill.
+  const toEye = camera.position.clone().sub(point);
+  const flat = toEye.clone().addScaledVector(up, -toEye.dot(up));
+  if (flat.lengthSq() < 1e-4) flat.copy(camera.position).sub(controls.target);
+  flat.normalize();
+  const elevation = THREE.MathUtils.degToRad(26);
+  const direction = flat
+    .multiplyScalar(Math.cos(elevation))
+    .addScaledVector(up, Math.sin(elevation));
+  const position = point.clone().addScaledVector(direction, wanted);
+  // Never stand inside the slope being framed: lift the eye until the arm clears
+  // the ground it crosses, exactly as a plant framing does.
+  for (const t of [0.5, 0.75, 1]) {
+    const sample = point.clone().addScaledVector(direction, wanted * t);
+    const need = bindGroundY(sample.x, sample.z) + 1.0 - sample.y;
+    if (need > 0) position.y += need / t;
+  }
+  bindCameraTo('ground', point, position);
+}
+
+/** Advance a binding move. Runs after the ground rig, so it owns the frame. */
+function updateCameraBind(deltaTime: number): void {
+  const tween = cameraBindTween;
+  if (!tween) return;
+  // The orbit owns the eye while it is on, exactly as it does for the recenter.
+  if (planetViewActive) {
+    cameraBindTween = null;
+    return;
+  }
+  tween.elapsedMs += deltaTime * 1000;
+  const t = Math.min(1, tween.elapsedMs / tween.durationMs);
+  const eased = t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2;
+  controls.target.lerpVectors(tween.fromTarget, tween.toTarget, eased);
+  camera.position.lerpVectors(tween.fromPosition, tween.toPosition, eased);
+  if (t >= 1) cameraBindTween = null;
 }
 
 // Growth animation tracking - nodes with growthProgress < 1.0
@@ -2802,6 +3077,7 @@ function frameCameraOnPlant(
   // height here, where the ground clamp above has just worked out where the
   // subject stands.
   controls.target.y = tempTarget.y;
+  if (cameraBinding === 'plant') cameraBindingPoint.copy(tempTarget);
   // Recentring uses the same eased travel as a node focus: a Space press that
   // teleported the view was as disorienting as a node double-click was.
   startCameraFocus(tempTarget.clone(), destination);
@@ -2997,6 +3273,9 @@ function cameraMinDistanceForNode(node: PlantNodeData): number {
  * keys were held. `ground` keeps the old behaviour behind a config switch.
  */
 function cameraFliesFree(): boolean {
+  // A spectating player has no body for a ground rig to stand on, and nothing to
+  // follow: the eye is free whatever the camera mode says a living player uses.
+  if (spectating) return true;
   return (renderConfig?.cameraMode ?? 'free') === 'free';
 }
 
@@ -3045,9 +3324,12 @@ function applyCameraPan(deltaTime: number): void {
   });
   if (!move) return;
 
-  // Move both target and camera.position together so panning works even when
-  // controls.enabled = false (e.g. while the growth panel is open or drawing).
-  // OrbitControls.update() will keep the spherical offset intact.
+  // Move target and camera.position together: the keys travel the view. Holding
+  // the pivot instead (so only the eye moved) made W a dolly into the close-up
+  // limit, which reads as a dead key wherever the arm is already at that limit -
+  // a fresh spawn frames exactly there, so the camera did not move at all.
+  // Panning still works while controls.enabled = false (growth panel open or
+  // drawing), and OrbitControls.update() keeps the spherical offset intact.
   controls.target.x += move.x;
   controls.target.y += move.y;
   controls.target.z += move.z;
@@ -4715,6 +4997,9 @@ function leaveWorldToTitle(): void {
   if (resourceReadoutElement) resourceReadoutElement.style.display = 'none';
   // The drops belonged to that session; the next welcome brings its own.
   worldDrops.clear();
+  seasonRings.clear();
+  scarHealth.clear();
+  lastSeasonRings.clear();
   actionBar?.setVisible(false);
   hotbar?.setVisible(false);
   sporeChip?.setVisible(false);
@@ -5109,6 +5394,10 @@ async function initC01(): Promise<void> {
       },
       camera: {
         setPlanetView: (enabled: boolean) => setPlanetView(enabled),
+        // What the camera is orbiting right now, and where that point is. The
+        // binding is set by a double-click and by Space; this makes the state
+        // observable from the dev handle instead of only inferable from motion.
+        getCameraBinding: () => ({ kind: cameraBinding, point: cameraBindingPoint.toArray() }),
         // Re-aims the orbit at the sunlit side, so a dev time change can be
         // checked without hunting for the terminator by hand.
         framePlanetTowardSun: () => framePlanetViewTowardSun(),
@@ -5371,6 +5660,38 @@ async function initC01(): Promise<void> {
             z: width,
           }),
           terrainBody,
+        ),
+      );
+    }
+    // The play disc's heightfield stops at its rim, and the only collider out
+    // there used to be the planet's own ball - a bare sphere *at* the mean
+    // surface, which sits up to a hill's height below the soil the ring and the
+    // globe actually draw. A player who stepped off the disc therefore dropped
+    // into the gap between the body and the visible ground and could not climb
+    // out: the edge of the play area was a wall. One coarse heightfield over the
+    // band does for it what the fine one does for the disc, sampling the same
+    // surface the shells draw (`bindGroundY` is the drawn height, ring and globe
+    // included) so the ground underfoot stays the ground on screen.
+    if (planetRadiusM > 0) {
+      const bandCells = 128;
+      const bandWidth = 4_960;
+      const bandHeights = new Float32Array((bandCells + 1) * (bandCells + 1));
+      for (let col = 0; col <= bandCells; col += 1) {
+        for (let row = 0; row <= bandCells; row += 1) {
+          const x = (col / bandCells - 0.5) * bandWidth;
+          const z = (row / bandCells - 0.5) * bandWidth;
+          bandHeights[col * (bandCells + 1) + row] = bindGroundY(x, z);
+        }
+      }
+      const bandBody = rapierWorld.getWorld().createRigidBody(RAPIER.RigidBodyDesc.fixed());
+      terrainColliderRefs.push(
+        rapierWorld.getWorld().createCollider(
+          RAPIER.ColliderDesc.heightfield(bandCells, bandCells, bandHeights, {
+            x: bandWidth,
+            y: 1,
+            z: bandWidth,
+          }),
+          bandBody,
         ),
       );
     }
@@ -5649,6 +5970,22 @@ async function initC01(): Promise<void> {
       if (actionId === 'grow_cancel' && state.pressed) hideGrowthSelection();
 
       if (actionId === 'camera_recenter' && state.pressed) {
+        // In orbit, Space means "back to my plant". The recenter is a ground
+        // command, and `stepPlanetViewCamera` owns the eye while the orbit is on:
+        // writing the position from here as well left the two fighting frame by
+        // frame, so every press moved the eye somewhere else. Leave the orbit
+        // first, then frame the plant from the angle the player had.
+        if (planetViewActive) setPlanetView(false);
+        // Space always rebinds to the player's own plant, wherever the orbit had
+        // been bound: a ground patch, a node, the planet. The recenter itself is
+        // already an eased travel, so this is the whole command.
+        cameraBinding = 'plant';
+        cameraBindTween = null;
+        // Drop anything else that could hold the eye: a spring-arm target left
+        // from a bound ground patch, a node focus, or a pending refit. Space is
+        // the unconditional way home, so nothing may outlive it.
+        targetCameraDistance = -1;
+        cameraFocusTween = null;
         // The player's own recenter: centred on the plant, at the angle they were
         // already looking from. The pitch correction is for automatic framing only.
         recenterCamera(false);
@@ -5996,6 +6333,13 @@ async function initC01(): Promise<void> {
   canvas.addEventListener('click', (e) => {
     if (e.button !== 0) return; // Left click only
     if (performance.now() < suppressGrowthClickUntil) return;
+    // A camera drag is not a click. The browser sends one at the end of every
+    // press that comes back up on the canvas, so a tilt that ends on the plant
+    // selected a part and opened its growth panel; the same misread used to
+    // double-click its way into a reframe. Only a mouse press that stayed put
+    // counts (see `pressWasDrag`: a finger's tap is already filtered by the
+    // browser and drifts further than the slop).
+    if (pressWasDrag(pressPointerType, pressTravelPx, CLICK_SLOP_PX)) return;
 
     // Ignore clicks on UI elements (buttons, inputs, etc.)
     if (
@@ -6007,17 +6351,30 @@ async function initC01(): Promise<void> {
       return;
     }
 
-    // Ignore if this was a drag (orbit/pan) not a click
-    const clickDuration = performance.now() - clickStartTime;
-    const clickDistance = Math.hypot(e.clientX - clickStartPos.x, e.clientY - clickStartPos.y);
-    if (clickDuration > CLICK_MAX_DURATION || clickDistance > CLICK_MAX_DISTANCE) {
-      return; // Was a drag, not a click
+    // Ignore if this was a drag (orbit/pan) not a click. Both limits are the
+    // mouse's: a fingertip drifts past five pixels and rests longer than a fifth
+    // of a second on its way to a tap, and the browser withholds `click` after a
+    // real touch drag by itself, so measuring a finger here only lost taps - a
+    // tap that slid a dozen pixels selected nothing.
+    if (pressPointerType === 'mouse' || pressPointerType === '') {
+      const clickDuration = performance.now() - clickStartTime;
+      const clickDistance = Math.hypot(e.clientX - clickStartPos.x, e.clientY - clickStartPos.y);
+      if (clickDuration > CLICK_MAX_DURATION || clickDistance > CLICK_MAX_DISTANCE) {
+        return; // Was a drag, not a click
+      }
     }
 
+    // A finger's tap picks where it went down, not where it came off: the click
+    // arrives at the release point, and a tap that drifted a dozen pixels landed
+    // beside the part it was aiming at and selected nothing. A mouse tap does not
+    // drift, so it keeps the click's own point.
+    const touchLike = pressPointerType === 'touch' || pressPointerType === 'pen';
+    const tapX = touchLike ? clickStartPos.x : e.clientX;
+    const tapY = touchLike ? clickStartPos.y : e.clientY;
     const rect = canvas.getBoundingClientRect();
     const mouse = new THREE.Vector2(
-      ((e.clientX - rect.left) / rect.width) * 2 - 1,
-      -((e.clientY - rect.top) / rect.height) * 2 + 1,
+      ((tapX - rect.left) / rect.width) * 2 - 1,
+      -((tapY - rect.top) / rect.height) * 2 + 1,
     );
 
     const raycaster = new THREE.Raycaster();
@@ -6217,8 +6574,29 @@ async function initC01(): Promise<void> {
   // Double-click a plant node to recenter on that node; double-click empty
   // ground to recenter on the whole plant (the double_click_ground binding,
   // same framing as Space). Single clicks and growth never move the view.
+  /** Distance in pixels from a point to a segment, for picking a stem's length. */
+  function screenSegmentDistancePx(
+    x: number,
+    y: number,
+    ax: number,
+    ay: number,
+    bx: number,
+    by: number,
+  ): number {
+    const dx = bx - ax;
+    const dy = by - ay;
+    const lengthSq = dx * dx + dy * dy;
+    if (lengthSq < 1e-6) return Math.hypot(x - ax, y - ay);
+    const t = THREE.MathUtils.clamp(((x - ax) * dx + (y - ay) * dy) / lengthSq, 0, 1);
+    return Math.hypot(x - (ax + dx * t), y - (ay + dy * t));
+  }
+
   canvas.addEventListener('dblclick', (e) => {
     if (e.button !== 0) return;
+    // A double-click assembled out of two camera tilts is not a request to
+    // reframe anything: it is the browser counting two drag-releases. Only a
+    // mouse press that stayed put counts as the tap half of a double-click.
+    if (pressWasDrag(pressPointerType, pressTravelPx, CLICK_SLOP_PX)) return;
     if (growthSelectionStateMachineGetState(growthSelectionMachine) === 'drawing') return;
     if (
       e.target instanceof HTMLElement &&
@@ -6240,20 +6618,60 @@ async function initC01(): Promise<void> {
     // that visibly lands on it and then frames your own plant reads as a bug.
     let picked: PlantNodeData | null = null;
     let pickedLookup: Map<string, PlantNodeData> = plantNodes;
-    let pickedPx = NODE_DOUBLE_CLICK_PICK_PX;
+    // Pixels, not a fraction of each node's own pick radius. A ratio let a big,
+    // far node beat the part under the cursor: its radius normalised a large
+    // distance to a small score, so double-clicking another player's plant 4.5 m
+    // away bound your own seed because a root of yours reached near the click
+    // and its parent's pick radius was wide. The radius is an *accept* test;
+    // the winner is whichever drawn extent is actually nearest the cursor.
+    let pickedScore = Number.POSITIVE_INFINITY;
     const consider = (nodes: Map<string, PlantNodeData>, onlyOwnNodes: boolean): void => {
       for (const node of nodes.values()) {
         if (onlyOwnNodes && !node.isOwnPlant) continue;
         // Underground nodes are only visible (and pickable) in the root layer.
         if (node.type === 0 && !node.isSeed && !rootSightOn && !camBelowGround) continue;
         const parent = node.parentId ? nodes.get(node.parentId) : undefined;
-        nodePickVector.copy(resolveDrawnNodePosition(node, parent, nodes.values())).project(camera);
+        const nodeWorld = resolveDrawnNodePosition(node, parent, nodes.values()).clone();
+        nodePickVector.copy(nodeWorld).project(camera);
         if (nodePickVector.z > 1) continue; // behind the camera
         const px = ((nodePickVector.x + 1) / 2) * rect.width;
         const py = ((-nodePickVector.y + 1) / 2) * rect.height;
-        const distancePx = Math.hypot(px - localX, py - localY);
-        if (distancePx < pickedPx) {
-          pickedPx = distancePx;
+        // A node is not a point. A stem or a root is a *line* between its own
+        // joint and its children, and the pick used to be a fixed ring around
+        // the joint alone: a click anywhere along a limb, on a leaf, on a seed
+        // or on another player's trunk landed outside it and fell through to the
+        // ground behind the plant, so the terrain got the click the player aimed
+        // at the plant. The click is measured against the node's projected
+        // extent - its joint, every segment to a child, and its own radius - and
+        // each hit is scored by how much of its own footprint it filled, so a
+        // small near part does not lose to a large far one.
+        const halfVertical = Math.tan((camera.fov * Math.PI) / 360);
+        const eyeToNode = camera.position.distanceTo(nodeWorld);
+        const radiusPx =
+          (Math.max(0.3, node.radius * 2) / Math.max(0.1, eyeToNode * halfVertical)) *
+          (rect.height / 2);
+        const acceptPx = THREE.MathUtils.clamp(
+          Math.max(NODE_DOUBLE_CLICK_PICK_PX, radiusPx * 1.8),
+          NODE_DOUBLE_CLICK_PICK_PX,
+          rect.height * 0.4,
+        );
+        let distancePx = Math.hypot(px - localX, py - localY);
+        for (const childId of node.children ?? []) {
+          const child = nodes.get(childId);
+          if (!child) continue;
+          const childParent = child.parentId ? nodes.get(child.parentId) : undefined;
+          const childWorld = resolveDrawnNodePosition(child, childParent, nodes.values()).clone();
+          nodePickVector.copy(childWorld).project(camera);
+          if (nodePickVector.z > 1) continue;
+          const cx = ((nodePickVector.x + 1) / 2) * rect.width;
+          const cy = ((-nodePickVector.y + 1) / 2) * rect.height;
+          distancePx = Math.min(
+            distancePx,
+            screenSegmentDistancePx(localX, localY, px, py, cx, cy),
+          );
+        }
+        if (distancePx <= acceptPx && distancePx < pickedScore) {
+          pickedScore = distancePx;
           picked = node;
           pickedLookup = nodes;
         }
@@ -6262,9 +6680,83 @@ async function initC01(): Promise<void> {
     consider(plantNodes, true);
     for (const nodes of otherPlayerPlants.values()) consider(nodes, false);
 
-    if (picked) focusCameraOnNode(picked, pickedLookup);
-    else recenterCamera(false);
+    if (picked) {
+      cameraBinding = 'plant';
+      // The focus tween owns the move; a binding tween would fight it.
+      cameraBindTween = null;
+      focusCameraOnNode(picked, pickedLookup);
+      return;
+    }
+
+    // The planet itself. From a wide shot the body is small on screen, and a
+    // double-click on it meant "go back to my plant", which threw the view away
+    // from exactly what was clicked. Bind the orbit to the body and let the
+    // orbit framing centre it instead.
+    // Only from genuinely far out: 2 km above the play area still sees hills as
+    // hills, and treating that as "the planet" made a tap on a ridge enter the
+    // orbit instead of binding the ridge.
+    const bodyRadius = renderConfig?.planetRadiusM ?? 0;
+    if (bodyRadius > 0 && (planetViewActive || camera.position.length() > 20_000)) {
+      aimCameraBindRay(e.clientX, e.clientY);
+      cameraBindCentre.set(0, -bodyRadius, 0);
+      cameraBindSphere.set(cameraBindCentre, bodyRadius);
+      if (cameraBindRaycaster.ray.intersectSphere(cameraBindSphere, cameraBindPoint)) {
+        cameraBinding = 'planet';
+        cameraBindTween = null;
+        // The click chose a *part* of the body, not "the planet". Remember the
+        // direction it landed on: the orbit opens over that ground and steers to
+        // it until the player drags, instead of always snapping to the pole.
+        planetViewEntryDir.copy(cameraBindPoint).sub(cameraBindCentre).normalize();
+        if (planetViewActive) {
+          // Already orbiting: fly the eye round to the part that was clicked.
+          planetViewAutoAimDir.copy(planetViewEntryDir);
+          planetViewUserAdjusted = false;
+        } else {
+          planetViewEntryDirPending = true;
+          setPlanetView(true);
+        }
+        return;
+      }
+    }
+
+    // Ground: bind the orbit to the patch that was clicked and keep the eye at a
+    // watchable distance from it, rather than re-centring the plant.
+    const ground = groundPointUnderPointer(e.clientX, e.clientY);
+    if (!ground) return;
+    bindOrbitToTerrain(ground);
   });
+
+  // Measure every press so the click the browser synthesises at the end of a
+  // camera drag can be told from a tap. Capture phase, so the travel is counted
+  // before OrbitControls or the growth aim handle see the same events.
+  canvas.addEventListener(
+    'pointerdown',
+    (e) => {
+      pressTravelPx = 0;
+      pressStartX = e.clientX;
+      pressStartY = e.clientY;
+      pressPointerType = e.pointerType;
+    },
+    { capture: true },
+  );
+  canvas.addEventListener(
+    'pointermove',
+    (e) => {
+      if (e.buttons === 0) return;
+      pressTravelPx = Math.max(
+        pressTravelPx,
+        Math.hypot(e.clientX - pressStartX, e.clientY - pressStartY),
+      );
+      // Inside the dead zone the finger is still a possible tap, so the view
+      // holds still and the part stays under it. Capture phase at the target,
+      // so this runs before OrbitControls' own listener and stopping the event
+      // is what keeps the camera from turning.
+      if (pressInsideTapSlop(e.pointerType, pressTravelPx, TOUCH_TAP_SLOP_PX)) {
+        e.stopImmediatePropagation();
+      }
+    },
+    { capture: true },
+  );
 
   // Grabbing the camera cancels any automatic framing still in flight.
   canvas.addEventListener('pointerdown', () => {
@@ -6439,8 +6931,14 @@ async function initC01(): Promise<void> {
     // A tap on the direction handle should turn nothing and select nothing: it
     // is a handle, not the part. Suppress the click that follows it. A drag is
     // suppressed too, and a tap on the part still reaches selection.
-    const tappedDirection = press?.kind === 'direction' && travel < GROWTH_AIM_JOINT_DRAG_PX;
-    if (!cancelled && (travel >= GROWTH_AIM_JOINT_DRAG_PX || tappedDirection)) {
+    // The same travel rule the click uses, and for the same reason: it belongs
+    // to the mouse. A finger drifts past eight pixels on an honest tap, and a
+    // browser withholds `click` after a real touch drag anyway, so a travel rule
+    // applied to touch only lost taps - a joint placed by a finger that moved a
+    // dozen pixels never landed, and a part tapped the same way never selected.
+    const draggedOnPurpose = pressWasDrag(e.pointerType, travel, GROWTH_AIM_JOINT_DRAG_PX);
+    const tappedDirection = press?.kind === 'direction' && !draggedOnPurpose;
+    if (!cancelled && (draggedOnPurpose || tappedDirection)) {
       suppressGrowthClickUntil = performance.now() + 350;
     }
     growthAimJointPress = null;
@@ -6900,6 +7398,10 @@ renderer.shadowMap.type = THREE.PCFShadowMap;
 // The sun and the plant move too slowly to need a fresh shadow pass every
 // frame; renderFrame refreshes it on a timer instead.
 renderer.shadowMap.autoUpdate = false;
+// The final grade: the scene renders linear into a half-float target and this
+// pass adds bloom, the filmic curve and the sRGB encode. Measured at ~2.4 ms at
+// 1.32 Mpx, ~1 ms at the sizes this game usually draws.
+const postPipeline = new PostPipeline(renderer);
 app.appendChild(renderer.domElement);
 // A GPU context lost while the window was minimised or the driver reset leaves
 // the canvas black with no error and no frames, and nothing in the loop notices:
@@ -8272,6 +8774,39 @@ function showPlantLostScreen(): void {
  * and the welcome handler does the rest: adopt it, reframe, show the HUD again.
  * If the socket is gone there is nothing to ask, so the title is the fallback.
  */
+/**
+ * Plant the ancestor's lineage instead of a fresh seed.
+ *
+ * The seed is spent server-side and the new plant starts with the dead plant's
+ * seasons, so the rings on the ground are the ancestor's record and not a fresh
+ * one. No spawn scene: the server finds clear ground, because the choice being
+ * made here is lineage, not location.
+ */
+function requestHeirloomSeed(): void {
+  if (respawnPending || spawnScene) return;
+  if (!ws || ws.readyState !== WebSocket.OPEN) {
+    requestNewSeed();
+    return;
+  }
+  // Heirloom first: it is the one that descends from a plant the player grew.
+  const useSeed = inventorySlots.some((slot) => slot?.itemId === 'heirloom_seed_basic')
+    ? 'heirloom'
+    : 'offspring';
+  respawnPending = true;
+  ws.send(JSON.stringify({ type: MESSAGE_TYPE.RESPAWN, payload: { useSeed } }));
+}
+
+/** Seeds in the pouch that can start a descendant, by item id. */
+function inheritedSeedCount(): number {
+  return inventorySlots.reduce((sum, slot) => {
+    if (!slot) return sum;
+    if (slot.itemId === 'heirloom_seed_basic' || slot.itemId === 'offspring_seed_basic') {
+      return sum + slot.count;
+    }
+    return sum;
+  }, 0);
+}
+
 function requestNewSeed(): void {
   if (respawnPending || spawnScene) return;
   // The card's seed button opens the same seed scene Play uses. A live socket
@@ -8390,11 +8925,13 @@ function handleOwnPlantLoss(
         ...(source ? { source } : {}),
         stats: deathStats,
         reason: reason ?? 'It died.',
+        inheritedSeeds: inheritedSeedCount(),
       },
       {
         mount: uiShell?.getLayer('modal') ?? document.body,
         onSpectate: () => enterSpectate(),
         onNewSeed: () => requestNewSeed(),
+        onHeirloomSeed: () => requestHeirloomSeed(),
       },
     );
     return;
@@ -9451,6 +9988,17 @@ const worldDrops = new WorldDrops({
   groundNormal: (x, z) => drawnGround.sample(x, z).normal,
   pickDistanceM: () => renderConfig?.dropPickDistanceM ?? 6,
 });
+/**
+ * The plant's seasons as rings on the ground, and a lesion per damaged part.
+ *
+ * Built with the scene, like the drops, so a sync that lands before the first
+ * frame has somewhere to draw. Static: a ring is a record of something that
+ * already happened, so it is rebuilt when a sync arrives, not per frame.
+ */
+const seasonRings = new SeasonRings({
+  scene,
+  groundY: (x, z) => drawnGround.height(x, z),
+});
 // Sky-coloured background/fog so the world is never pitched into near-black.
 // EnvironmentRenderer tints both toward the live horizon colour each frame,
 // so this is the neutral starting colour before weather takes over.
@@ -9476,7 +10024,73 @@ camera.lookAt(0, 0, 0);
  * a degree is below what the viewport can show and still leaves the azimuth
  * defined.
  */
-const CAMERA_MIN_POLAR_ANGLE = 0.0005;
+/**
+ * How close to the top (or bottom) of the orbit the eye may get, in radians.
+ * Not zero: exactly above the target the camera's up lies along the view and the
+ * picture's roll is whatever the last delta says, so the view snapped to an
+ * arbitrary heading. A tenth of a degree keeps the basis well conditioned and
+ * still looks straight down.
+ */
+const CAMERA_MIN_POLAR_ANGLE = 0.002;
+
+/**
+ * Radians from the top (or bottom) of the orbit inside which the heading is held.
+ *
+ * Near the pole the eye is over (or under) the target and the camera's up lies
+ * along the view, so the orientation of the picture is decided by a fraction of
+ * a degree of azimuth: a few pixels of sideways drift while looking straight down
+ * spun the whole world about the view axis, which read as the camera turning its
+ * top to some arbitrary direction while still looking down. Inside the cap the
+ * azimuth is frozen, so the world stays put; outside it nothing changes.
+ */
+function poleLockAngleRad(): number {
+  return renderConfig?.cameraPoleLockAngle ?? 0.35;
+}
+
+/**
+ * The roll the picture is holding while the eye is at a pole.
+ *
+ * At the top of the orbit the eye is above the target, so the surface normal the
+ * rig would use for `camera.up` is nearly parallel to the view. Three's lookAt
+ * then has almost no information to build the basis from, and the picture rolled
+ * about the view axis as the hand drifted: the camera turned its top to an
+ * arbitrary direction while still looking straight down. Inside the cap the up
+ * is carried over from the last frame the view was off the pole, projected across
+ * the view, so the horizon stays where the player left it and a sideways drag
+ * turns the view instead of rolling it.
+ */
+const poleStableUp = new THREE.Vector3(0, 1, 0);
+/** Heading the held up was last turned to, so a drag turns the view by its delta. */
+let poleLastThetaRad = 0;
+
+function applyPoleUpGuard(): void {
+  const theta = controls.getAzimuthalAngle();
+  const cap = poleLockAngleRad();
+  const phi = controls.getPolarAngle();
+  const atPole = cap > 0 && (phi <= cap || phi >= Math.PI - cap);
+  if (!atPole) {
+    poleStableUp.copy(camera.up);
+    poleLastThetaRad = theta;
+    return;
+  }
+  tempVector.copy(controls.target).sub(camera.position);
+  if (tempVector.lengthSq() < 1e-8) return;
+  tempVector.normalize();
+  // Turn the held up by exactly the heading change under it. Holding it still
+  // froze the view instead of turning it: the eye sits on the axis, so an
+  // azimuth change moves nothing on screen unless the picture comes with it.
+  // The axis is the view direction, which points away from the eye, so the sign
+  // is the negative of the azimuth's about `up`.
+  const dTheta = theta - poleLastThetaRad;
+  poleLastThetaRad = theta;
+  if (Math.abs(dTheta) > 1e-6) poleStableUp.applyAxisAngle(tempVector, -dTheta);
+  // Drop the up's component along the view: what is left is the picture's own
+  // vertical, carried over from the last frame and turned with the hand.
+  poleStableUp.addScaledVector(tempVector, -poleStableUp.dot(tempVector));
+  if (poleStableUp.lengthSq() < 1e-8) return;
+  poleStableUp.normalize();
+  camera.up.copy(poleStableUp);
+}
 
 /**
  * Ceiling on the pitch a blocked orbit may spend looking up, radians (~75°).
@@ -9692,6 +10306,8 @@ if (isDevMode) {
         controls: OrbitControls;
         /** The scene, for inspecting a named mesh (the cavity bowl, the soil). */
         scene: THREE.Scene;
+        /** The final grade, so its bloom can be inspected or turned off live. */
+        post: import('./render/PostPipeline.js').PostPipeline;
         setCamera: (px: number, py: number, pz: number, tx: number, ty: number, tz: number) => void;
         rootSight: (on: boolean) => void;
         /** Why Root Sight is open or shut: counts plus a one-line summary. */
@@ -9794,6 +10410,7 @@ if (isDevMode) {
     tiers: (limit?: number) => webgpuRenderer?.readRenderData(limit) ?? Promise.resolve([]),
     plants: () => webgpuRenderer?.plantTable() ?? [],
     renderer,
+    post: postPipeline,
     scene,
     setCamera: (px, py, pz, tx, ty, tz) => {
       cameraFocusTween = null;
@@ -9885,6 +10502,18 @@ const planetViewSavedTarget = new THREE.Vector3();
 // and its pan is on. Restoring only the distances left the ground view panning
 // at the orbit's speed and zooming at the orbit's rate.
 let planetViewSavedPanSpeed = 1;
+/**
+ * The ground camera's damping, put back when the orbit closes.
+ *
+ * Damping keeps the rig moving for a few frames after the hand stops. In the
+ * orbit that residual motion is a second writer: the rig applies its leftover
+ * spherical and panOffset every frame, while `stepPlanetViewCamera` re-aims the
+ * look and pulls the eye off the floor in the same frame, so the two traded the
+ * camera back and forth and the picture shook while it was being moved. Purely
+ * hand-driven motion has no residual to fight over, so the orbit runs without
+ * it and the ground keeps it.
+ */
+let planetViewSavedDamping = true;
 let planetViewSavedZoomSpeed = 1;
 // The orbit spends the wheel itself (see the wheel handler): OrbitControls' dolly
 // is a fraction of the distance to the body's centre, which near the ground is
@@ -9898,6 +10527,18 @@ let planetViewSavedRotateSpeed = 1;
 let planetViewUserAdjusted = false;
 const planetViewAimDir = new THREE.Vector3();
 const planetViewAimTarget = new THREE.Vector3();
+/**
+ * Where the orbit steers while the player has not dragged it.
+ *
+ * It used to be recomputed from a constant "home" direction every frame, so a
+ * double-click on a part of the body opened the orbit there and the next frame
+ * pulled it back to the pole: every entry looked the same and the eye never
+ * settled where it had been put. The seat is chosen at entry now and holds.
+ */
+const planetViewAutoAimDir = new THREE.Vector3(0, 1, 0);
+/** One-shot seat for the next entry into planet view, from a double-click. */
+const planetViewEntryDir = new THREE.Vector3();
+let planetViewEntryDirPending = false;
 /** Scratch for the orbit camera, allocated once. */
 const planetViewCentre = new THREE.Vector3();
 const planetViewEye = new THREE.Vector3();
@@ -9956,6 +10597,11 @@ function setPlanetView(enabled: boolean): void {
   const radius = renderConfig?.planetRadiusM ?? 0;
   if (radius <= 0) return;
   planetViewActive = enabled;
+  if (enabled) {
+    // The orbit is its own binding: the whole body, not a point on it.
+    cameraBinding = 'planet';
+    cameraBindTween = null;
+  }
   // The renderer decides "the eye is buried in the earth" from the eye's y and
   // the ground it stands over. An orbit under the planet is below that plane by
   // construction, and the test then switched off the body, the terrain shells
@@ -10011,6 +10657,8 @@ function setPlanetView(enabled: boolean): void {
     planetViewSavedZoomSpeed = controls.zoomSpeed;
     planetViewSavedEnableZoom = controls.enableZoom;
     planetViewSavedRotateSpeed = controls.rotateSpeed;
+    planetViewSavedDamping = controls.enableDamping;
+    controls.enableDamping = false;
     controls.enablePan = true;
     // The hand speeds are tunables, not constants in the rig: the orbit is a
     // whole planet across, so a drag or a wheel notch that feels right at arm's
@@ -10025,7 +10673,13 @@ function setPlanetView(enabled: boolean): void {
     // Frame the globe from the sunlit side, slightly above its equator, at the
     // configured distance from the centre.
     planetViewUserAdjusted = false;
-    planetViewLitDirection(planetViewAimDir);
+    if (planetViewEntryDirPending) {
+      planetViewAimDir.copy(planetViewEntryDir).normalize();
+      planetViewEntryDirPending = false;
+    } else {
+      planetViewHomeDirection(planetViewAimDir);
+    }
+    planetViewAutoAimDir.copy(planetViewAimDir);
     camera.position
       .set(0, -radius, 0)
       .addScaledVector(planetViewAimDir, radius * distanceMultiplier);
@@ -10044,6 +10698,7 @@ function setPlanetView(enabled: boolean): void {
     controls.zoomSpeed = planetViewSavedZoomSpeed;
     controls.enableZoom = planetViewSavedEnableZoom;
     controls.rotateSpeed = planetViewSavedRotateSpeed;
+    controls.enableDamping = planetViewSavedDamping;
     // Back to the seat the orbit was entered from, not a remembered number: the
     // soil under the play area is relief and it moves when the field does.
     controls.target.copy(planetViewSavedTarget);
@@ -10069,6 +10724,9 @@ function stepPlanetViewCamera(deltaTime: number): void {
     if (controls.enableZoom !== planetViewSavedEnableZoom) {
       controls.enableZoom = planetViewSavedEnableZoom;
     }
+    if (controls.enableDamping !== planetViewSavedDamping) {
+      controls.enableDamping = planetViewSavedDamping;
+    }
     return;
   }
   const radius = renderConfig?.planetRadiusM ?? 0;
@@ -10080,7 +10738,7 @@ function stepPlanetViewCamera(deltaTime: number): void {
   // change therefore rotates the body to face the sun instead of leaving the
   // camera on the night side to watch a black disc.
   if (!planetViewUserAdjusted) {
-    planetViewLitDirection(planetViewAimTarget);
+    planetViewAimTarget.copy(planetViewAutoAimDir);
     planetViewEye.copy(camera.position).sub(planetViewCentre);
     const distanceToCentre = planetViewEye.length();
     if (distanceToCentre > 1e-3) {
@@ -10180,12 +10838,27 @@ function planetViewLitDirection(out: THREE.Vector3): THREE.Vector3 {
   return out;
 }
 
+/**
+ * Where the orbit looks when the player has not moved it: their own ground.
+ *
+ * The play area is the planet's pole, so the home direction is straight up from
+ * the body's centre. Aiming the orbit at the *lit* side instead parked it on the
+ * day hemisphere whatever the hour, so at night planet view showed a sunlit
+ * planet while the ground under the plant was dark, and the sun was always
+ * behind the camera. The orbit now opens over the plant, which means the light
+ * on the disc is the light on the ground.
+ */
+function planetViewHomeDirection(out: THREE.Vector3): THREE.Vector3 {
+  return out.copy(WORLD_UP);
+}
+
 /** Dev/panel action: re-open the orbit on the lit side, whatever the hour. */
 function framePlanetViewTowardSun(): void {
   const radius = renderConfig?.planetRadiusM ?? 0;
   if (!planetViewActive || radius <= 0) return;
   planetViewCentre.set(0, -radius, 0);
   planetViewLitDirection(planetViewAimDir);
+  planetViewAutoAimDir.copy(planetViewAimDir);
   const distance = Math.max(
     camera.position.distanceTo(planetViewCentre),
     radius + planetViewClearanceM(),
@@ -10256,12 +10929,18 @@ sunLight.position.set(50, 100, 50);
 sunLight.castShadow = true;
 sunLight.shadow.mapSize.width = 1024;
 sunLight.shadow.mapSize.height = 1024;
-sunLight.shadow.camera.near = 10;
-sunLight.shadow.camera.far = 200;
-sunLight.shadow.camera.left = -100;
-sunLight.shadow.camera.right = 100;
-sunLight.shadow.camera.top = 100;
-sunLight.shadow.camera.bottom = -100;
+// The box is small on purpose. At 200 m across in a 1024 map one texel was
+// 0.2 m of ground, which is why grazing sun needed a 1.5 m normal bias to stay
+// clean - and a bias that large lifts an object's shadow off its own base. The
+// plant grows at the target point, so 56 m across is all the shadow needs: one
+// texel is now 5.5 cm, and the contact shadow can be sharp again.
+sunLight.shadow.camera.near = 2;
+sunLight.shadow.camera.far = 400;
+sunLight.shadow.camera.left = -28;
+sunLight.shadow.camera.right = 28;
+sunLight.shadow.camera.top = 28;
+sunLight.shadow.camera.bottom = -28;
+sunLight.shadow.camera.updateProjectionMatrix();
 scene.add(sunLight);
 
 const hemisphereLight = new THREE.HemisphereLight(0x87ceeb, 0x8b4513, 0.3);
@@ -10587,6 +11266,13 @@ async function handleWelcome(payload: unknown): Promise<void> {
   // The node set WELCOME carries is this plant's, not whatever the mirror still
   // held from the plant that just died.
   peakNodeCount = welcome.nodes?.length ?? 0;
+  // The seasons this plant carries. WELCOME carries them because a plant grown
+  // from an heirloom or offspring seed has its ancestor's history from the first
+  // frame, and a respawn never asks for the sync that would otherwise show it.
+  // A welcome is a new body under the same id after a respawn: the scars of the
+  // plant it replaced are not this one's.
+  scarHealth.delete(welcome.plantId);
+  applySeasonRings(welcome.plantId, welcome.seasonRings, plantNodes);
 
   // Clear other players' plants to avoid stale data on reconnect
   otherPlayerPlants.clear();
@@ -11028,16 +11714,39 @@ function handleTerrainEdits(payload: unknown): void {
   terrainRevision = Math.max(terrainRevision, Number(update.revision ?? 0));
 }
 
+/** The season the rings were last drawn for, so a new one asks for the plant. */
+let ringSeasonSeen: number | null = null;
+
 function handleSeasonUpdate(payload: unknown): void {
   const season = payload as {
     season: number;
     remainingSeconds: number;
     calamity?: boolean;
+    threat?: 'minor' | 'moderate' | 'severe' | 'catastrophic';
   };
+  // A new season is a new ring. Nothing else on the wire carries the rings, so
+  // without this the outermost ring only appeared at the next reconnect.
+  if (ringSeasonSeen !== season.season) {
+    const first = ringSeasonSeen === null;
+    ringSeasonSeen = season.season;
+    if (!first && ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: MESSAGE_TYPE.PLANT_SYNC_REQUEST, payload: {} }));
+    }
+  }
   seasonNumber = season.season;
   seasonEndsAtMs = performance.now() + Math.max(0, season.remainingSeconds) * 1000;
   updateSeasonChip();
-  if (season.calamity) notify(`Season ${season.season} begins.`, 'state', 4000);
+  if (season.calamity) {
+    // A calamity is a placed event with a size now, not the end of the world, and
+    // the level is the difference between a graze and a lost limb.
+    notify(
+      season.threat
+        ? `A ${season.threat} calamity passes; season ${season.season} begins.`
+        : `Season ${season.season} begins.`,
+      'state',
+      4000,
+    );
+  }
 }
 
 function handleMutationState(payload: unknown): void {
@@ -11206,12 +11915,24 @@ function handlePlantUproot(payload: unknown): void {
 function handlePlantDamage(payload: unknown): void {
   const damage = payload as {
     plantId: string;
+    nodeId?: string | null;
+    nodeHealth?: number;
     source?: string;
     amount?: number;
     totalBiomass?: number;
     damageHp?: number;
     structuralThreshold?: number;
   };
+  // A wound is news about one part's health, and the scar is drawn from health.
+  // Update it here so the lesion appears with the hit, not at the next sync.
+  if (damage.nodeId && typeof damage.nodeHealth === 'number') {
+    const nodes = damage.plantId === plantId ? plantNodes : otherPlayerPlants.get(damage.plantId);
+    const hit = nodes?.get(damage.nodeId);
+    if (nodes && hit) {
+      hit.health = damage.nodeHealth;
+      refreshSeasonRings(damage.plantId, nodes);
+    }
+  }
   if (damage.plantId !== plantId) return;
   if (typeof damage.damageHp === 'number' && typeof damage.structuralThreshold === 'number') {
     plantStructure = {
@@ -11677,6 +12398,13 @@ function handleReject(payload: unknown): void {
       : refusalCopy(reject.reason);
   console.warn('[PlantLegacy] REJECT received:', reject);
   notify(readableReason, 'error', 5000);
+  // A refused respawn (no seed in the pouch, no clear ground) has to hand the
+  // death card back, or the button that sent it stays disabled for good.
+  if (reject.originalType === MESSAGE_TYPE.RESPAWN) {
+    respawnPending = false;
+    // The card handed itself over to the seed scene; a refusal gives it back.
+    setDeathCardHidden(false);
+  }
 }
 
 function handleError(payload: unknown): void {
@@ -11749,6 +12477,80 @@ function handleDevResponse(payload: unknown): void {
   notify(msg, ok ? 'state' : 'error', 3000);
 }
 
+/**
+ * Rebuild a plant's rings and scars from the draw-space nodes a sync just built.
+ *
+ * Both handlers already turn the wire's nodes into positions and health, so this
+ * reads those instead of re-deriving them: a scar has to sit on the part the
+ * player can see, not on the coordinate the server measured.
+ */
+/**
+ * The rings each plant last reported, kept so damage can redraw the scars on its
+ * own. `PLANT_DAMAGE` says nothing about seasons, so a hit must not invent rings;
+ * it only changes the health the existing ones are drawn against.
+ */
+const lastSeasonRings = new Map<string, SeasonRingView[]>();
+
+/**
+ * The worst every part has been seen at, per plant, so a wound leaves a scar.
+ *
+ * Tissue regrows within seconds and `PLANT_SYNC` then reports the part at full
+ * health, which took its lesion away again: a mark that flickered for a second
+ * was a flash, not a scar. A scar is the record of a wound that happened, so the
+ * lowest health seen this session is what gets drawn, until the plant itself is
+ * gone.
+ */
+const scarHealth = new Map<string, Map<string, number>>();
+
+function applySeasonRings(
+  id: string,
+  rings: SeasonRingView[] | undefined,
+  nodes: Map<
+    string,
+    { id: string; position: THREE.Vector3; radius: number; health: number; isSeed?: boolean }
+  >,
+): void {
+  const seen = scarHealth.get(id) ?? new Map<string, number>();
+  scarHealth.set(id, seen);
+  const scarNodes: ScarNodeView[] = [];
+  for (const node of nodes.values()) {
+    const worst = Math.min(node.health, seen.get(node.id) ?? node.health);
+    seen.set(node.id, worst);
+    scarNodes.push({
+      id: node.id,
+      x: node.position.x,
+      y: node.position.y,
+      z: node.position.z,
+      radius: node.radius,
+      health: worst,
+      isSeed: node.isSeed,
+    });
+  }
+  lastSeasonRings.set(id, rings ?? []);
+  seasonRings.setPlant(id, rings ?? [], scarNodes);
+}
+
+/**
+ * Redraw a plant's scars from the health the client already holds.
+ *
+ * Called when damage lands, so a wound scars as it happens instead of waiting
+ * for the next sync; a plant with no rings recorded yet has nothing to draw and
+ * is skipped rather than guessed at.
+ */
+function refreshSeasonRings(
+  id: string,
+  nodes:
+    | Map<
+        string,
+        { id: string; position: THREE.Vector3; radius: number; health: number; isSeed?: boolean }
+      >
+    | undefined,
+): void {
+  const rings = lastSeasonRings.get(id);
+  if (!rings || !nodes) return;
+  applySeasonRings(id, rings, nodes);
+}
+
 function handlePlantSync(payload: unknown): void {
   const sync = payload as {
     plants: Array<{
@@ -11766,6 +12568,8 @@ function handlePlantSync(payload: unknown): void {
       };
       /** Display names of the mutations this plant expresses. */
       mutations?: string[];
+      /** One ring per season, oldest first; absent from an older server. */
+      seasonRings?: SeasonRingView[];
       rootNodeId: string | null;
       totalBiomass: number;
       totalEnergy: number;
@@ -12002,6 +12806,7 @@ function handlePlantSync(payload: unknown): void {
       }
       otherPlayerPlants.set(plant.id, target);
     }
+    applySeasonRings(plant.id, plant.seasonRings, target);
   }
   // Update renderer with all plants
   if (plantRenderer) {
@@ -12027,6 +12832,8 @@ function handlePlantCreated(payload: unknown): void {
       rootNodeId: string | null;
       totalBiomass: number;
       totalUpkeep: number;
+      /** One ring per season, oldest first; absent from an older server. */
+      seasonRings?: SeasonRingView[];
       nodes: Array<{
         id: string;
         plantId: string;
@@ -12103,6 +12910,7 @@ function handlePlantCreated(payload: unknown): void {
     });
   }
   otherPlayerPlants.set(created.plant.id, otherPlant);
+  applySeasonRings(created.plant.id, created.plant.seasonRings, otherPlant);
   if (created.plant.ownerId) plantOwners.set(created.plant.id, created.plant.ownerId);
   if (created.plant.ownerName?.trim()) {
     plantOwnerNames.set(created.plant.id, created.plant.ownerName.trim());
@@ -12140,6 +12948,9 @@ function handlePlantRemoved(payload: unknown): void {
     plantId: removed.plantId,
     isOwnPlant: removed.plantId === plantId,
   });
+  seasonRings.remove(removed.plantId);
+  lastSeasonRings.delete(removed.plantId);
+  scarHealth.delete(removed.plantId);
   if (removed.plantId === plantId) {
     // Failed germination or removal with persistence off. There is no
     // implicit restore: the player reloads to start a fresh seed.
@@ -12314,7 +13125,12 @@ async function connect(): Promise<void> {
         spawn: reconnectData?.plantId ? undefined : (pendingSpawn ?? undefined),
       },
     });
-    console.log('[PlantLegacy] Sending HELLO:', hello);
+    // Never log `hello`: it carries the access token and the reconnect token.
+    console.log('[PlantLegacy] HELLO sent', {
+      clientVersion: PROTOCOL_VERSION,
+      signedIn: Boolean(reconnectData?.accessToken),
+      reconnecting: Boolean(reconnectData?.plantId),
+    });
     ws?.send(hello);
   };
 
@@ -12973,11 +13789,15 @@ function renderFrame(deltaTime: number): void {
 
   // An eased node focus owns the camera until it settles or a hand moves it.
   updateCameraFocus(deltaTime);
+  // After the ground rig and the focus tween: a binding move is the newest
+  // request and must be the write that survives the frame.
+  updateCameraBind(deltaTime);
 
   // Camera up follows the surface normal at the look-at point. The orbit/pan
   // math is kept in that frame too, otherwise the controls rotate around world
   // Y while the camera looks along the normal and the two fight each other.
   applyCameraUp(desiredCameraUp(cameraUpTarget));
+  applyPoleUpGuard();
 
   // The orbit floor follows what is being inspected: plant-sized above ground,
   // root-tip-sized in the root layer. Planet view sets its own floors.
@@ -13936,14 +14756,44 @@ function closeSpawnScene(): void {
 /**
  * Open the seed scene. `liveSocket` makes the confirm send RESPAWN on the
  * socket already held; otherwise it connects fresh with the selection on HELLO.
+ *
+ * A death inside the world keeps the entry flow on `world`, because that step is
+ * what keeps the render loop, the key handlers and the world itself running
+ * while the death card is up. `entryFlowChooseSpawn` only accepts `title` and
+ * `plant_lost`, so routing the card's button through it returned silently: the
+ * button did nothing, the card stayed, and there was no way back into the
+ * garden. In the world the scene therefore opens over the running world without
+ * stepping that machine, and cancelling just closes it - the card (or the
+ * spectate chip) that asked for it is still there behind.
  */
+/**
+ * Step the death card aside while its seed scene is up.
+ *
+ * The card's own scrim is the top layer of the game, so a scene opened behind it
+ * cannot be clicked at all: the button that opened it looked, once more, dead.
+ * Hiding the card leaves it whole - the spectate chip and the card both survive a
+ * cancelled scene - and the refusal path brings it back.
+ */
+function setDeathCardHidden(hidden: boolean): void {
+  if (!deathScreen) return;
+  deathScreen.element.style.display = hidden ? 'none' : '';
+}
+
 function openSpawnScene(mode: 'new' | 'respawn', liveSocket: boolean): void {
   if (spawnScene) return;
-  if (entryFlow.step !== 'spawn') {
-    if (!entryFlowChooseSpawn(entryFlow)) return;
-    entryScreen.render(entryFlow);
+  // The dev panel sits above the world at z-index 10000 and is opened with the
+  // same backtick that opens a seed scene after a death: left up, its content
+  // covers the scene's confirm button and every click lands on the panel.
+  devPanel?.hide();
+  const inWorld = entryFlow.step === 'world';
+  if (inWorld) setDeathCardHidden(true);
+  if (!inWorld) {
+    if (entryFlow.step !== 'spawn') {
+      if (!entryFlowChooseSpawn(entryFlow)) return;
+      entryScreen.render(entryFlow);
+    }
+    entryScreen.setOverlayOpen(true);
   }
-  entryScreen.setOverlayOpen(true);
   spawnScene = new SpawnScene({
     mount: modalMount(uiShell),
     mode,
@@ -13951,6 +14801,12 @@ function openSpawnScene(mode: 'new' | 'respawn', liveSocket: boolean): void {
     callbacks: {
       onCancel: () => {
         closeSpawnScene();
+        if (inWorld) {
+          // The world never left and the card (or the chip) that asked for this
+          // is still behind it, so closing is the whole of "back".
+          setDeathCardHidden(false);
+          return;
+        }
         entryFlowCancelSpawn(entryFlow);
         entryScreen.render(entryFlow);
       },
@@ -13970,6 +14826,13 @@ function openSpawnScene(mode: 'new' | 'respawn', liveSocket: boolean): void {
             if (!respawnPending) return;
             respawnPending = false;
             loadingScreen?.hide();
+            // In the world the card is still the right place to be, and the
+            // title's lost screen would stop the render loop under the player.
+            if (entryFlow.step === 'world') {
+              setDeathCardHidden(false);
+              notify('The server did not answer. Try again.', 'error', 4000);
+              return;
+            }
             exitDeathUi();
             showPlantLostScreen();
           }, 12000);
@@ -14294,6 +15157,8 @@ interface PlantLegacyDebugHandle {
   readonly environmentRenderer: EnvironmentRenderer | null;
   /** The planet rig, for a pass that has to reach it without the dev panel. */
   readonly setPlanetView: (enabled: boolean) => void;
+  /** What the orbit is bound to: a double-click sets it, Space resets it. */
+  readonly cameraBinding: () => { kind: 'plant' | 'ground' | 'planet'; point: number[] };
   readonly planetView: () => boolean;
   /** Why the camera is where it is: automatic framing state. */
   readonly cameraStatus: () => {
@@ -14572,6 +15437,7 @@ if (import.meta.env.DEV) {
     // and the two switches that leave it are here so a browser pass can drive it.
     setPlanetView: (enabled: boolean) => setPlanetView(enabled),
     planetView: () => planetViewActive,
+    cameraBinding: () => ({ kind: cameraBinding, point: cameraBindingPoint.toArray() }),
     cameraStatus: () => ({
       userMoved: cameraUserMoved,
       refitPending: refitFramingOnFirstNodes,
