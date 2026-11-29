@@ -36,6 +36,64 @@ function run(m: ReturnType<typeof machine>, seconds: number): number {
   return peak;
 }
 
+describe('cloud-water rain', () => {
+  /**
+   * Feed `seconds` of frames under a sky of the given intensity, and report when
+   * rain started and when it stopped again (seconds into this run, or -1).
+   *
+   * A column does not just fill and stay full: it rains, spends itself, and fills
+   * again while the sky is still overcast. Sampling `isRaining()` at an arbitrary
+   * end point therefore proves nothing - the sequence is the observable.
+   */
+  const feed = (
+    m: ReturnType<typeof machine>,
+    seconds: number,
+    sunIntensity: number,
+  ): { startedAt: number; stoppedAt: number } => {
+    const stepMs = 1000 / 60;
+    const frames = Math.round((seconds * 1000) / stepMs);
+    let startedAt = -1;
+    let stoppedAt = -1;
+    for (let frame = 0; frame < frames; frame += 1) {
+      m.update(stepMs, 0.5, sunIntensity);
+      const secondsIn = (frame + 1) * (stepMs / 1000);
+      if (startedAt < 0 && m.isRaining()) startedAt = secondsIn;
+      else if (startedAt >= 0 && stoppedAt < 0 && !m.isRaining()) stoppedAt = secondsIn;
+    }
+    return { startedAt, stoppedAt };
+  };
+
+  /** A machine that is definitely clear, whatever it starts as. */
+  const clearSky = (): ReturnType<typeof machine> => {
+    const created = createClientWeatherStateMachine(CONFIG);
+    created.requestStateChange('clear');
+    return created;
+  };
+
+  it('builds from an overcast sky and starts raining on its own', () => {
+    const { startedAt } = feed(clearSky(), 90, 0.2);
+    // Not on a timer: a clear sky is not dry for a duration, it is dry until the
+    // cloud has actually piled up, which takes tens of seconds here.
+    assert.ok(startedAt > 20, `rain started after ${startedAt}s, too early to be cloud`);
+    assert.ok(startedAt < 90, 'a full column rains by itself');
+  });
+
+  it('rains itself out and clears again', () => {
+    const { startedAt, stoppedAt } = feed(clearSky(), 90, 0.2);
+    assert.ok(startedAt >= 0, 'the sky had to rain first');
+    assert.ok(stoppedAt > startedAt, 'and then rained itself out, under a sky still overcast');
+  });
+
+  it('never reverts a state that was asked for explicitly', () => {
+    const m = createClientWeatherStateMachine(CONFIG);
+    m.requestStateChange('rain');
+    // Bone dry air for a minute: the column drains to nothing, and a rain the
+    // caller asked for is still not the accumulator's to cancel.
+    feed(m, 60, 1);
+    assert.equal(m.isRaining(), true, 'a requested rain is not cancelled by a dry sky');
+  });
+});
+
 describe('client lightning', () => {
   it('never strikes on its own, however long a storm runs', () => {
     // The client used to roll its own bolts every 3.5-9 s while the server

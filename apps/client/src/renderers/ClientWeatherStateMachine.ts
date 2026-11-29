@@ -164,6 +164,22 @@ export class ClientWeatherStateMachine {
   }
 
   /**
+   * Water in the air over the eye, 0 dry to 1 saturated.
+   *
+   * Filled by the overcast sky and spent by falling rain: the state follows this
+   * number instead of a duration, so a shower is the cloud's own doing.
+   */
+  private cloudWater = 0;
+  /**
+   * Whether the current rain was started by the cloud-water column.
+   *
+   * Only the rain this machine called for may be called off by it: a state the
+   * server asked for is the server's, and drying the column must not cancel a
+   * storm a broadcast is still asking for.
+   */
+  private rainFromCloud = false;
+
+  /**
    * Update the state machine with delta time.
    * Returns current visual targets (interpolated during transitions).
    */
@@ -174,8 +190,36 @@ export class ClientWeatherStateMachine {
    * timed in ms (`weather_transition_ms`, `lightning_flash_duration_ms`). The
    * render loop works in seconds, so its caller multiplies by 1000.
    */
-  update(dtMs: number, timeOfDay: number, _sunIntensity: number): WeatherVisualTargets {
+  update(dtMs: number, timeOfDay: number, sunIntensity: number): WeatherVisualTargets {
     this.timeOfDay = timeOfDay;
+
+    // Cloud water, not a clock.
+    //
+    // Rain used to arrive when the state's fade crossed its halfway mark, which
+    // is a timer wearing a weather's clothes: a shower began on schedule whether
+    // or not there was cloud to fall out of, and stopped while the sky was still
+    // heavy. Water is the honest quantity. The overcast fraction fills the
+    // column and falling rain spends it, so rain begins when the column is full
+    // and ends when it has rained itself out. The deck reads the same sky, so it
+    // is thick exactly when there is water to fall - that is what makes it read
+    // as a rain cloud rather than rain with no cloud behind it.
+    const overcast = THREE.MathUtils.clamp(1 - sunIntensity, 0, 1);
+    const fillPerSecond = overcast * 0.02;
+    const drainPerSecond = this.currentTargets.isRaining ? 0.045 : 0.004;
+    this.cloudWater = THREE.MathUtils.clamp(
+      this.cloudWater + (Math.max(0, dtMs) / 1000) * (fillPerSecond - drainPerSecond),
+      0,
+      1,
+    );
+    // Only between clear and rain. Snow and a storm are the server's call, and
+    // taking them over here would fight the broadcast every second.
+    if (this.cloudWater > 0.7 && this.state === 'clear') {
+      this.requestStateChange('rain');
+      this.rainFromCloud = true;
+    } else if (this.cloudWater < 0.25 && this.state === 'rain' && this.rainFromCloud) {
+      this.requestStateChange('clear');
+      this.rainFromCloud = false;
+    }
 
     // Calculate sun elevation and day factor
     const sunAngle = timeOfDay * Math.PI * 2 - Math.PI / 2;
