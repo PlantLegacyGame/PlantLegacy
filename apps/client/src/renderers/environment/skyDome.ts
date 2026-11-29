@@ -7,7 +7,13 @@
  */
 import * as THREE from 'three';
 import type { RenderConfig } from '../../config/clientConfig.js';
-import { CLOUD_DRIFT, CLOUD_FIELD_SCALE, CLOUD_MASK_GLSL, CLOUD_NOISE_GLSL } from './cloudField.ts';
+import {
+  CLOUD_DRIFT,
+  CLOUD_FIELD_SCALE,
+  CLOUD_MASK_GLSL,
+  CLOUD_MASK_LITE_GLSL,
+  CLOUD_NOISE_GLSL,
+} from './cloudField.ts';
 
 export interface SkyDome {
   mesh: THREE.Mesh;
@@ -30,6 +36,9 @@ const SKY_VERTEX_SHADER = /* glsl */ `
 const SKY_FRAGMENT_SHADER = /* glsl */ `
   ${CLOUD_NOISE_GLSL}
   ${CLOUD_MASK_GLSL}
+  // The lite read is used for the sun-ray shadow through the deck: cheap enough
+  // to spend twice per pixel, unlike the full field.
+  ${CLOUD_MASK_LITE_GLSL}
   varying vec3 vDirection;
   uniform vec3 uZenithColor;
   uniform vec3 uHorizonColor;
@@ -237,6 +246,23 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
     // Soft haze right at the horizon.
     sky = mix(sky, uHorizonColor, (1.0 - smoothstep(0.0, 0.14, h)) * 0.28);
 
+    // Air is an optical path, not a gradient. LOWLIGHT integrates single
+    // scattering along every ray; the part of that which decides a sky's colour
+    // is per-channel extinction - the blue of sunlight is scattered out over a
+    // long path, so light arriving through a horizon-bound ray keeps only its
+    // warm end. Ours was a hand-picked sunset tint on the sun's side alone, which
+    // left the opposite horizon blue at an hour when the whole sky is being lit
+    // through the same air. One exponential per channel, driven by the sun's
+    // elevation, gives that shape for the price of three exponentials instead of
+    // LOWLIGHT's raymarch.
+    float sunPath = 1.0 / max(uSunDir.y + 0.06, 0.05);
+    vec3 sunTrans = exp(-sunPath * vec3(0.010, 0.022, 0.052));
+    // Normalised to its own brightest channel: this is a hue. How bright the sky
+    // ends up is still the palette's business, not the scattering's.
+    sunTrans /= max(max(sunTrans.r, sunTrans.g), sunTrans.b);
+    // At noon and in vacuum the tint is unity, so the daytime sky is untouched.
+    sky *= mix(vec3(1.0), sunTrans, clamp(uSunWarmth, 0.0, 1.0) * airShare * grad);
+
     // The sky has a sun side. One horizon hue all the way round made noon read as
     // a printed backdrop: the air toward the sun scatters warmer and brighter
     // than the air away from it, and that difference is what says where the light
@@ -321,8 +347,38 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
       vec3 cloudShade =
         mix(uHorizonColor * 0.50, uHorizonColor * 0.80, toSun) *
         (0.60 + 0.40 * clamp(uSunIntensity, 0.0, 1.0));
-      vec3 cloudLit = mix(cloudShade, uSunColor * 1.15 + vec3(0.06), 0.55);
-      float lining = pow(toSun, 2.5) * pow(1.0 - density, 1.6) * 0.45;
+      // How much cloud is in the way of the sun. LOWLIGHT marches into a volume,
+      // where a step toward the sun climbs through the cloud and the optical
+      // depth is real; our deck is a sheet, so a step toward the sun slides along
+      // it and lands in the next puff over. That is still the right quantity for
+      // a variegated top - it is the company a cloud keeps, not the cloud above
+      // it - but it must stay a variation and never reach zero, or each sample
+      // tears a hole in the puff it was meant to shade.
+      // Only where there is a cloud to shade. Most of a clear sky is empty, and
+      // two field evaluations spent on it are two wasted - the branch skips them
+      // for every fragment that has no cloud within the mask.
+      float sunReach = 1.0;
+      if (density > 0.05) {
+        vec3 sunUp = normalize(uSunDir);
+        float ahead =
+          cloudFieldCoverageLite(cloudDir + sunUp * 0.0026, drift, ${(CLOUD_FIELD_SCALE * 2.2).toFixed(1)}, deckThreshold) +
+          1.6 * cloudFieldCoverageLite(cloudDir + sunUp * 0.0072, drift, ${(CLOUD_FIELD_SCALE * 2.2).toFixed(1)}, deckThreshold);
+        sunReach = mix(0.46, 1.0, exp(-ahead * 0.8));
+      }
+      // Which face of the puff is toward the eye. Looking into the sun you see the
+      // side the light does not reach; looking away from it you see the lit side.
+      // Lighting by the sun's colour alone made every cloud warm at once, which
+      // painted the whole dawn sky peach; the diffuse term has to follow the view.
+      float litFace = 0.45 + 0.55 * (1.0 - toSun);
+      vec3 cloudLit =
+        cloudShade +
+        uSunColor * (0.45 + 0.25 * clamp(uSunIntensity, 0.0, 1.0)) * sunReach * litFace;
+      // Forward scattering, not a rim light: water droplets throw light onward, so
+      // a thin edge between the eye and the sun is far brighter than its thickness
+      // explains. LOWLIGHT's sixth power is what makes it read as silver rather
+      // than as a halo, and it only exists where the sun is actually getting
+      // through.
+      float lining = pow(toSun, 6.0) * pow(1.0 - density, 1.6) * (0.28 + 0.85 * sunReach);
       vec3 cloudColor = mix(cloudShade, cloudLit, density) + uSunColor * lining;
       cloudColor *= 1.0 - storm * 0.42;
       // Clouds are air. Above the shell there is none, and a deck drawn on the
@@ -390,6 +446,17 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
       float glare =
         (exp(-sunAngle * 130.0) * 0.55 + exp(-sunAngle * 16.0) * 0.11) * airGlow;
       float corona = exp(-sunAngle * 900.0) * 1.1;
+      // Atmospheric bloom. The glare above is the light in the air within a few
+      // degrees of the limb; this is the disc seen through kilometres of it: a
+      // tight aureole plus the broad warm wash that makes a low sun feel like a
+      // lamp behind the weather rather than a sticker. It is tinted toward the
+      // horizon colour as the sun drops, which is what the eye reads as a sun
+      // setting *into* air, and it fades with the air column like every other
+      // scattering term - all that survives in vacuum is the corona.
+      float aureole = exp(-sunAngle * 5.0) * 0.055;
+      float wash = exp(-sunAngle * 1.6) * 0.020;
+      vec3 bloomTint = mix(uSunColor, uHorizonColor * 1.15, 0.35 + 0.35 * uSunWarmth);
+      sky += bloomTint * (aureole + wash) * airGlow * (0.6 + 0.4 * intensity) * sunAbove;
       sky += discColor * disc * limb * (2.4 + 0.8 * intensity) * sunAbove;
       sky += uSunColor * (glare * (0.55 + 0.45 * intensity) + corona) * sunAbove;
     }
@@ -418,10 +485,20 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
       // what "I only see a sun" was. It still builds with its own elevation.
       float moonLevel = clamp(uMoonIntensity, 0.0, 1.0);
       float moonShow = 0.62 + 0.38 * moonLevel;
+      // Where the sun is, from the moon's point of view. A moon has a phase: it
+      // is a lit sphere, not a painted circle, and the phase follows from the
+      // angle between the two bodies - full opposite the sun, new in front of it.
+      vec3 sunC = normalize(uSunDir);
+      float sunMoon = dot(sunC, moonC);
+      float moonPhase = clamp((1.0 - sunMoon) * 0.5, 0.0, 1.0);
       if (moonDisc > 0.002) {
         vec3 pole = abs(moonC.y) > 0.97 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0);
         vec3 right = normalize(cross(pole, moonC));
         vec3 faceUp = cross(moonC, right);
+        // The sun's direction in the disc's own frame: the two in-plane axes are
+        // the disc's right and up, and the third is the line back to the
+        // observer, so the lit side is a dot product against the surface normal.
+        vec2 sunInPlane = vec2(dot(sunC, right), dot(sunC, faceUp));
         vec2 moonUv = vec2(dot(dir, right), dot(dir, faceUp)) / MOON_RADIUS;
         float radius2 = dot(moonUv, moonUv);
         float basins = valueNoise2(moonUv * 2.1 + 17.0);
@@ -433,11 +510,33 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
         // A moon is grey rock, not blue light: the night colour is a tint on it,
         // not its albedo.
         vec3 moonRock = mix(uMoonColor, vec3(1.0, 0.98, 0.94), 0.55);
-        vec3 moonSurface = moonRock * (albedo * dustLimb + highlands) * 2.6;
-        sky = mix(sky, moonSurface, moonDisc * moonShow);
+        // Gain is kept under the point where the surface clips: at 2.6 the lit
+        // face saturated to flat white and the albedo, the limb and the warm
+        // terminator underneath it were all thrown away by the clamp.
+        vec3 moonSurface = moonRock * (albedo * dustLimb + highlands) * 1.7;
+        // The sphere's own normal at this texel, in the disc's frame: the third
+        // axis points at the observer, so the sunward test is a dot product and
+        // the terminator falls out of the geometry instead of being drawn on.
+        float normalZ = sqrt(max(0.0, 1.0 - radius2));
+        float illumination =
+          moonUv.x * sunInPlane.x + moonUv.y * sunInPlane.y - normalZ * sunMoon;
+        float litMask = smoothstep(-0.05, 0.05, illumination);
+        // Sunlight grazing the terminator has crossed the longest path of the
+        // moon's own dust, so the last few degrees before the shadow read warm.
+        float grazing =
+          smoothstep(0.0, 0.22, illumination) * (1.0 - smoothstep(0.22, 0.62, illumination));
+        moonSurface = mix(moonSurface, moonSurface * vec3(1.22, 0.86, 0.62), grazing * 0.9);
+        // Earthshine: the planet's lit face fills the dark side faintly, so a
+        // crescent is a body with a dim shape rather than a bite out of the sky.
+        vec3 earthshine = moonRock * (0.02 + 0.05 * (1.0 - moonPhase));
+        vec3 moonBody = mix(earthshine, moonSurface, litMask);
+        sky = mix(sky, moonBody, moonDisc * moonShow);
       }
+      // A crescent lights less air than a full disc, so its halo thins with the
+      // phase instead of betraying the shape it paints.
       float moonGlow =
-        exp(-moonAngle * 60.0) * 0.20 + exp(-moonAngle * 11.0) * 0.055;
+        (exp(-moonAngle * 60.0) * 0.20 + exp(-moonAngle * 11.0) * 0.055) *
+        (0.35 + 0.65 * moonPhase);
       sky += uMoonColor * moonGlow * moonShow;
     }
 
