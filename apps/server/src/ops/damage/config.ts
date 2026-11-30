@@ -45,6 +45,8 @@ export function loadUprootConfig(configs: Map<string, ConfigFile>): UprootConfig
     rerootSoilMinMoisture: readNumber(configs, 'uproot', 'reroot_soil_min_moisture'),
     rerootSettleSeconds: readNumber(configs, 'uproot', 'reroot_settle_seconds'),
     rerootCrawlSpeedMps: readNumber(configs, 'uproot', 'reroot_crawl_speed_mps'),
+    wearPerMetreCrawled: readNumber(configs, 'uproot', 'wear_per_metre_crawled'),
+    wearPerImpact: readNumber(configs, 'uproot', 'wear_per_impact'),
     uprootedBiomassDrainPerS: readNumber(configs, 'uproot', 'uprooted_biomass_drain_per_s'),
     detachedWateredDrainMultiplier: readNumber(
       configs,

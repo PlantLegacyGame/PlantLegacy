@@ -60,7 +60,10 @@ describe('cloud drift', () => {
     const shadow = atCells(CELLS * CLOUD_SHADOW_CELL_SCALE);
     assert.ok(Math.abs(cloud - shadow) < 1e-9, 'the finer field keeps the ground speed');
     assert.ok(Math.abs(cloud - cloudDriftGroundSpeed(DECK_RADIUS_M)) < 1e-9);
-    assert.equal(CLOUD_SHADOW_CELL_SCALE, 3);
+    // 1: the shade is the deck's own field, so the ground darkens under the cloud
+    // the player can see. It was 3, a finer field that drew a shadow with no cloud
+    // above it and, magnified on the soil, a repeated lattice.
+    assert.equal(CLOUD_SHADOW_CELL_SCALE, 1);
   });
 
   it('blows on a bearing rather than sideways or backwards', () => {

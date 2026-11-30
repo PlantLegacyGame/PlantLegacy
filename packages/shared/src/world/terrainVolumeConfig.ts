@@ -24,5 +24,10 @@ export function loadTerrainVolumeParams(configs: Map<string, ConfigFile>): Terra
     widthM: readNumber(configs, 'terrain_volume', 'width_m'),
     bearingDeg: readNumber(configs, 'terrain_volume', 'bearing_deg'),
     strataBandM: readNumber(configs, 'terrain_volume', 'strata_band_m'),
+    crustEnabled: readBoolean(configs, 'terrain_volume', 'crust_enabled'),
+    crustCellM: readNumber(configs, 'terrain_volume', 'crust_cell_m'),
+    crustExtentM: readNumber(configs, 'terrain_volume', 'crust_extent_m'),
+    crustDepthM: readNumber(configs, 'terrain_volume', 'crust_depth_m'),
+    crustSkinM: readNumber(configs, 'terrain_volume', 'crust_skin_m'),
   };
 }

@@ -1,5 +1,4 @@
 import process from 'node:process';
-import legacy from '@vitejs/plugin-legacy';
 import { defineConfig } from 'vite';
 
 // The game server's port, not the dev server's. `pnpm dev` passes it through,
@@ -11,21 +10,42 @@ const SERVER_PORT =
     : 8080;
 const serverOrigin = `http://127.0.0.1:${SERVER_PORT}`;
 
-export default defineConfig({
+// Where the built client calls its API from.
+//
+// A Patch release is served from Patch's own host, which has no server of its
+// own, so the API origin is baked into the bundle here instead of being read
+// from a meta tag at runtime. A local build leaves it empty and the Vite proxy
+// answers on the page's origin.
+const patchServerOrigin = process.env.PL_PATCH_SERVER_ORIGIN?.trim() ?? '';
+
+// `./` is what a release needs: Patch serves the files at the top of the
+// release (or under the folder a recipe names), never at a site root prefix.
+// The GitHub Pages workflow passes PL_CLIENT_BASE=/PlantLegacy/ for the old
+// static preview, which still lives at a sub-path. Dev keeps `/`, which is the
+// only base a dev server serves coherently.
+const baseOverride = process.env.PL_CLIENT_BASE?.trim();
+
+export default defineConfig(({ command }) => ({
   root: '.',
-  base: '/PlantLegacy/',
+  base: baseOverride || (command === 'build' ? './' : '/'),
   publicDir: 'public',
+  define: {
+    __PL_SERVER_ORIGIN__: JSON.stringify(patchServerOrigin),
+    // Tells `config/configSource.ts` to answer from the baked map. Set only for
+    // a build, so dev and the tests keep reading config/*.json from the server.
+    __PL_BAKED_CONFIG__: 'true',
+  },
   build: {
     outDir: 'dist',
     emptyOutDir: true,
     modulePreload: {
       polyfill: false,
     },
+    // Vite strips the licence notices of everything it bundles. Most of those
+    // licences ask for them to be kept, and a Patch release carries the file.
+    license: { fileName: 'THIRD-PARTY-NOTICES.md' },
   },
   plugins: [
-    legacy({
-      targets: ['defaults', 'not IE 11'],
-    }),
     {
       name: 'shader-reload',
       handleHotUpdate({ file, server }) {
@@ -58,4 +78,4 @@ export default defineConfig({
       },
     },
   },
-});
+}));

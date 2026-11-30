@@ -10,13 +10,16 @@ import {
   levelCardsFor,
   levelUpCost,
   mutationAffectedMass,
+  mutationBilledUpkeep,
   mutationEffects,
+  mutationEffectTags,
   mutationMaintenance,
+  previewMutationCard,
   recordInvestment,
   rollMutation,
   shedMutation,
 } from './service.ts';
-import type { MutationDefinition, MutationsConfig } from './types.ts';
+import { MULTIPLIER_EFFECT_KEYS, type MutationDefinition, type MutationsConfig } from './types.ts';
 
 function definition(id: string, overrides: Partial<MutationDefinition> = {}): MutationDefinition {
   return {
@@ -379,6 +382,43 @@ describe('T04 mutation service', () => {
     assert.equal(rootMass.biomass, 2);
   });
 
+  it('reports the same billed upkeep per row that the total charges', () => {
+    const p = plant();
+    p.nodes.set('leaf', {
+      id: 'leaf',
+      layer: 'canopy',
+      biomass: 6,
+    } as unknown as PlantNode);
+    p.mutations = [{ id: 'leafy', acquiredTick: 1, nodeId: null, level: 2 }];
+    const cfg = config({ upkeepNodeScale: 0.5, upkeepBiomassScale: 0.1 });
+    const leafy = cfg.definitions.find((d) => d.id === 'leafy');
+    assert(leafy);
+    const billed = mutationBilledUpkeep(p, leafy, cfg, 2);
+    assert.equal(billed.energyPerSecond, 0.1 * 2.1 * 1.15);
+    assert.equal(billed.biomassPerSecond, 0);
+
+    const total = mutationMaintenance(p, cfg);
+    assert.ok(Math.abs(total.energyPerSecond - billed.energyPerSecond) < 1e-9);
+  });
+
+  it('derives effect tags from effects, not from a mutation id table', () => {
+    const tagged = definition('any_name', {
+      effects: {
+        photosynthesisMultiplier: 1.2,
+        growthSpeedMultiplier: 1.1,
+        verticalBias: 0.4,
+        unlockNodeTypes: ['flower'],
+      },
+    });
+    assert.deepEqual(mutationEffectTags(tagged), [
+      'photosynthesis',
+      'growth_speed',
+      'new_growth',
+      'shape',
+    ]);
+    assert.deepEqual(mutationEffectTags(definition('plain')), []);
+  });
+
   it('sheds with a penalty and refuses during cooldown', () => {
     const p = plant();
     p.mutations = [{ id: 'barky', acquiredTick: 1, nodeId: null }];
@@ -417,6 +457,131 @@ describe('T04 mutation service', () => {
   });
 });
 
+describe('T60a level-up card previews', () => {
+  it('projects before and after for every multiplier effect key', () => {
+    const effects: MutationDefinition['effects'] = {};
+    const cardSteps: MutationsConfig['levelUp']['cardSteps'] = {};
+    for (const key of MULTIPLIER_EFFECT_KEYS) {
+      effects[key] = 1;
+      cardSteps[key] = 1.1;
+    }
+    const p = plant();
+    p.mutations = [{ id: 'all', acquiredTick: 1, nodeId: null, level: 1, cards: [] }];
+    const cfg = config({
+      levelUp: { ...config().levelUp, cardSteps },
+      definitions: [definition('all', { effects })],
+    });
+
+    for (const key of MULTIPLIER_EFFECT_KEYS) {
+      const preview = previewMutationCard(p, cfg, 'all', key, 1);
+      assert.ok(preview, `${key} has a preview`);
+      assert.equal(preview.key, key);
+      assert.ok(Math.abs(preview.before - 1) < 1e-9, `${key} before`);
+      assert.ok(Math.abs(preview.after - 1.1) < 1e-9, `${key} after`);
+    }
+  });
+
+  it('projects the plant effect and the level-raised row bill together', () => {
+    const p = plant();
+    p.mutations = [{ id: 'bulky', acquiredTick: 1, nodeId: null, level: 1, cards: [] }];
+    const cfg = config({
+      definitions: [
+        definition('bulky', {
+          effects: { sizeMultiplier: 1.25 },
+          maintenance: { energyPerSecond: 0.1, biomassPerSecond: 0.01 },
+        }),
+      ],
+    });
+    const preview = previewMutationCard(p, cfg, 'bulky', 'sizeMultiplier', 1);
+    assert.ok(preview);
+    assert.equal(preview.key, 'sizeMultiplier');
+    assert.equal(preview.before, 1.25);
+    assert.ok(Math.abs(preview.after - 1.25 * 1.15) < 1e-9);
+    assert.ok(Math.abs(preview.upkeepBeforeEnergyPerSecond - 0.1) < 1e-9);
+    assert.ok(Math.abs(preview.upkeepAfterEnergyPerSecond - 0.1 * 1.15) < 1e-9);
+    assert.ok(Math.abs(preview.upkeepBeforeBiomassPerSecond - 0.01) < 1e-9);
+    assert.ok(Math.abs(preview.upkeepAfterBiomassPerSecond - 0.01 * 1.15) < 1e-9);
+    assert.equal(preview.capped, false);
+    assert.equal(p.mutations?.[0]?.level, 1, 'preview does not level the plant');
+    assert.deepEqual(p.mutations?.[0]?.cards, [], 'preview does not take the card');
+  });
+
+  it('matches the real row bill at the next level, 1→2 and 2→3', () => {
+    const p = plant();
+    p.mutations = [{ id: 'bulky', acquiredTick: 1, nodeId: null, level: 1, cards: [] }];
+    const cfg = config({
+      definitions: [
+        definition('bulky', {
+          effects: { sizeMultiplier: 1.25 },
+          maintenance: { energyPerSecond: 0.1, biomassPerSecond: 0.01 },
+        }),
+      ],
+    });
+    const def = cfg.definitions[0];
+    assert(def);
+
+    for (const level of [1, 2]) {
+      const held = p.mutations?.[0];
+      assert(held);
+      held.level = level;
+      const preview = previewMutationCard(p, cfg, 'bulky', 'sizeMultiplier', level);
+      assert.ok(preview);
+      const before = mutationBilledUpkeep(p, def, cfg, level);
+      const after = mutationBilledUpkeep(p, def, cfg, level + 1);
+      assert.ok(
+        Math.abs(preview.upkeepBeforeEnergyPerSecond - before.energyPerSecond) < 1e-9,
+        `level ${level} before E/s`,
+      );
+      assert.ok(
+        Math.abs(preview.upkeepAfterEnergyPerSecond - after.energyPerSecond) < 1e-9,
+        `level ${level} after E/s`,
+      );
+      assert.ok(
+        Math.abs(preview.upkeepBeforeBiomassPerSecond - before.biomassPerSecond) < 1e-9,
+        `level ${level} before B/s`,
+      );
+      assert.ok(
+        Math.abs(preview.upkeepAfterBiomassPerSecond - after.biomassPerSecond) < 1e-9,
+        `level ${level} after B/s`,
+      );
+    }
+  });
+
+  it('keeps a leaner metabolism effect separate from the row bill', () => {
+    const p = plant();
+    p.mutations = [{ id: 'bulky', acquiredTick: 1, nodeId: null, level: 1, cards: [] }];
+    const cfg = config({
+      definitions: [
+        definition('bulky', {
+          effects: { sizeMultiplier: 1.25 },
+          maintenance: { energyPerSecond: 0.1, biomassPerSecond: 0 },
+        }),
+      ],
+    });
+    const preview = previewMutationCard(p, cfg, 'bulky', 'energyUpkeepMultiplier', 1);
+    assert.ok(preview);
+    assert.equal(preview.key, 'energyUpkeepMultiplier');
+    assert.ok(preview.after < preview.before, 'the metabolism multiplier falls');
+    assert.ok(
+      preview.upkeepAfterEnergyPerSecond > preview.upkeepBeforeEnergyPerSecond,
+      'the row bill still rises with upkeep_per_level',
+    );
+  });
+
+  it('marks a card at the existing size cap as capped', () => {
+    const p = plant();
+    p.mutations = [{ id: 'bulky', acquiredTick: 1, nodeId: null, level: 1, cards: [] }];
+    const cfg = config({
+      maxSizeMultiplier: 1.25,
+      definitions: [definition('bulky', { effects: { sizeMultiplier: 1.25 } })],
+    });
+    const preview = previewMutationCard(p, cfg, 'bulky', 'sizeMultiplier', 1);
+    assert.ok(preview);
+    assert.equal(preview.before, preview.after);
+    assert.equal(preview.capped, true);
+  });
+});
+
 describe('T04 mutation levels', () => {
   it('costs more each level and refuses while unaffordable', () => {
     const cfg = config();
@@ -437,11 +602,46 @@ describe('T04 mutation levels', () => {
     p.totalEnergy = 500;
     p.totalBiomass = 100;
     assert.equal(checkLevelUp(p, cfg, 'leafy').ok, true);
-    // The bill never takes the plant below the upkeep floor.
+    // The upkeep floor guards upkeep, not a purchase: a body at the floor may
+    // still buy a level (C11).
     p.totalBiomass = cfg.upkeepBiomassFloor;
+    assert.equal(checkLevelUp(p, cfg, 'leafy').ok, true);
+    // But the bill can never be paid with the plant's last tissue.
+    p.totalBiomass = 1;
     assert.equal(checkLevelUp(p, cfg, 'leafy').reason, 'insufficient_biomass');
 
     assert.equal(checkLevelUp(p, cfg, 'not_held').reason, 'mutation_not_held');
+  });
+
+  it('lets a seedling buy its first level (C11)', () => {
+    const cfg = config();
+    const p = plant();
+    p.mutations = [{ id: 'leafy', acquiredTick: 1, nodeId: null, level: 1 }];
+    // The row's own observation: a 4.2 biomass seedling, refused as
+    // insufficient_biomass against a floor of 8. The plant has never had more
+    // tissue than that, so no amount of saving would change the answer.
+    p.totalBiomass = 4.2;
+    p.totalEnergy = 500;
+    const check = checkLevelUp(p, cfg, 'leafy');
+    assert.equal(check.ok, true, check.reason);
+    assert.deepEqual(check.cost, { energy: Math.ceil(10 + 4.2), biomass: 1 });
+  });
+
+  it('asks the tissue the payment would take, not the counter (C11)', () => {
+    const cfg = config();
+    const p = plant();
+    p.mutations = [{ id: 'leafy', acquiredTick: 1, nodeId: null, level: 1 }];
+    p.totalEnergy = 500;
+    // A grazed body: 40 biomass on the counter, 39.5 of it the seed, which the
+    // payment only reaches when there is nothing else to take. The bill is 2.
+    p.totalBiomass = 40;
+    p.nodes.set('seed', { id: 'seed', isSeed: true, biomass: 39.5 } as PlantNode);
+    p.nodes.set('stem', { id: 'stem', biomass: 0.5 } as PlantNode);
+    assert.equal(checkLevelUp(p, cfg, 'leafy').reason, 'insufficient_biomass');
+    // With real tissue behind the bill, the same body buys the level.
+    p.nodes.set('stem', { id: 'stem', biomass: 2.5 } as PlantNode);
+    p.nodes.set('seed', { id: 'seed', isSeed: true, biomass: 37.5 } as PlantNode);
+    assert.equal(checkLevelUp(p, cfg, 'leafy').ok, true);
   });
 
   it('never bills more energy than a share of what the plant can store (C11)', () => {

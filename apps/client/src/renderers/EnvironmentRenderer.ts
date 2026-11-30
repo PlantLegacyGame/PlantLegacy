@@ -14,7 +14,16 @@
  * - `rootSightUniforms.ts` the cutaway values shared with the plant renderer
  */
 
-import { crustNeedsRebuild, riverPath, type TerrainVolumeParams } from '@plant-legacy/shared/world';
+import {
+  buildCrustChunkMesh,
+  type CrustChunkCoord,
+  type CrustChunkMesh,
+  crustChunkCoordsAround,
+  crustChunkKey,
+  crustChunkSizeM,
+  riverPath,
+  type TerrainVolumeParams,
+} from '@plant-legacy/shared/world';
 import * as THREE from 'three';
 import type { RenderConfig } from '../config/clientConfig.js';
 import type { ClientWeatherState, ClientWeatherStateMachine } from './ClientWeatherStateMachine.js';
@@ -30,6 +39,13 @@ const CAVITY_DAYLIGHT_REFERENCE = 1.08;
 
 /** How much of the dusk palette the sky takes at the horizon crossing. */
 const SKY_DUSK_MIX = 0.55;
+
+/** The streamed crust plan: the eye it was made for and the chunks still to build. */
+interface CrustStreamPlan {
+  eyeX: number;
+  eyeZ: number;
+  queue: CrustChunkCoord[];
+}
 
 /** How much of the night palette the sky takes once the sun is down. */
 const SKY_NIGHT_MIX = 0.92;
@@ -70,7 +86,7 @@ import {
   type CloudShell,
   createCloudShell,
 } from './environment/cloudShell.js';
-import { createCrustVolumeMesh, rebuildCrustVolumeMesh } from './environment/crustVolumeMesh.js';
+import { type CrustChunkListener, createCrustChunkObject } from './environment/crustChunkMesh.js';
 import { createFarReliefMesh, FAR_RELIEF_DETAIL } from './environment/farReliefMesh.js';
 import {
   createGround,
@@ -106,12 +122,16 @@ import {
 } from './environment/planetRelief.js';
 import { createReliefNormalCube } from './environment/planetReliefNormals.js';
 import {
+  createPlayDiskSurfaceUpdate,
   createSurfaceRing,
+  createSurfaceRingUpdate,
   HORIZON_RING_OUTER_M,
   planetSurfaceY,
   planetTerrainY,
+  type SurfaceUpdateStep,
   TERRAIN_SKIN_M,
   terrainRelief,
+  withPlayDryFloor,
 } from './environment/planetSurface.js';
 import { createRainSystem, type RainSystem } from './environment/rainSystem.js';
 import {
@@ -249,6 +269,8 @@ const FAR_RELIEF_FALLBACK_SINK_M = 5;
  */
 const HORIZON_RING_BLEND_M = 1_800;
 const HORIZON_RING_LIP_M = 8;
+/** Main-thread time a terrain-edit slice may take per frame. */
+const SURFACE_UPDATE_FRAME_BUDGET_MS = 10;
 
 /**
  * Altitude above which the transition ring gives way to the whole globe.
@@ -257,6 +279,22 @@ const HORIZON_RING_LIP_M = 8;
  * eye level; from a few kilometres up it is a separate, browner surface with a
  * radial grid far finer than a pixel, and above this it is the globe's job.
  */
+/**
+ * Eye height below which the *local* water patches are drawn.
+ *
+ * Both of them stop at an edge that has nothing to do with water: the standing
+ * water is a square of solved ground around the player and the local ocean is a
+ * square a dozen kilometres across, and each ends where its grid ends. From any
+ * height where that boundary fits in the frame the world shows a blue
+ * quadrilateral lying on the bare shell - measured at 1.2 km, straight edges and
+ * all, on top of a sea that is really a sphere. Above this the water is the
+ * planet-wide sea (`planetSea`, a real sphere at sea level over the same field)
+ * and the soil shader's own wet tint; below it the patches are what the player
+ * is standing on, a few hundred metres of water at most, where their edges are
+ * off screen or behind terrain.
+ */
+const LOCAL_WATER_VISIBLE_MAX_M = 600;
+
 const HORIZON_RING_FADE_START_M = 3_000;
 const HORIZON_RING_FADE_END_M = 4_200;
 /**
@@ -290,12 +328,16 @@ export class EnvironmentRenderer {
   private readonly rain: RainSystem;
   private readonly groundMaterial: THREE.MeshStandardMaterial;
   private groundMesh: THREE.Mesh | null;
+  /** The play disc, kept so terrain edits can rebuild it from the new surface. */
+  private playDisk: THREE.Mesh | null = null;
   /** Metre-scale ground patches, exposed so physics can collide with the relief. */
   terrainMeshes: THREE.Mesh[] = [];
   /** The base planet sphere; the play disc is its child and stays visible. */
   private planetBodyMesh: THREE.Mesh | null = null;
   /** The near-ground detail patch, a child of the body. */
   private planetDetailMesh: THREE.Object3D | null = null;
+  /** Set when the orbital face hid the crust, so only that is put back. */
+  private crustHiddenByShell = false;
   /** The planet's face at orbital range; see environment/orbitalShell. */
   private orbitalShell: OrbitalShell | null = null;
   /** The body's limb air; see environment/atmosphereShell. */
@@ -311,6 +353,21 @@ export class EnvironmentRenderer {
   private farReliefMesh: THREE.Mesh | null = null;
   /** The disc-to-globe transition, built once from the play disc's own rim. */
   private horizonRing: THREE.Mesh | null = null;
+  /**
+   * In-flight terrain-edit passes, advanced a slice per frame. A season-end
+   * crater used to write the disc and ring in one go, which blocked the main
+   * thread for ~200 ms; now each frame spends at most a few tens of ms and the
+   * surface settles over several frames.
+   */
+  private surfaceUpdate: (SurfaceUpdateStep | null)[] | null = null;
+  /**
+   * How far the ground has been lowered at a pole-local point (terrain edits).
+   *
+   * The transition ring starts on the disc's rim, so it has to read the same
+   * offset: a crater wider than the play disc otherwise leaves the ring at the
+   * old height, a 12 m cliff around the disc.
+   */
+  private terrainOffsetAt: ((x: number, z: number) => number) | null = null;
   private reliefParams: PlanetReliefParams | null = null;
   /** Scratch direction for the far side's relief read. */
   private readonly reliefScratch = new THREE.Vector3();
@@ -333,15 +390,26 @@ export class EnvironmentRenderer {
   // The cavity as real geometry: a dug bowl of earth under the opening.
   private cavityBowl: THREE.Mesh | null = null;
   private terrainVolume: THREE.Mesh | null = null;
-  /** T56 slice 3: the ground under the player as a body with a top and a floor. */
-  private crustVolume: THREE.Mesh | null = null;
-  /** Where that block is centred now; the eye's x/z against it decides a rebuild. */
-  private crustCentreX = 0;
-  private crustCentreZ = 0;
-  /** What the block was built from, so it can be rebuilt without the boot scope. */
+  /** T56: the crust under the player, streamed in chunks around the eye. */
+  private readonly crustChunks = new Map<string, { mesh: THREE.Mesh; chunk: CrustChunkMesh }>();
+  /** Current streamed set: the eye it was planned for and the chunks still to build. */
+  private crustPlan: CrustStreamPlan | null = null;
+  /** Build cost of every chunk since boot, for the dev readout. */
+  private crustBuilt = 0;
+  private crustMeshMsTotal = 0;
+  private crustMeshMsMax = 0;
+  private crustObjectMsTotal = 0;
+  private crustObjectMsMax = 0;
+  /** What the chunks are built from, so they can be built without the boot scope. */
   private crustParams: TerrainVolumeParams | null = null;
   private crustGround: ((x: number, z: number) => number) | null = null;
   private crustSoil: THREE.Color | null = null;
+  /** One material for the whole body; a clone per chunk would compile per chunk. */
+  private crustChunkMaterial: THREE.MeshStandardMaterial | null = null;
+  /** Whether a buried eye is the one that sees this earth. */
+  private crustVisible = false;
+  /** Physics side of streaming: one trimesh per live chunk. */
+  private crustChunkListener: CrustChunkListener | null = null;
   // The soil's cut face at the aperture boundary, so the skin's edge is not a
   // see-through line with nothing behind it.
   /**
@@ -411,8 +479,12 @@ export class EnvironmentRenderer {
     // weather, it is a sprite; the water has to be somewhere, so the same number
     // that makes the dome heavy also makes the rain cloud. This is what lets the
     // sky read as "those are rain clouds" rather than "it is raining anyway".
-    const raining = this.weatherMachine.isRaining() ? 0.28 : 0;
-    return Math.min(1, 0.2 + 0.72 * (1 - this.lightMultiplier) + raining);
+    //
+    // Precipitation thickens the deck it falls from, rain and snow alike. The
+    // snow state used to add nothing here, so a snowing sky was drawn with the
+    // exact clear-sky number: clouds that never thickened while it snowed.
+    const precipitation = this.weatherMachine.isRaining() || this.weatherMachine.isSnowing();
+    return Math.min(1, 0.2 + 0.72 * (1 - this.lightMultiplier) + (precipitation ? 0.28 : 0));
   }
 
   private soilMoisture = 0.2;
@@ -567,6 +639,7 @@ export class EnvironmentRenderer {
     const ground = createGround(scene, config, soilUniforms, tuning.showGround ?? true);
     this.groundMaterial = ground.material;
     this.groundMesh = ground.mesh;
+    this.playDisk = ground.terrainMeshes.find((mesh) => mesh.name === 'planet-play-disk') ?? null;
     this.terrainMeshes = ground.terrainMeshes;
     ground.mesh?.traverse((object) => {
       if (!(object instanceof THREE.Mesh)) return;
@@ -646,17 +719,11 @@ export class EnvironmentRenderer {
         this.crustParams = tuning.volume ?? null;
         this.crustGround = (x, z) => planetTerrainY(config.planetRadiusM, x, z, getTerrainParams());
         this.crustSoil = worldColour('soil_mid').lerp(worldColour('soil_wet'), 0.2);
-        this.crustCentreX = camera.position.x;
-        this.crustCentreZ = camera.position.z;
-        this.crustVolume = createCrustVolumeMesh(
-          tuning.volume,
-          this.crustGround,
-          this.crustCentreX,
-          this.crustCentreZ,
-          this.crustSoil,
-          this.groundMaterial,
-        );
-        if (this.crustVolume) scene.add(this.crustVolume);
+        // The eye that needs this body is inside it: its walls, floor and top
+        // have to draw the faces that point away from the eye.
+        this.crustChunkMaterial = this.groundMaterial.clone();
+        this.crustChunkMaterial.vertexColors = true;
+        this.crustChunkMaterial.side = THREE.DoubleSide;
       }
       // Water is scenery, not a Root Sight effect: rain lands on the ground and
       // runs into hollows, and the soil holds pools in pockets of its own all
@@ -689,6 +756,20 @@ export class EnvironmentRenderer {
     if (config.planetRadiusM > 0) {
       this.planetRadiusM = config.planetRadiusM;
       this.planetCenter.set(0, -config.planetRadiusM, 0);
+      // The ground both seas stand on near the play area, lifted to the dry floor.
+      //
+      // The authored ground dips a few metres under sea level within a couple of
+      // kilometres of the pole, and both surfaces read that as a bay and flooded
+      // the cap - the straight-edged rectangle seen at 1.2 km. The lift lives in
+      // the water's bed, not in `terrainRelief`, because the patch/far-field seam
+      // is deliberately zero relief: the ground stays as authored and the sea is
+      // the one that knows the play area is dry land. One function, so the dome's
+      // grid and the sphere's per-fragment bed cannot disagree.
+      const playBedYAt = (x: number, z: number): number => {
+        const base = planetSurfaceY(config.planetRadiusM, x, z);
+        const relief = planetTerrainY(config.planetRadiusM, x, z, getTerrainParams()) - base;
+        return base + withPlayDryFloor(x, z, relief);
+      };
       // 2b. The planet-wide sea, on the body's own centre so its level is one
       // sphere for the whole world. The puddles, the stream and the water table
       // are local detail on top of it; this is the water that has to be
@@ -700,7 +781,7 @@ export class EnvironmentRenderer {
           this.waterTuning.colors ?? DEFAULT_WATER_COLORS,
           // Its own bed field, wide enough to cover the shore the player can see:
           // the water field's grids stop well inside the plateau rim.
-          (x, z) => planetTerrainY(config.planetRadiusM, x, z, getTerrainParams()),
+          playBedYAt,
           this.waterTuning,
         );
         scene.add(this.ocean.mesh);
@@ -786,8 +867,25 @@ export class EnvironmentRenderer {
           this.planetSea = createPlanetSea(
             config.planetRadiusM,
             this.planetSeaLevelM,
-            (direction) => planetReliefAt(direction, this.reliefParams as PlanetReliefParams),
+            // The sea's bed is the far relief, lifted to the play area's dry floor.
+            //
+            // `planetReliefAt` is exactly zero inside the authored cap's holdoff -
+            // that is how the patches and the far field hand over with no step - and
+            // zero relief is the bare base sphere, six metres under sea level. The
+            // sea therefore flooded the cap as one straight-edged rectangle. The
+            // lift is the same function the terrain field uses (see
+            // `withPlayDryFloor`), so ground and water agree on the floor.
+            (direction) =>
+              withPlayDryFloor(
+                direction.x * config.planetRadiusM,
+                direction.z * config.planetRadiusM,
+                planetReliefAt(direction, this.reliefParams as PlanetReliefParams),
+              ),
             this.waterTuning.colors ?? DEFAULT_WATER_COLORS,
+            undefined,
+            // The same bed, so the sphere tests the ground per fragment instead of
+            // trusting one column per 1.2 km vertex.
+            playBedYAt,
           );
           scene.add(this.planetSea.mesh);
         }
@@ -1322,6 +1420,9 @@ export class EnvironmentRenderer {
   }
 
   public update(dt: number, devOverrideUntil = 0, viewportHeightPx = 0): void {
+    this.stepSurfaceUpdate();
+    // A crater can arrive before this material has compiled; keep trying until
+    // its uniforms exist, or the bowl would stay hidden under the soil's lid.
     const lerpRate = Math.min(1.0, dt * 2.5);
     this.sampleUnderwaterView();
 
@@ -1364,6 +1465,10 @@ export class EnvironmentRenderer {
     if (cloudUniforms.uStorm) {
       cloudUniforms.uStorm.value = THREE.MathUtils.clamp(1 - this.lightMultiplier, 0, 1);
     }
+    // The dome cuts the same field at the same threshold as the shell, the veil
+    // and the soil shadow. It used to derive its own coverage from the storm
+    // number, which put 0.5 over a clear sky the rest of the system called 0.2.
+    if (cloudUniforms.uCloudCoverage) cloudUniforms.uCloudCoverage.value = this.cloudCoverage();
 
     // Root Sight is entirely a soil-shader effect: no backdrop sphere, no
     // separate cavity mesh, nothing to draw behind the terrain. The sky stays
@@ -1487,6 +1592,13 @@ export class EnvironmentRenderer {
         // sky between about 1.5 km and 2.5 km.
         skyAir.uCloudAbove.value = cloudCoverAbove(this.eyeAltitudeM);
       }
+      // The dome's cloud above the deck fades out over the band where the shell
+      // is still too close to read as a layer, so a climb never passes through
+      // a stretch with no cloud in it at all.
+      if (skyAir.uDeckAbove) {
+        const t = Math.max(0, Math.min(1, (this.eyeAltitudeM - 2_400) / 1_000));
+        skyAir.uDeckAbove.value = t * t * (3 - 2 * t);
+      }
       // The eye's offset from the body's centre, and the deck's radius: the dome
       // intersects each view ray with the deck shell and samples the cloud field
       // in the same body-centred frame the shell itself uses, so the cloud that
@@ -1589,7 +1701,17 @@ export class EnvironmentRenderer {
         // ground camera's far plane cuts away and that paints over the ground
         // when it is a few hundred metres overhead, which is a ceiling, not a
         // sky.
-        this.cloudShell.mesh.visible = this.eyeAltitudeM > 3_000;
+        // Above the orbital face's own fade the deck is drawn twice - once by this
+        // shell and once by the face's cloud term - and two copies of one field a
+        // few pixels apart is a blurred planet, so the handover is exclusive.
+        this.cloudShell.mesh.visible =
+          this.eyeAltitudeM > 3_000 && this.eyeAltitudeM < ORBITAL_SHELL_FADE_START_M;
+        // Between the top of the flake field and the orbital veil this deck is the
+        // only surface that can show a shower, so it carries the weather mark.
+        this.cloudShell.setPrecipitation(
+          this.weatherMachine.isRaining() || this.weatherMachine.isSnowing() ? 1 : 0,
+          this.weatherMachine.isSnowing(),
+        );
         // The same weather term the dome's overcast uses, with the clear-air
         // deck the dome always carries as its floor. This is the one cloud
         // number: the shell, the veil on the orbital face and the dome's own
@@ -1622,6 +1744,27 @@ export class EnvironmentRenderer {
       // The whole body: which relief level is drawn, the body's own spin and
       // the moon's place on its orbit.
       this.updatePlanetSurfaces();
+      // Do what the comment above `setFade` describes: once the shell covers the
+      // disc, the crust must not draw over its terminator. The plot surface keeps
+      // a night-brightness floor so the soil stays readable for a player standing
+      // on it, and from orbit that same floor is a sunlit brown ball at midnight
+      // with no terminator anywhere on the sphere. It is hidden only while the
+      // shell is opaque, and restored only if this is what hid it, so the ground
+      // view (and the climb below 60 km, where the shell is still fading in)
+      // keeps the crust the renderer gave it.
+      if (this.planetBodyMesh) {
+        const shellMaterial = this.orbitalShell?.mesh.material;
+        const covering =
+          shellMaterial instanceof THREE.ShaderMaterial &&
+          shellMaterial.uniforms.uFade.value >= 0.999;
+        if (covering) {
+          this.planetBodyMesh.visible = false;
+          this.crustHiddenByShell = true;
+        } else if (this.crustHiddenByShell) {
+          this.planetBodyMesh.visible = true;
+          this.crustHiddenByShell = false;
+        }
+      }
     }
     this.elapsedSeconds += dt;
     if (this.cavityBowl) {
@@ -1879,21 +2022,49 @@ export class EnvironmentRenderer {
       1,
     );
     this.rain.setLight(this.rainTint, this.rainLightLevel);
+    // The field scales with the eye, or a climb leaves it below the camera and
+    // snow fades out of the frame long before the orbital face fades in (S50).
+    this.rain.setViewAltitude(this.eyeAltitudeM);
 
+    // Three different things, and they were being spelled the same way:
+    //   * weather state - what the machine says is happening (`clear`, `rain`,
+    //     `snow`, the thunderstorm phases). It is the authority.
+    //   * precipitation - rain or snow actually being drawn this frame.
+    //   * deck - the cloud coverage number that paints the sky.
+    // The state asks for precipitation and the deck follows it; the deck never
+    // suppresses a state that has already asked.
     const precipitating = weatherTargets.isRaining || weatherTargets.isSnowing;
     const snowing = weatherTargets.isSnowing;
-    // Rain falls from a thick sky, never from a clear one: the cloud number is
-    // the gate, so a shower that the weather machine asked for still has to have
-    // cloud overhead to fall out of.
-    const skyThickEnoughToRain = this.cloudCoverage() > 0.55;
-    if (precipitating && skyThickEnoughToRain) {
+    // The state is the authority, and the deck never suppresses it.
+    //
+    // It used to: a 55% cloud bar gated precipitation, which silenced snow
+    // outright (coverage 0.326, S48) and then suppressed brightly lit rain as
+    // well, because the deck is itself thickened by rain - at full noon light a
+    // shower measured 0.48 against the 0.55 bar and vanished although the weather
+    // machine had already decided it was raining (S51). The deck still follows
+    // the state (`cloudCoverage()` adds the thickening), so any sky the game makes
+    // it rain in is a thickened sky.
+    // A non-circular thin-sky guard: the deck *without* this precipitation's own
+    // thickening. `cloudCoverage()` adds rain's 0.28, so comparing it against a
+    // fixed bar was the shower grading its own paper (S51). This asks whether
+    // there was any sky to fall from before the shower arrived, which is the
+    // question the gate was always trying to ask.
+    const deckBeforeThisWeather = this.cloudCoverage() - (precipitating ? 0.28 : 0);
+    // Snow is not decked (S48): a flake falls from a thin sky, so the guard is
+    // the shower's own.
+    const skyHadCloud = snowing || deckBeforeThisWeather >= 0.15;
+    if (precipitating && skyHadCloud) {
       // Weather does not fall inside the earth. A shower drawn over the cavity and
       // through the soil face was the one thing that made Root Sight read as an
       // outdoor scene with a brown filter on it.
       this.rain.setVisible(!this.eyeUnderSoil);
       this.rain.setMode(snowing ? 'snow' : 'rain');
+      // The field is a 60 m column, so above it nothing is drawn; the orbital
+      // face carries the weather instead (S50).
+      this.orbitalShell?.setPrecipitation(1, snowing);
     } else {
       this.rain.setVisible(false);
+      this.orbitalShell?.setPrecipitation(0, false);
     }
 
     // 6. Standing water. It is solved around the player and drawn by the soil
@@ -1929,6 +2100,16 @@ export class EnvironmentRenderer {
           snow: snowing,
         });
       }
+      // A patch stops being water and starts being a square once the eye is high
+      // enough to see its edge; see LOCAL_WATER_VISIBLE_MAX_M.
+      if (this.surfaceWaterMesh) {
+        this.surfaceWaterMesh.mesh.visible = this.eyeAltitudeM < LOCAL_WATER_VISIBLE_MAX_M;
+      }
+      // The dome stays: it is the exact sea over the play area, and hiding it from
+      // 600 m up left the planet-wide sphere to cover the coast - which it cannot,
+      // because its own column is baked at its vertices, 1.2 km apart. The gate is
+      // for the 128 m puddle sheet above it, which really is a square from height.
+      if (this.ocean) this.ocean.mesh.visible = true;
       // The visible surface. It copies the solve's level and column at the
       // field's own upload rate rather than per frame: the solve only changes a
       // few times a second, and rewriting thirty-six thousand vertices to show
@@ -2211,23 +2392,24 @@ export class EnvironmentRenderer {
    * `planetTerrainY`, so its far grid agrees with the surface on screen.
    */
   private horizonRingHeightAt(x: number, z: number): number {
+    const offset = this.terrainOffsetAt?.(x, z) ?? 0;
     const inner = this.config.terrainRadius;
     const radius = this.planetRadiusM;
     if (!(inner > 0) || !(radius > 0)) {
-      return planetTerrainY(radius, x, z, getTerrainParams());
+      return planetTerrainY(radius, x, z, getTerrainParams()) - offset;
     }
     const surface = planetSurfaceY(radius, x, z);
     const local = surface + TERRAIN_SKIN_M;
     const r = Math.hypot(x, z);
     const t = Math.min(1, Math.max(0, (r - inner) / HORIZON_RING_BLEND_M));
-    if (t <= 0 || !this.reliefParams) return local;
+    if (t <= 0 || !this.reliefParams) return local - offset;
     const blend = t * t * (3 - 2 * t);
     // The global field is measured from the body's centre, not the tangent
     // plane, so the sample direction has to include the surface's curvature.
     const direction = new THREE.Vector3(x, surface + radius, z).normalize();
     const global =
       surface + planetReliefAt(direction, this.reliefParams) - FAR_RELIEF_FALLBACK_SINK_M;
-    return local + (global - local) * blend;
+    return local + (global - local) * blend - offset;
   }
 
   private ensureHorizonRing(): THREE.Mesh | null {
@@ -2301,42 +2483,126 @@ export class EnvironmentRenderer {
     // near-plane clip, an LOD seam) it showed as a hard-edged brown patch in a
     // corner of the frame, which read exactly like the ground failing to draw
     // over the earth beneath it.
-    if (this.crustVolume) this.crustVolume.visible = !this.planetViewActive && eyeUnder;
+    this.crustVisible = !this.planetViewActive && eyeUnder;
+    for (const chunk of this.crustChunks.values()) chunk.mesh.visible = this.crustVisible;
   }
 
   /**
-   * Move the crust block with the eye.
+   * Stream the crust in chunks around the eye.
    *
-   * The block is one square of ground, so it is only the earth under the eye
-   * while the eye stays inside it. This rebuilds it where the eye has gone, and
-   * only when `crustNeedsRebuild` says the ground under the eye has changed by
-   * enough to matter - a quarter of the block's width of travel, not every
-   * metre. The build is the only cost: 6.3 ms for the shipped 30 m block at its
-   * 0.6 m cell (10.8 ms at 0.5 m, measured in the client 2026-11-28), so
-   * following spends one frame's spare time every few strides instead of every
-   * frame. Planet view skips it, because the block is not drawn there.
+   * The field is continuous and analytic, so a chunk is built where it is needed
+   * instead of one square being replaced. A replan happens after a quarter of a
+   * chunk of travel; chunks outside the streamed radius are dropped and the rest
+   * are queued nearest-first. Two chunks a frame keeps the build in a frame's
+   * spare time - each is a fraction of the retired 30 m block.
    */
   private followCrust(): void {
-    const mesh = this.crustVolume;
     const params = this.crustParams;
     const ground = this.crustGround;
     const soil = this.crustSoil;
-    if (!mesh || !params || !ground || !soil || this.planetViewActive) return;
+    const material = this.crustChunkMaterial;
+    if (!params?.crustEnabled || !ground || !soil || !material || this.planetViewActive) return;
     const eye = this.camera.position;
-    if (!crustNeedsRebuild(this.crustCentreX, this.crustCentreZ, eye.x, eye.z, params)) return;
-    const vertices = rebuildCrustVolumeMesh(mesh, params, ground, eye.x, eye.z, soil);
-    if (vertices === null) return;
-    this.crustCentreX = eye.x;
-    this.crustCentreZ = eye.z;
+    let plan = this.crustPlan;
+    if (
+      !plan ||
+      Math.hypot(eye.x - plan.eyeX, eye.z - plan.eyeZ) > crustChunkSizeM(params) * 0.25
+    ) {
+      plan = this.planCrust(eye.x, eye.z, params);
+    }
+    // Two per frame: a chunk is a fraction of the old block's build, and the
+    // nearest chunks (the ground under the eye) are first in the queue.
+    for (let built = 0; built < 2; built += 1) {
+      const coord = plan.queue.shift();
+      if (!coord) break;
+      const key = crustChunkKey(coord.x, coord.z);
+      const meshStarted = performance.now();
+      const chunk = buildCrustChunkMesh(ground, params, coord.x, coord.z);
+      if (!chunk) continue;
+      const objectStarted = performance.now();
+      const mesh = createCrustChunkObject(chunk, soil, material);
+      mesh.visible = this.crustVisible;
+      this.scene.add(mesh);
+      this.crustChunks.set(key, { mesh, chunk });
+      const done = performance.now();
+      const meshMs = objectStarted - meshStarted;
+      const objectMs = done - objectStarted;
+      this.crustBuilt += 1;
+      this.crustMeshMsTotal += meshMs;
+      this.crustMeshMsMax = Math.max(this.crustMeshMsMax, meshMs);
+      this.crustObjectMsTotal += objectMs;
+      this.crustObjectMsMax = Math.max(this.crustObjectMsMax, objectMs);
+      this.crustChunkListener?.({ type: 'add', key, chunk });
+    }
   }
 
   /**
-   * Keep the aperture soil body in step with the cavity. The shaft is part of the
-   * opening whenever it is open, not only while an eye is buried: from above it
-   * gives the pit a real inward-facing wall and floor under the bowl, and from
-   * below it is the earth the buried eye sees. Rebuilt when the aperture changes
-   * size or moves, which is a Root Sight open or a reroot, not a per-frame event.
+   * Adopt a new streamed set around the eye: drop what is outside it and queue
+   * every missing chunk nearest-first. Replanning also discards the old queue, so
+   * a chunk that left the radius is never built from a stale plan.
    */
+  private planCrust(eyeX: number, eyeZ: number, params: TerrainVolumeParams): CrustStreamPlan {
+    const desired = crustChunkCoordsAround(eyeX, eyeZ, params);
+    const wanted = new Set(desired.map((coord) => crustChunkKey(coord.x, coord.z)));
+    for (const key of this.crustChunks.keys()) {
+      if (!wanted.has(key)) this.dropCrustChunk(key);
+    }
+    this.crustPlan = {
+      eyeX,
+      eyeZ,
+      queue: desired.filter((coord) => !this.crustChunks.has(crustChunkKey(coord.x, coord.z))),
+    };
+    return this.crustPlan;
+  }
+
+  /**
+   * Hand each streamed chunk to the physics side, or `null` to stop.
+   *
+   * Live chunks are replayed as they are: a listener attached after the first
+   * frames must still get bodies for ground that was already built.
+   */
+  public setCrustChunkListener(listener: CrustChunkListener | null): void {
+    this.crustChunkListener = listener;
+    if (!listener) return;
+    for (const [key, record] of this.crustChunks) {
+      listener({ type: 'add', key, chunk: record.chunk });
+    }
+  }
+
+  /**
+   * Dev readout: chunk meshing and drawable creation, total and worst case.
+   * Collider creation happens on the listener side and is timed there.
+   */
+  public crustBuildStats(): {
+    built: number;
+    meshMsTotal: number;
+    meshMsMax: number;
+    objectMsTotal: number;
+    objectMsMax: number;
+  } {
+    return {
+      built: this.crustBuilt,
+      meshMsTotal: this.crustMeshMsTotal,
+      meshMsMax: this.crustMeshMsMax,
+      objectMsTotal: this.crustObjectMsTotal,
+      objectMsMax: this.crustObjectMsMax,
+    };
+  }
+
+  /** The one authored volume region (the arch), for its physics body. */
+  public terrainVolumeMesh(): THREE.Mesh | null {
+    return this.terrainVolume;
+  }
+
+  private dropCrustChunk(key: string): void {
+    const record = this.crustChunks.get(key);
+    if (!record) return;
+    this.scene.remove(record.mesh);
+    record.mesh.geometry.dispose();
+    this.crustChunks.delete(key);
+    this.crustChunkListener?.({ type: 'remove', key });
+  }
+
   /**
    * Bake the shell's planet-wide sea mask, once.
    *
@@ -2396,10 +2662,48 @@ export class EnvironmentRenderer {
       minM = -1;
       maxM = 1;
     }
+    // Low-pass the mask before it is stored. The shader used to average nine
+    // texels per fragment to hide the kilometre-per-texel stair, which was 27
+    // texture fetches on every pixel of the disc - measured at 19 ms a frame from
+    // orbit. The same average is one pass here, once, and costs nothing per frame.
+    const smoothed = new Float32Array(width * height);
+    let smoothMin = Number.POSITIVE_INFINITY;
+    let smoothMax = Number.NEGATIVE_INFINITY;
+    for (let j = 0; j < height; j += 1) {
+      const up = Math.max(0, j - 1);
+      const down = Math.min(height - 1, j + 1);
+      for (let i = 0; i < width; i += 1) {
+        const left = (i + width - 1) % width;
+        const right = (i + 1) % width;
+        const value =
+          heights[j * width + i] * 0.25 +
+          (heights[j * width + left] +
+            heights[j * width + right] +
+            heights[up * width + i] +
+            heights[down * width + i]) *
+            0.125 +
+          (heights[up * width + left] +
+            heights[up * width + right] +
+            heights[down * width + left] +
+            heights[down * width + right]) *
+            0.0625;
+        smoothed[j * width + i] = value;
+        if (value < smoothMin) smoothMin = value;
+        if (value > smoothMax) smoothMax = value;
+      }
+    }
+    smoothMin = Number.POSITIVE_INFINITY;
+    smoothMax = Number.NEGATIVE_INFINITY;
+    for (let i = 0; i < smoothed.length; i += 1) {
+      if (smoothed[i] < smoothMin) smoothMin = smoothed[i];
+      if (smoothed[i] > smoothMax) smoothMax = smoothed[i];
+    }
+    minM = smoothMin;
+    maxM = smoothMax;
     const spanM = Math.max(0.001, maxM - minM);
     const data = new Uint8Array(width * height * 4);
-    for (let i = 0; i < heights.length; i += 1) {
-      const value = Math.round(Math.min(1, Math.max(0, (heights[i] - minM) / spanM)) * 255);
+    for (let i = 0; i < smoothed.length; i += 1) {
+      const value = Math.round(Math.min(1, Math.max(0, (smoothed[i] - minM) / spanM)) * 255);
       const at = i * 4;
       data[at] = value;
       data[at + 1] = value;
@@ -2494,6 +2798,9 @@ export class EnvironmentRenderer {
       sunOrbitalDistance: this.config.sunOrbitalDistance,
       // In orbit the globe is lit by the real sun, not by the ground's beam.
       planetView: this.planetViewActive,
+      // The body sits a radius below the world origin; the orbit beam has to be
+      // aimed at it rather than at the origin.
+      planetCentre: this.planetCenter,
     });
   }
 
@@ -2626,6 +2933,40 @@ export class EnvironmentRenderer {
     return { color: this.rainTint, level: this.rainLightLevel };
   }
 
+  /**
+   * Dev: force the moon's illuminated fraction, so a crescent can be looked at.
+   *
+   * The moon's own orbit keeps it 40-55 degrees from the sun whenever it is above
+   * the horizon, so the faces it can show run from gibbous to full and the
+   * terminator is never on screen - which leaves the warm limb path in the disc's
+   * shader untested. This stands a test sun at the angle that lights the asked-for
+   * share of the disc; the world's light, the moon's position and its halo ramp
+   * are all untouched. Null puts the real sun back.
+   */
+  public setMoonPhase(litFraction: number | null): void {
+    const uniforms = this.sky.material.uniforms;
+    if (!uniforms) return;
+    if (litFraction === null) {
+      uniforms.uMoonPhaseOverride.value = 0;
+      return;
+    }
+    const lit = Math.min(1, Math.max(0, litFraction));
+    // A lit share of (1 - cos(theta)) / 2 for an angle theta between the bodies.
+    const theta = Math.acos(1 - 2 * lit);
+    const moon = uniforms.uMoonDir.value.clone().normalize();
+    // Any axis not parallel to the moon gives a plane to swing the test sun in.
+    const reference =
+      Math.abs(moon.y) > 0.9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0);
+    const side = new THREE.Vector3().crossVectors(moon, reference).normalize();
+    const testSun = moon
+      .clone()
+      .multiplyScalar(Math.cos(theta))
+      .addScaledVector(side, Math.sin(theta))
+      .normalize();
+    uniforms.uMoonPhaseSun.value.copy(testSun);
+    uniforms.uMoonPhaseOverride.value = 1;
+  }
+
   /** Renderer exposure for the current hour, from `render.json`. */
   public getExposureGrade(): number {
     return gradeExposure(this.bodies.sunDir.y, this.config);
@@ -2722,6 +3063,53 @@ export class EnvironmentRenderer {
   }
 
   /**
+   * Lower the drawn play disc by a surface offset (terrain edits), in place.
+   *
+   * The bowl mesh and the shader discard this replaces were a second ground: the
+   * disc stayed where the base field put it and a separate sheet pretended to be
+   * the crater. The disc's own vertices move now, so what the player sees, what
+   * the collider stands on and what every ground query returns are one surface,
+   * without regenerating 600k vertices and their normals on the main thread.
+   */
+  setTerrainOffset(offsetAt: (x: number, z: number) => number): void {
+    if (!this.playDisk) return;
+    this.terrainOffsetAt = offsetAt;
+    // A newer edit supersedes an unfinished pass: both jobs rebuild from the
+    // cached base, so restarting cannot double-apply an offset.
+    const jobs: (SurfaceUpdateStep | null)[] = [];
+    const disk = createPlayDiskSurfaceUpdate(this.playDisk, offsetAt);
+    if (disk) jobs.push(disk);
+    if (this.horizonRing) {
+      // The ring's first row is the disc's rim vertex. Moving it by the same
+      // offset is what keeps the ground continuous where a crater crosses 620 m.
+      const ring = createSurfaceRingUpdate(this.horizonRing, offsetAt);
+      if (ring) jobs.push(ring);
+    }
+    this.surfaceUpdate = jobs.length > 0 ? jobs : null;
+  }
+
+  /**
+   * Spend at most one frame's budget on the terrain-edit passes.
+   *
+   * The disc runs before the ring; a job that runs out of budget resumes next
+   * frame from its own cursor. Chunked writes upload only the range they touched,
+   * so neither the vertex pass nor the buffer upload lands in a single frame.
+   */
+  private stepSurfaceUpdate(): void {
+    const jobs = this.surfaceUpdate;
+    if (!jobs) return;
+    const deadline = performance.now() + SURFACE_UPDATE_FRAME_BUDGET_MS;
+    for (let i = 0; i < jobs.length; i += 1) {
+      const job = jobs[i];
+      if (!job) continue;
+      const remaining = Math.max(0, deadline - performance.now());
+      if (job.step(remaining)) jobs[i] = null;
+      if (performance.now() >= deadline) return;
+    }
+    if (jobs.every((job) => job === null)) this.surfaceUpdate = null;
+  }
+
+  /**
    * Release the meshes and textures this renderer created. The ground material
    * is shared with the terrain relief, so it is not disposed here; everything
    * below is this class's own.
@@ -2747,12 +3135,10 @@ export class EnvironmentRenderer {
       (this.terrainVolume.material as THREE.Material).dispose();
       this.terrainVolume = null;
     }
-    if (this.crustVolume) {
-      this.scene.remove(this.crustVolume);
-      this.crustVolume.geometry.dispose();
-      (this.crustVolume.material as THREE.Material).dispose();
-      this.crustVolume = null;
-    }
+    for (const key of this.crustChunks.keys()) this.dropCrustChunk(key);
+    this.crustChunkMaterial?.dispose();
+    this.crustChunkMaterial = null;
+    this.crustPlan = null;
     if (this.cavityBowl) {
       this.scene.remove(this.cavityBowl);
       this.cavityBowl.geometry.dispose();

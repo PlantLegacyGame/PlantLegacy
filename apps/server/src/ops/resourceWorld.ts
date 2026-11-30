@@ -1,6 +1,7 @@
 import type { ConfigFile } from '@plant-legacy/shared/config';
 import { readArray, readInteger, readNumber, readNumberArray } from '@plant-legacy/shared/config';
 import { clamp, lerp } from '@plant-legacy/shared/math';
+import { type CoarseSoilPort, FineSoilLayer } from './fineSoilChunks.ts';
 import { createTileAddressing, type TileAddressing, type TileBounds } from './tileAddressing.ts';
 
 export interface ResourcesConfig {
@@ -62,6 +63,16 @@ export interface ResourcesConfig {
   maxLight: number;
   maxMoisture: number;
   maxMinerals: number;
+  /** Wear lost per second by regrowth, on bare ground. */
+  wearDecayPerS: number;
+  /** Extra decay multiplier while it is raining. */
+  wearRainDecayMultiplier: number;
+  /** Share of a shower a fully worn tile sheds instead of soaking up. */
+  wearRunoffMax: number;
+  /** Fine tiles per side inside one coarse cell, near plants. */
+  fineChunkCells: number;
+  /** Most fine chunks that may be awake at once. */
+  fineChunkMax: number;
 }
 
 export interface TileResources {
@@ -70,6 +81,15 @@ export interface TileResources {
   minerals: number;
   /** Water held below the root zone, in the same units as moisture. */
   groundwater?: number;
+  /**
+   * Ground wear, 0 (untouched) to 1 (bare, compacted soil).
+   *
+   * Raised by the things that actually cross the ground - a reroot crawl, a
+   * tumble and its landing, a drop being picked up - and lowered by rain and
+   * regrowth. Worn ground sheds rain instead of soaking it, so the value is read
+   * by the rainfall partition as well as drawn by the ground shader.
+   */
+  wear?: number;
 }
 
 export interface DirtyTile {
@@ -235,6 +255,11 @@ export function loadResourcesConfig(configs: Map<string, ConfigFile>): Resources
     maxLight: readInteger(configs, 'resources', 'max_light'),
     maxMoisture: readInteger(configs, 'resources', 'max_moisture'),
     maxMinerals: readInteger(configs, 'resources', 'max_minerals'),
+    wearDecayPerS: readNumber(configs, 'resources', 'wear_decay_per_s'),
+    wearRainDecayMultiplier: readNumber(configs, 'resources', 'wear_rain_decay_multiplier'),
+    wearRunoffMax: readNumber(configs, 'resources', 'wear_runoff_max'),
+    fineChunkCells: readInteger(configs, 'resources', 'fine_chunk_cells'),
+    fineChunkMax: readInteger(configs, 'resources', 'fine_chunk_max'),
   };
 }
 
@@ -305,6 +330,29 @@ export class ResourceWorld {
   private hasBroadcast = false;
   private firstBroadcast = true;
   private dirtyCells = new Set<number>();
+  /**
+   * Mineral overflow the clamp threw away, summed since boot.
+   *
+   * Deposits are clamped at `max_minerals`, and a tile already at the cap has
+   * nowhere to put a dung drop. That is the one place the soil loses mass on
+   * purpose, so the audit needs the number to close its books.
+   */
+  private mineralsDiscarded = 0;
+  /**
+   * Ground wear per cell, 0..1. Sparse: only cells something has crossed.
+   *
+   * Keyed by cell and not by tile because the cells are the addressed slots; the
+   * lattice is only a sampling view over them.
+   */
+  private readonly wear = new Map<number, number>();
+  /**
+   * Fine tiles under the plants, over the coarse cells (ADR-090).
+   *
+   * A chunk is one coarse cell cut finer; it holds that cell's stores while it is
+   * awake. The coarse passes sleep it first, so the cells are authoritative while
+   * they run, and the broadcast adds the fine stores back.
+   */
+  private readonly fine: FineSoilLayer;
   private lastBroadcastLight = new Map<number, number>();
   private lastBroadcastMoisture = new Map<number, number>();
   private lastBroadcastMinerals = new Map<number, number>();
@@ -335,6 +383,134 @@ export class ResourceWorld {
     );
     this.tileCells = new Int32Array(this.width * this.height);
     this.buildCells();
+    this.fine = new FineSoilLayer(this.buildCoarseSoilPort(), {
+      cellsPerSide: config.fineChunkCells,
+      maxChunks: config.fineChunkMax,
+    });
+  }
+
+  /**
+   * The fine layer's view of this grid.
+   *
+   * The store moves are written against the cells directly rather than through
+   * `setTileResources`, because a wake empties the cell and a sleep refills it:
+   * going through the public setter would clamp a borrow to the same cap twice.
+   */
+  private buildCoarseSoilPort(): CoarseSoilPort {
+    const index = (tileX: number, tileZ: number): number | null => {
+      if (tileX < 0 || tileX >= this.width || tileZ < 0 || tileZ >= this.height) return null;
+      return this.tileCells[this.index(tileX, tileZ)];
+    };
+    return {
+      cellSizeM: this.config.tileSize,
+      cellOrigin: (tileX, tileZ) => ({
+        x: this.worldBounds.minX + tileX * this.config.tileSize,
+        z: this.worldBounds.minZ + tileZ * this.config.tileSize,
+      }),
+      tileAt: (worldX, worldZ) => this.getTileCoordinates(worldX, worldZ),
+      canonicalCell: (tileX, tileZ) => {
+        const cell = index(tileX, tileZ);
+        const first = cell === null ? undefined : this.tilesByCell[cell]?.[0];
+        if (first === undefined) return { tileX, tileZ };
+        return { tileX: first % this.width, tileZ: Math.floor(first / this.width) };
+      },
+      read: (tileX, tileZ) => {
+        const cell = index(tileX, tileZ);
+        const tile = cell === null ? null : this.cells[cell];
+        return tile
+          ? {
+              moisture: tile.moisture,
+              minerals: tile.minerals,
+              groundwater: tile.groundwater ?? 0,
+            }
+          : null;
+      },
+      take: (tileX, tileZ) => {
+        const cell = index(tileX, tileZ);
+        const tile = cell === null ? null : this.cells[cell];
+        if (cell === null || !tile) return null;
+        const stores = {
+          moisture: tile.moisture,
+          minerals: tile.minerals,
+          groundwater: tile.groundwater ?? 0,
+        };
+        tile.moisture = 0;
+        tile.minerals = 0;
+        tile.groundwater = 0;
+        this.markCellDirty(cell);
+        return stores;
+      },
+      add: (tileX, tileZ, stores) => {
+        const cell = index(tileX, tileZ);
+        const tile = cell === null ? null : this.cells[cell];
+        if (cell === null || !tile) return;
+        const minerals = tile.minerals + stores.minerals;
+        const discarded = Math.max(0, minerals - this.config.maxMinerals);
+        this.mineralsDiscarded += discarded;
+        tile.minerals = clamp(minerals, 0, this.config.maxMinerals);
+        tile.moisture = clamp(tile.moisture + stores.moisture, 0, this.config.maxMoisture);
+        tile.groundwater = clamp(
+          (tile.groundwater ?? 0) + stores.groundwater,
+          0,
+          this.config.groundwaterCapacity,
+        );
+        this.markCellDirty(cell);
+      },
+    };
+  }
+
+  /** Chunk statistics for `/metrics`, so the fine layer is observable. */
+  getFineSoilStats(): { awake: number; wakes: number; sleeps: number } {
+    return this.fine.stats;
+  }
+
+  /**
+   * The stores an awake chunk holds for a cell, or null when it has none.
+   *
+   * Resolved by *cell*, not by lattice tile: near a pole two tiles sample one cell
+   * (6,447 of 55,057 on the shipped sphere), and a lookup by tile would report an
+   * emptied cell for the half that did not wake the chunk.
+   */
+  private awakeFineStores(
+    cell: number,
+  ): { moisture: number; minerals: number; groundwater: number } | null {
+    const first = this.tilesByCell[cell]?.[0];
+    if (first === undefined) return null;
+    return this.fine.storesForCell(first % this.width, Math.floor(first / this.width));
+  }
+
+  /**
+   * A cell as anything outside the soil step should see it.
+   *
+   * An awake chunk has emptied its cell, so the only correct number is the cell
+   * plus the fine store. Every published or read-back path goes through here, or
+   * the ground under the player's own plant reads dry.
+   */
+  private publishedStores(cell: number): {
+    light: number;
+    moisture: number;
+    minerals: number;
+    groundwater: number;
+  } {
+    const stores = this.cells[cell];
+    if (!stores) return { light: 0, moisture: 0, minerals: 0, groundwater: 0 };
+    const awake = this.awakeFineStores(cell);
+    return {
+      light: stores.light,
+      moisture: stores.moisture + (awake?.moisture ?? 0),
+      minerals: stores.minerals + (awake?.minerals ?? 0),
+      groundwater: (stores.groundwater ?? 0) + (awake?.groundwater ?? 0),
+    };
+  }
+
+  /** Root positions of the plants being stepped: what keeps a chunk awake. */
+  private activeSoilPoints(plants: Map<string, PlantForResource>): { x: number; z: number }[] {
+    const points: { x: number; z: number }[] = [];
+    for (const plant of plants.values()) {
+      const root = plant.rootNodeId != null ? plant.nodes.get(plant.rootNodeId) : undefined;
+      if (root) points.push({ x: root.x, z: root.z });
+    }
+    return points;
   }
 
   /** Inject the terrain field the water table drains along. */
@@ -509,33 +685,33 @@ export class ResourceWorld {
     const tiles: DirtyTile[] = [];
     const seen = new Set<number>();
     for (const cell of this.dirtyCells) {
-      const t = this.cells[cell];
       for (const tile of this.tilesByCell[cell] ?? []) {
         if (seen.has(tile)) continue;
         const prevLight = this.lastBroadcastLight.get(tile);
         const prevMoisture = this.lastBroadcastMoisture.get(tile);
         const prevMinerals = this.lastBroadcastMinerals.get(tile);
+        const published = this.publishedStores(cell);
         const changed =
           prevLight === undefined ||
           prevMoisture === undefined ||
           prevMinerals === undefined ||
-          Math.abs(t.light - prevLight) > this.config.lightDirtyThreshold ||
-          Math.abs(t.moisture - prevMoisture) > this.config.resourceDirtyThreshold ||
-          Math.abs(t.minerals - prevMinerals) > this.config.resourceDirtyThreshold;
+          Math.abs(published.light - prevLight) > this.config.lightDirtyThreshold ||
+          Math.abs(published.moisture - prevMoisture) > this.config.resourceDirtyThreshold ||
+          Math.abs(published.minerals - prevMinerals) > this.config.resourceDirtyThreshold;
         if (!changed) continue;
 
         seen.add(tile);
         tiles.push({
           tileX: tile % this.width,
           tileZ: Math.floor(tile / this.width),
-          light: t.light,
-          moisture: t.moisture,
-          minerals: t.minerals,
+          light: published.light,
+          moisture: published.moisture,
+          minerals: published.minerals,
         });
         if (apply) {
-          this.lastBroadcastLight.set(tile, t.light);
-          this.lastBroadcastMoisture.set(tile, t.moisture);
-          this.lastBroadcastMinerals.set(tile, t.minerals);
+          this.lastBroadcastLight.set(tile, published.light);
+          this.lastBroadcastMoisture.set(tile, published.moisture);
+          this.lastBroadcastMinerals.set(tile, published.minerals);
         }
       }
     }
@@ -579,7 +755,23 @@ export class ResourceWorld {
   getTileResources(worldX: number, worldZ: number): TileResources {
     const tx = this.clampTileX(this.worldToTileX(worldX));
     const tz = this.clampTileZ(this.worldToTileZ(worldZ));
-    return { ...this.cells[this.tileCells[this.index(tx, tz)]] };
+    const cell = this.tileCells[this.index(tx, tz)];
+    const wear = this.wear.get(cell);
+    const published = this.publishedStores(cell);
+    // The cell, not the fine tile under the point. A root reaches its whole cell
+    // (`takeFrom` drains it square by square), and every threshold in the game —
+    // reroot soil, detachment, germination — is calibrated to a cell's worth. A
+    // point read of the split would report a twenty-fifth of the water and tell a
+    // plant standing in a pond that the ground is dry.
+    const resources: TileResources = {
+      ...this.cells[cell],
+      light: published.light,
+      moisture: published.moisture,
+      minerals: published.minerals,
+      groundwater: published.groundwater,
+    };
+    if (wear !== undefined) resources.wear = wear;
+    return resources;
   }
 
   getTileResourcesAt(tileX: number, tileZ: number): TileResources | null {
@@ -588,7 +780,15 @@ export class ResourceWorld {
     }
     const cell = this.tileCells[this.index(tileX, tileZ)];
     const tile = this.cells[cell];
-    return tile ? { ...tile } : null;
+    if (!tile) return null;
+    const published = this.publishedStores(cell);
+    return {
+      ...tile,
+      light: published.light,
+      moisture: published.moisture,
+      minerals: published.minerals,
+      groundwater: published.groundwater,
+    };
   }
 
   /** False when the coordinates are off the grid, so a caller can tell a no-op from a write. */
@@ -603,6 +803,10 @@ export class ResourceWorld {
     const cell = this.tileCells[this.index(tileX, tileZ)];
     const tile = this.cells[cell];
     if (!tile) return false;
+    // An awake chunk has emptied this cell, so a write to the cell would be
+    // invisible to every read until the next sleep. Put its store back first;
+    // the next soil step wakes the chunk again from the value written here.
+    this.fine.sleep(tileX, tileZ);
     if (resources.light !== undefined) tile.light = clamp(resources.light, 0, this.config.maxLight);
     if (resources.moisture !== undefined)
       tile.moisture = clamp(resources.moisture, 0, this.config.maxMoisture);
@@ -626,9 +830,14 @@ export class ResourceWorld {
    * stay wet, and rising rain lifts it everywhere.
    */
   getWaterTableHeightAt(worldX: number, worldZ: number): number {
-    const tile = this.getTileResources(worldX, worldZ);
+    // A water table is a property of the column, not of a square metre of it, so
+    // this reads the cell (plus its awake chunk's share). A point read would find
+    // one fine tile's share of the groundwater and call the well nearly dry under
+    // the plant that is standing in it.
+    const { tileX, tileZ } = this.getTileCoordinates(worldX, worldZ);
+    const tile = this.getTileResourcesAt(tileX, tileZ);
     const capacity = Math.max(1, this.config.groundwaterCapacity);
-    const level = clamp((tile.groundwater ?? 0) / capacity, 0, 1);
+    const level = clamp((tile?.groundwater ?? 0) / capacity, 0, 1);
     const depth = Math.max(0.1, this.config.groundwaterTableDepthM ?? 2.5);
     return this.regionalHeightAt(worldX, worldZ) - (1 - level) * depth;
   }
@@ -650,6 +859,37 @@ export class ResourceWorld {
     return this.height;
   }
 
+  /**
+   * Sum of every soil store, plus the mineral overflow the clamp discarded.
+   *
+   * `soil + plants + drops = start + added - discarded` is what the
+   * conservation audit asserts, and it can only close if the loss is counted.
+   */
+  getTileTotals(): {
+    moisture: number;
+    minerals: number;
+    groundwater: number;
+    mineralsDiscarded: number;
+  } {
+    let moisture = 0;
+    let minerals = 0;
+    let groundwater = 0;
+    for (const tile of this.cells) {
+      moisture += tile.moisture;
+      minerals += tile.minerals;
+      groundwater += tile.groundwater ?? 0;
+    }
+    // A cell whose chunk is awake reads empty, so its store is added from the
+    // layer: the totals must be the same number whether a chunk is awake or not.
+    const fine = this.fine.totals;
+    return {
+      moisture: moisture + fine.moisture,
+      minerals: minerals + fine.minerals,
+      groundwater: groundwater + fine.groundwater,
+      mineralsDiscarded: this.mineralsDiscarded,
+    };
+  }
+
   /** Returns all tiles for full grid broadcast (ground rendering) */
   getAllTiles(): Array<{
     tileX: number;
@@ -667,9 +907,16 @@ export class ResourceWorld {
     }> = [];
     for (let tileZ = 0; tileZ < this.height; tileZ++) {
       for (let tileX = 0; tileX < this.width; tileX++) {
-        const tile = this.cells[this.tileCells[tileZ * this.width + tileX]];
-        if (tile) {
-          tiles.push({ tileX, tileZ, ...tile });
+        const index = tileZ * this.width + tileX;
+        if (this.cells[this.tileCells[index]]) {
+          const published = this.publishedStores(this.tileCells[index]);
+          tiles.push({
+            tileX,
+            tileZ,
+            light: published.light,
+            moisture: published.moisture,
+            minerals: published.minerals,
+          });
         }
       }
     }
@@ -822,12 +1069,18 @@ export class ResourceWorld {
     if (this.soilAccumulatorS < this.config.soilStepIntervalS) return;
     const soilDt = this.soilAccumulatorS;
     this.soilAccumulatorS = 0;
+    // The coarse pass is authoritative, so every chunk lets go of its cell first:
+    // rain, diffusion and minerals must see the whole store, not the empty cell a
+    // wake leaves behind. The chunks wake again below, on the plants just stepped.
+    this.fine.sleepAll();
     this.updateMoisture(soilDt, plants, weatherMoistureRate, weatherLightMult);
+    this.updateWear(soilDt, weatherMoistureRate > 0);
     this.updateMinerals(soilDt, plants);
     // Gravity before smoothing: water finds the low ground of the real terrain,
     // then diffusion evens out the remainder.
     this.flowGroundwater(soilDt);
     this.diffuseResources();
+    this.fine.setActivePoints(this.activeSoilPoints(plants));
   }
 
   /** Compute air temperature (°C) from time of day and sun intensity. */
@@ -930,7 +1183,11 @@ export class ResourceWorld {
         const rainGain = weatherMoistureRate;
         const rainfall = rainGain * dt;
         const saturation = clamp(moisture / Math.max(1e-6, this.config.maxMoisture), 0, 1);
-        const infiltrated = rainfall * (1 - 0.65 * saturation);
+        // Worn ground is compacted and sheds the shower: the same rain that soaks
+        // a verge runs off a path, which is the link between traffic and water.
+        const wear = this.wear.get(cell) ?? 0;
+        const accept = (1 - 0.65 * saturation) * (1 - wear * this.config.wearRunoffMax);
+        const infiltrated = rainfall * accept;
         const runoff = Math.max(0, rainfall - infiltrated);
         moisture += infiltrated;
         groundwater += runoff * this.config.groundwaterInfiltrationFraction;
@@ -1052,6 +1309,47 @@ export class ResourceWorld {
     }
   }
 
+  /**
+   * Raise ground wear at a world point.
+   *
+   * The sources are the things that actually cross the ground: a reroot crawl, a
+   * tumble and its landing, a drop being picked up. Wear is capped at 1 and
+   * decays on its own, so a path fades when nobody walks it.
+   */
+  applyWear(worldX: number, worldZ: number, amount: number): void {
+    if (!(amount > 0)) return;
+    const tx = this.clampTileX(this.worldToTileX(worldX));
+    const tz = this.clampTileZ(this.worldToTileZ(worldZ));
+    const cell = this.tileCells[this.index(tx, tz)];
+    const current = this.wear.get(cell) ?? 0;
+    if (current >= 1) return;
+    this.wear.set(cell, Math.min(1, current + amount));
+    this.markCellDirty(cell);
+  }
+
+  /**
+   * Regrowth and rain close a path.
+   *
+   * Rain is a second multiplier rather than a second pass because the two happen
+   * on the same cells and a straighter rule is easier to reason about: wet ground
+   * recovers faster than dry ground.
+   */
+  private updateWear(dt: number, wet: boolean): void {
+    if (this.wear.size === 0) return;
+    const rainMultiplier = wet ? this.config.wearRainDecayMultiplier : 1;
+    const decay = this.config.wearDecayPerS * rainMultiplier * dt;
+    if (!(decay > 0)) return;
+    for (const [cell, value] of this.wear) {
+      const next = value - decay;
+      if (next <= 0) {
+        this.wear.delete(cell);
+        this.markCellDirty(cell);
+      } else {
+        this.wear.set(cell, next);
+      }
+    }
+  }
+
   private updateMinerals(_dt: number, _plants: Map<string, PlantForResource>): void {
     for (let cell = 0; cell < this.cells.length; cell += 1) {
       const tile = this.cells[cell];
@@ -1103,20 +1401,21 @@ export class ResourceWorld {
   }
 
   depositMinerals(worldX: number, worldZ: number, amount: number): void {
+    // A death or a dropping lands where the fine tile is, not on the whole cell.
+    if (this.fine.addMineralsAt(worldX, worldZ, amount)) return;
     const tx = this.clampTileX(this.worldToTileX(worldX));
     const tz = this.clampTileZ(this.worldToTileZ(worldZ));
     this.addMineralsAtCell(this.tileCells[this.index(tx, tz)], amount);
   }
 
-  depositMineralsAtTile(tileX: number, tileZ: number, amount: number): void {
-    if (tileX < 0 || tileX >= this.width || tileZ < 0 || tileZ >= this.height) return;
-    this.addMineralsAtCell(this.tileCells[this.index(tileX, tileZ)], amount);
-  }
-
   private addMineralsAtCell(cell: number, amount: number): void {
     const tile = this.cells[cell];
     if (!tile) return;
-    tile.minerals = clamp(tile.minerals + amount, 0, this.config.maxMinerals);
+    const next = tile.minerals + amount;
+    // Overflow above the cap has nowhere to go. Count it rather than dropping it
+    // silently: an audit that cannot name its own loss cannot close.
+    if (next > this.config.maxMinerals) this.mineralsDiscarded += next - this.config.maxMinerals;
+    tile.minerals = clamp(next, 0, this.config.maxMinerals);
     this.markCellDirty(cell);
   }
 
@@ -1313,6 +1612,24 @@ export class ResourceWorld {
     const tile = this.cells[cell];
     if (!tile) return { water: 0, minerals: 0 };
 
+    const awake = this.awakeFineStores(cell);
+    if (awake) {
+      // Same reachability rule as below, measured on the cell: the fine layer
+      // spreads the take over the chunk, so the reserve and the per-step fraction
+      // have to be a cell's worth too, or the tap would be a twenty-fifth open.
+      const reserve = this.config.groundwaterCapacity * this.config.groundwaterRootReserveFraction;
+      const accessible = Math.max(0, awake.groundwater - reserve);
+      const result = this.fine.takeFrom(
+        worldX,
+        worldZ,
+        waterDemand,
+        mineralDemand,
+        allowGroundwater ? accessible * this.config.groundwaterRootUptakeFraction : 0,
+      );
+      if (result.water > 0 || result.minerals > 0) this.markCellDirty(cell);
+      return result;
+    }
+
     let remainingWater = Math.max(0, waterDemand);
     const surfaceWater = Math.min(remainingWater, tile.moisture);
     tile.moisture -= surfaceWater;
@@ -1364,8 +1681,16 @@ export class ResourceWorld {
         const t = this.cells[this.tileCells[i]];
         const tileZ = Math.floor(i / this.width);
         const tileX = i % this.width;
-        if (t)
-          tiles.push({ tileX, tileZ, light: t.light, moisture: t.moisture, minerals: t.minerals });
+        if (t) {
+          const published = this.publishedStores(this.tileCells[i]);
+          tiles.push({
+            tileX,
+            tileZ,
+            light: published.light,
+            moisture: published.moisture,
+            minerals: published.minerals,
+          });
+        }
       }
       this.firstBroadcast = false;
     } else {

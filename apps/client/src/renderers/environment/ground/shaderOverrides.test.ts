@@ -115,8 +115,17 @@ test('the soil drops only the pit-facing cap of the bubble around a buried eye',
   // conditional on the eye being under the ground.
   assert.match(
     fragment,
-    /eyeIsUnder && uRootSightEyeInPit < 0\.5\)\s*\{/,
+    /eyeIsUnder && uRootSightEyeInPit < 0\.5\s*&&\s*uRootSightProgress > 0\.01\)\s*\{/,
     'the soil no longer cuts a bubble around a buried eye outside the pit',
+  );
+  // ...and only while there is a cavity to see through it. With Root Sight shut
+  // the same ball is a hole in the ground with the sky behind it: an eye just
+  // under the surface looks along the sheet, the sheet crosses the ball over a
+  // large solid angle, and the ground ahead disappears into a dark band with a
+  // faceted edge (2026-11-28).
+  assert.ok(
+    fragment.includes('uRootSightProgress > 0.01'),
+    'the near cut runs with the cavity shut, so it punches sky into the ground',
   );
   // The pit's own wall is a stride from any eye standing in the opening: a
   // bubble there would punch a hole in ground the player is beside.

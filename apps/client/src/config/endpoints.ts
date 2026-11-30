@@ -7,8 +7,20 @@
  * how the dev proxy rules came to be written out more than once.
  */
 
-const serverOrigin =
-  document.querySelector('meta[name="server-origin"]')?.getAttribute('content') ?? '';
+/**
+ * The API origin, resolved once, in this order:
+ *
+ * 1. `__PL_SERVER_ORIGIN__`, baked in at build time from `PL_PATCH_SERVER_ORIGIN`.
+ *    The Patch release has no same-origin server, so the origin has to travel
+ *    with the bundle; an empty value is normal for a local dev build.
+ * 2. `meta[name="server-origin"]`, which the GitHub Pages workflow rewrites at
+ *    deploy time.
+ * 3. Nothing: local dev, where the Vite proxy answers on the page's own origin.
+ */
+const buildOrigin = typeof __PL_SERVER_ORIGIN__ === 'string' ? __PL_SERVER_ORIGIN__.trim() : '';
+const metaOrigin =
+  document.querySelector('meta[name="server-origin"]')?.getAttribute('content')?.trim() ?? '';
+const serverOrigin = buildOrigin || metaOrigin;
 
 // Use the meta tag if present (production/staging deployment sets it). In local
 // dev the Vite server proxies /config, /ws, /health -> :8080, so we use the same

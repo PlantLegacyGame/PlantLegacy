@@ -20,6 +20,14 @@ describe('the terrain volume params', () => {
     assert.equal(params.voxelM, 0.28);
     assert.equal(params.seed, 20261123);
     assert.equal(params.strataBandM, 0.45);
+    // Slice 3: the crust block under the player.
+    assert.equal(params.crustEnabled, true);
+    // 0.6 m: the block is rebuilt as the eye moves, and at 0.5 m that build was
+    // 10.8 ms against a 16.6 ms frame (measured in the client, 2026-11-28).
+    assert.equal(params.crustCellM, 0.6);
+    assert.equal(params.crustExtentM, 30);
+    assert.equal(params.crustDepthM, 6);
+    assert.equal(params.crustSkinM, 0.35);
   });
 
   it('throws on a missing key instead of inventing one', () => {

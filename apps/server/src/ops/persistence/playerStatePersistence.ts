@@ -127,6 +127,17 @@ function clampSpores(
 }
 
 /**
+ * Why a purse moved, for the append-only spore ledger.
+ *
+ * `reason` is a stable machine value (`award:kill_credit`, `purchase:fertilizer`),
+ * not a sentence: the client's own ledger turns it into words.
+ */
+export interface SporeLedgerDescriptor {
+  reason: string;
+  worldId: string;
+}
+
+/**
  * The only reader and writer of `player_state`.
  *
  * `save` is a transaction: it locks the account row with `SELECT ... FOR UPDATE`
@@ -179,8 +190,11 @@ export class PlayerStateStore {
     initial: PersistedPlayerState,
     apply: (current: PersistedPlayerState) => { next?: PersistedPlayerState; result: T } | null,
     onCommitted?: (state: PersistedPlayerState) => void,
+    ledger?: SporeLedgerDescriptor,
   ): Promise<T | null> {
-    return this.#serialize(ownerId, () => this.#mutateNow(ownerId, initial, apply, onCommitted));
+    return this.#serialize(ownerId, () =>
+      this.#mutateNow(ownerId, initial, apply, onCommitted, ledger),
+    );
   }
 
   async #mutateNow<T>(
@@ -188,6 +202,7 @@ export class PlayerStateStore {
     initial: PersistedPlayerState,
     apply: (current: PersistedPlayerState) => { next?: PersistedPlayerState; result: T } | null,
     onCommitted?: (state: PersistedPlayerState) => void,
+    ledger?: SporeLedgerDescriptor,
   ): Promise<T | null> {
     const seedSlots = sanitizeSlots(initial.slots, this.#options);
     const seedSpores = clampSpores(initial.spores, this.#options.maxSpores, this.#options.onRepair);
@@ -240,6 +255,18 @@ export class PlayerStateStore {
                updated_at = NOW()`,
         [ownerId, JSON.stringify(slots), spores],
       );
+      // The ledger is written in the same transaction as the purse it explains.
+      // Spores are the currency a real-money pass will sit on, so "where did this
+      // come from" has to be answerable by summing rows, not by reading a client
+      // list of the last fourteen entries.
+      const delta = spores - current.spores;
+      if (delta !== 0) {
+        await client.query(
+          `INSERT INTO spore_ledger (owner_id, world_id, reason, amount, balance_after)
+           VALUES ($1, $2, $3, $4, $5)`,
+          [ownerId, ledger?.worldId ?? 'world_0', ledger?.reason ?? 'unspecified', delta, spores],
+        );
+      }
       await client.query('COMMIT');
       // What the row holds, not what the caller asked for. `slots` and `spores`
       // are the sanitised values the upsert wrote.

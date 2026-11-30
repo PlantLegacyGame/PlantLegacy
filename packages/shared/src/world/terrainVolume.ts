@@ -46,6 +46,16 @@ export interface TerrainVolumeParams {
   bearingDeg: number;
   /** Vertical spacing of the rock's beds, metres. */
   strataBandM: number;
+  /** T56 slice 3: draw the crust block under the player at all. */
+  crustEnabled: boolean;
+  /** Grid step of the crust block's field, metres. */
+  crustCellM: number;
+  /** Full width of the crust block's square, metres. */
+  crustExtentM: number;
+  /** How far the crust block continues below the drawn surface, metres. */
+  crustDepthM: number;
+  /** How far the block's top sits under the sheet; floored at half a cell. */
+  crustSkinM: number;
 }
 
 /**
@@ -69,6 +79,11 @@ export const DEFAULT_TERRAIN_VOLUME: TerrainVolumeParams = {
   widthM: 2.4,
   bearingDeg: 63,
   strataBandM: 0.45,
+  crustEnabled: true,
+  crustCellM: 0.6,
+  crustExtentM: 30,
+  crustDepthM: 6,
+  crustSkinM: 0.35,
 };
 
 /** Ground height at a pole-local (x, z), from the shared terrain field. */

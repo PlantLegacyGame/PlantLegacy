@@ -40,8 +40,26 @@ describe('the air over the planet', () => {
     assert.ok(CLOUD_TOP_ALTITUDE_M < AIR_TOP_M);
     assert.equal(cloudCoverAbove(0), 0);
     assert.equal(cloudCoverAbove(CLOUD_DECK_ALTITUDE_M - 200), 0, 'clouds are overhead');
-    assert.equal(cloudCoverAbove(CLOUD_TOP_ALTITUDE_M), 1, 'the eye is through the deck');
+    // The hand-over is where the deck shell reads as a layer rather than as a
+    // ceiling: the sky's picture of the deck is the cloud below it, the shell is
+    // the cloud above it, and the two overlap in between so no altitude is bare.
+    assert.equal(
+      cloudCoverAbove(CLOUD_TOP_ALTITUDE_M),
+      0,
+      'just over the deck the sky still paints it',
+    );
+    assert.equal(
+      cloudCoverAbove(6_000),
+      0,
+      'the picture is still the cloud at the start of the band',
+    );
+    assert.equal(
+      cloudCoverAbove(CLOUD_TOP_ALTITUDE_M + 7_400),
+      1,
+      'the eye looks down on the shell above the band',
+    );
     assert.equal(cloudCoverAbove(AIR_TOP_M), 1);
+    assert.equal(cloudCoverAbove(9_000), 0.75, 'the hand-over is a fade, not a step');
     assert.equal(cloudCoverAbove(Number.NaN), 0);
     let previous = 0;
     for (let m = 0; m <= CLOUD_TOP_ALTITUDE_M; m += 50) {

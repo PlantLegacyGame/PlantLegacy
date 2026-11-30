@@ -7,6 +7,7 @@ const testConfig: WorldConfig = {
   cellSize: 50,
   interestRingRadius: 1,
   perClientEntityCap: 10,
+  seed: 20261128,
   maxPlayersPerWorld: 10000,
   reconnectWindowMin: 5,
   persistenceEnabled: true,
@@ -19,6 +20,7 @@ const testConfig: WorldConfig = {
   tickBudgetWarnThresholdMs: 40,
   snapshotIntervalTicks: 6000,
   eventLogCompactionThreshold: 10000,
+  seasonRingsMax: 40,
   interestDetailDistances: { L0: 50, L1: 150, L2: 500 },
   maxFrameTimeMs: 100,
 };

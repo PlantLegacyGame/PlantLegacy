@@ -404,6 +404,74 @@ describe('event log persistence (INV-PR-07)', () => {
     assert.deepEqual(loaded[0]?.events, events);
   });
 
+  it('round-trips season rings in their own column', async () => {
+    const plant = makePlant(2);
+    const rings = [
+      {
+        season: 3,
+        startedTick: 10,
+        lastTick: 40,
+        growths: 7,
+        growthsByType: { leaf: 7 },
+        damageEvents: 1,
+        biomassLost: 4,
+        nodesLost: 2,
+        uproots: 0,
+        reroots: 1,
+        tierChanges: 1,
+      },
+    ];
+    const saved: unknown[][] = [];
+    const writePool = {
+      connect: async () => ({
+        query: async (sql: string, params?: unknown[]) => {
+          if (sql.includes('INSERT INTO world_plants')) saved.push(params ?? []);
+          return { rows: [] };
+        },
+        release: () => {},
+      }),
+    } as unknown as Pool;
+    await new PlantPersistence(writePool, 'w1').savePlant(plant, [], rings);
+
+    assert.equal(saved.length, 1);
+    assert.match(String(saved[0]?.[4]), /\[\]/, 'the event log is still written empty');
+    assert.deepEqual(
+      JSON.parse(String(saved[0]?.[14])),
+      rings,
+      'the fifteenth parameter is the rings',
+    );
+
+    const readPool = {
+      query: async () => ({
+        rows: [{ snapshot: serializePlant(plant), event_log: [], season_rings: rings }],
+      }),
+    } as unknown as Pool;
+    const loaded = await new PlantPersistence(readPool, 'w1').loadAllPlantsWithEvents();
+    assert.deepEqual(loaded[0]?.rings, rings);
+
+    // The single-plant loader returns the same shape, so a future caller cannot
+    // restore a plant without its rings and not notice.
+    const single = await new PlantPersistence(readPool, 'w1').loadPlantWithEvents(plant.id);
+    assert.deepEqual(single?.rings, rings);
+  });
+
+  it('keeps the plant when only its season rings are malformed', async () => {
+    const plant = makePlant(2);
+    const errors: unknown[] = [];
+    const pool = {
+      query: async () => ({
+        rows: [{ snapshot: serializePlant(plant), event_log: [], season_rings: '{not json' }],
+      }),
+    } as unknown as Pool;
+
+    const loaded = await new PlantPersistence(pool, 'w1', (error) =>
+      errors.push(error),
+    ).loadAllPlantsWithEvents();
+
+    assert.equal(loaded.length, 1);
+    assert.deepEqual(loaded[0]?.rings, []);
+  });
+
   it('keeps the plant when only its event log is malformed', async () => {
     const plant = makePlant(2);
     const errors: unknown[] = [];
@@ -533,5 +601,35 @@ describe('PlantPersistence save ordering', () => {
     await assert.rejects(() => persistence.savePlant(plant));
     await persistence.savePlant(plant);
     assert.equal(calls, 2);
+  });
+});
+
+describe('inherited rings from the death log', () => {
+  it('reads the newest deaths and folds the newest one per owner', async () => {
+    const seen: Array<{ sql: string; params?: unknown[] }> = [];
+    const pool = {
+      query: async (sql: string, params?: unknown[]) => {
+        seen.push({ sql, params });
+        return {
+          rows: [
+            { payload: { ownerId: 'acct_a', seasonRings: [{ season: 2 }] } },
+            { payload: { ownerId: 'acct_a', seasonRings: [{ season: 1 }] } },
+            { payload: { ownerId: 'acct_b', seasonRings: [] } },
+          ],
+        };
+      },
+    } as unknown as Pool;
+
+    const lineages = await new PlantPersistence(pool, 'world_1').loadLastDeathRings(5);
+
+    assert.deepEqual(lineages.get('acct_a'), [{ season: 2 }]);
+    assert.equal(lineages.has('acct_b'), false);
+    assert.match(seen[0]?.sql ?? '', /FROM world_events/);
+    assert.deepEqual(seen[0]?.params, ['world_1', 40]);
+  });
+
+  it('reads back nothing when the world has no deaths yet', async () => {
+    const pool = { query: async () => ({ rows: [] }) } as unknown as Pool;
+    assert.equal((await new PlantPersistence(pool, 'world_1').loadLastDeathRings()).size, 0);
   });
 });

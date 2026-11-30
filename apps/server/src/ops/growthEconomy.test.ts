@@ -205,3 +205,69 @@ describe('growth economy', () => {
     assert.ok(plant.totalEnergy < energyAtDusk, 'night must draw the energy store down');
   });
 });
+
+/**
+ * Uptake with a chunk awake (2026-11-28). The split used to hand a root one tile's
+ * share of its cell — a twenty-fifth — and the plant starved in water: measured at
+ * 50.26 absorbed where a coarse-only world gave 96.00 over the same five seconds.
+ */
+describe('uptake with a fine chunk awake', () => {
+  function absorbedWith(fineChunkMax: number): number {
+    const plantWorld = new PlantWorld(
+      growthConfig,
+      bounds,
+      { activeTickRateHz: 20 },
+      resourcesConfig,
+    );
+    const resourceWorld = new ResourceWorld({ ...resourcesConfig, fineChunkMax }, bounds);
+    plantWorld.setResourceProvider((x, z) => resourceWorld.getTileResources(x, z));
+    let absorbed = 0;
+    plantWorld.setResourceSink({
+      takeResources: (x, z, water, minerals, allowGroundwater) => {
+        const taken = resourceWorld.takeFromTile(x, z, water, minerals, allowGroundwater);
+        absorbed += taken.water;
+        return taken;
+      },
+    });
+
+    const plant = plantWorld.createPlant('owner', 'world_1', 1, 1);
+    const root = plant.rootNodeId ? plant.nodes.get(plant.rootNodeId) : undefined;
+    assert.ok(root);
+    root.isSeed = false;
+    root.resourceDrawWater = 8;
+    const cell = resourceWorld.getTileCoordinates(1, 1);
+    resourceWorld.setTileResources(cell.tileX, cell.tileZ, { moisture: 60, minerals: 50 });
+
+    const view = () => ({
+      id: plant.id,
+      ownerId: plant.ownerId,
+      worldId: plant.worldId,
+      nodes: plant.nodes,
+      totalBiomass: plant.totalBiomass,
+      totalUpkeep: plant.totalUpkeep,
+      rootNodeId: plant.rootNodeId ?? '',
+      storedWater: plant.storedWater,
+      storedMinerals: plant.storedMinerals,
+      waterCapacity: 40,
+      mineralCapacity: 40,
+    });
+
+    for (let tick = 0; tick < 100; tick += 1) {
+      plantWorld.absorbResourcesFromTiles(DT, (x, z) => resourceWorld.getTileResources(x, z));
+      plant.storedWater = 0; // measure reach, not storage
+      resourceWorld.step(DT, new Map([[plant.id, view()]]), 0, 1, 0.5);
+    }
+    return absorbed;
+  }
+
+  it('takes the same water as a world with the chunks off', () => {
+    const coarse = absorbedWith(0);
+    const fine = absorbedWith(resourcesConfig.fineChunkMax);
+
+    assert.ok(coarse > 0, 'the baseline root drank something');
+    assert.ok(
+      Math.abs(fine - coarse) < 1e-6,
+      `a fine chunk must not change what a root reaches: ${fine} vs ${coarse}`,
+    );
+  });
+});

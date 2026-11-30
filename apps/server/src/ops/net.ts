@@ -47,6 +47,7 @@ import type {
   PlantSpawnPoint,
 } from '@plant-legacy/shared/growth';
 import type { SpawnSelection } from '@plant-legacy/shared/world';
+import type { MutationCardPreview } from './mutations/service.ts';
 
 // One table for the wire, owned by the shared package. This module re-exports it
 // so existing server call sites keep importing from here.
@@ -133,6 +134,15 @@ export interface SeasonUpdatePayload {
   lengthTicks: number;
   /** True only on the update that announces a rollover. */
   calamity: boolean;
+  /**
+   * How big the rollover's calamity was, when one just happened.
+   *
+   * A season used to end by killing every plant, so "a calamity passed" meant
+   * only one thing. It is a placed natural event now (ADR-078) and the level is
+   * the difference between a graze and a lost limb, so the client is told which
+   * one it was.
+   */
+  threat?: 'minor' | 'moderate' | 'severe' | 'catastrophic';
 }
 
 export interface MutationStatePayload {
@@ -144,6 +154,8 @@ export interface MutationStatePayload {
     visualSignature: number;
     energyPerSecond: number;
     biomassPerSecond: number;
+    /** Effect-key-derived presentation tags; never a new effect. */
+    effectTags: string[];
     level: number;
     maxLevel: number;
     levelCostEnergy: number;
@@ -165,7 +177,13 @@ export interface MutationStatePayload {
   levelOffer: {
     mutationId: string;
     level: number;
-    cards: Array<{ id: string; label: string; step: number }>;
+    targetLevel: number;
+    cards: Array<{
+      id: string;
+      label: string;
+      step: number;
+      preview?: MutationCardPreview;
+    }>;
   } | null;
 }
 
@@ -196,6 +214,16 @@ export interface PlantDamagePayload {
   source: 'weather' | 'tool' | 'herbivore' | 'terrain';
   amount: number;
   totalBiomass: number;
+  /**
+   * The hit part's health after the hit, 0..1 of its own quota.
+   *
+   * Without it the client had to wait for a full sync to learn that a part was
+   * hurt, so a scar appeared seconds after the wound at best and never at all
+   * between syncs. Absent when the hit destroyed the part (there is no health
+   * left to report and the node leaves the graph) or when the loss was shed
+   * biomass rather than damage to a named part.
+   */
+  nodeHealth?: number;
 }
 
 export interface PlantUprootPayload {
@@ -270,6 +298,15 @@ export interface WelcomePayload {
   /** T12 seed identity and where it landed, for the HUD and Inspect. */
   archetype?: PlantArchetypeTraits;
   spawn?: PlantSpawnPoint;
+  /**
+   * The seasons this plant carries, oldest first: its own, or its ancestor's when
+   * it was planted from an heirloom or offspring seed.
+   *
+   * On WELCOME rather than only on PLANT_SYNC because a descendant is adopted
+   * from WELCOME, and a respawn never asks for a sync: without this field a
+   * lineage plant stood bare until something else triggered one.
+   */
+  seasonRings?: PlantSeasonRingPayload[];
   // Full node set for immediate client render (ADR-021)
   nodes?: Array<{
     id: string;
@@ -473,6 +510,26 @@ export interface GrowthEventPayload {
   totalEnergy?: number;
 }
 
+/**
+ * One season of a plant's life, as the client needs it to draw a ring.
+ *
+ * The same summary the server keeps in `world_plants.season_rings` and in the
+ * death record; the client only draws from it, so it carries counters rather
+ * than any node ids the server would have to keep alive.
+ */
+export interface PlantSeasonRingPayload {
+  season: number;
+  startedTick: number;
+  lastTick: number;
+  growths: number;
+  damageEvents: number;
+  biomassLost: number;
+  nodesLost: number;
+  uproots: number;
+  reroots: number;
+  tierChanges: number;
+}
+
 export interface PlantSyncPayload {
   plants: Array<{
     id: string;
@@ -503,6 +560,8 @@ export interface PlantSyncPayload {
       visualParams: [number, number, number];
       visualTarget: 'foliage' | 'woody' | 'seed' | 'bloom' | 'whole' | 'bark';
     };
+    /** One ring per season, oldest first, for the growth rings on the ground. */
+    seasonRings?: PlantSeasonRingPayload[];
     nodes: Array<{
       id: string;
       plantId: string;
@@ -556,6 +615,8 @@ export interface PlantCreatedPayload {
       visualParams: [number, number, number];
       visualTarget: 'foliage' | 'woody' | 'seed' | 'bloom' | 'whole' | 'bark';
     };
+    /** One ring per season, oldest first, for the growth rings on the ground. */
+    seasonRings?: PlantSeasonRingPayload[];
     nodes: Array<{
       id: string;
       plantId: string;

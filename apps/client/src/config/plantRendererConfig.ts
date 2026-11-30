@@ -2,6 +2,7 @@
  * Plant Renderer Config Loader
  * Loads plant renderer tunables from server config
  */
+import { fetchConfigDocument } from './configSource.ts';
 
 export interface PlantRendererConfig {
   maxNodesPerPlant: number;
@@ -72,8 +73,8 @@ export interface PlantRendererConfig {
 }
 
 let plantRendererConfig: PlantRendererConfig = {
-  maxNodesPerPlant: 1000,
-  // Fallback only: the file owns these (E26).
+  maxNodesPerPlant: 2000,
+  // Fallback only, and the shipped values: the file owns these (E26).
   emergenceDelayMs: {
     radicle: 0,
     root: 0,
@@ -118,16 +119,16 @@ let plantRendererConfig: PlantRendererConfig = {
   mutationBioluminescenceStrength: 0.55,
   mutationBarkThicknessScale: 1.35,
   mutationVariegationStrength: 0.35,
-  sminBlendRadius: 0.25,
-  maxRaymarchSteps: 16,
-  raymarchHitEpsilon: 0.01,
-  boundingBoxPadding: 1.2,
-  l0RaymarchSteps: 16,
-  l1RaymarchSteps: 10,
-  l2RaymarchSteps: 6,
-  l0RaymarchEpsilon: 0.005,
-  l1RaymarchEpsilon: 0.012,
-  l2RaymarchEpsilon: 0.025,
+  sminBlendRadius: 0.15,
+  maxRaymarchSteps: 128,
+  raymarchHitEpsilon: 0.001,
+  boundingBoxPadding: 0.5,
+  l0RaymarchSteps: 128,
+  l1RaymarchSteps: 64,
+  l2RaymarchSteps: 32,
+  l0RaymarchEpsilon: 0.0005,
+  l1RaymarchEpsilon: 0.001,
+  l2RaymarchEpsilon: 0.002,
   rootSides: 8,
   chainRingSpacingM: 0.05,
   chainSagittaTolM: 0.0015,
@@ -157,7 +158,7 @@ function readValue<T>(payload: ConfigPayload, key: string, fallback: T): T {
 
 export async function loadPlantRendererConfig(serverOrigin: string): Promise<PlantRendererConfig> {
   try {
-    const response = await fetch(`${serverOrigin}/config/plant_renderer`, { cache: 'no-store' });
+    const response = await fetchConfigDocument(serverOrigin, '/config/plant_renderer');
     if (response.ok) {
       const payload = (await response.json()) as ConfigPayload;
       const current = plantRendererConfig;

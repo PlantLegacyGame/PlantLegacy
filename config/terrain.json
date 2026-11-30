@@ -204,6 +204,30 @@
       "value": 2.4,
       "range": [0, 10],
       "notes": "Downstream speed of the stream's ripples. Zero leaves the surface standing still."
+    },
+    "deep_region_centre_x_m": {
+      "type": "number",
+      "value": 21,
+      "range": [-600, 600],
+      "notes": "D2: centre of the one authored deep crust region, in pole-local metres. The same ground T56's rock arch stands on (config/terrain_volume.json centre_x_m). Outside this circle the crust is max_depth_m; inside it, deep_region_depth_m."
+    },
+    "deep_region_centre_z_m": {
+      "type": "number",
+      "value": -11,
+      "range": [-600, 600],
+      "notes": "D2: z of the authored deep crust region, matching T56's arch (config/terrain_volume.json centre_z_m)."
+    },
+    "deep_region_radius_m": {
+      "type": "number",
+      "value": 24,
+      "range": [4, 120],
+      "notes": "D2: radius of the deep region. A root tunnel deeper than max_depth_m is refused outside it and accepted inside it."
+    },
+    "deep_region_depth_m": {
+      "type": "number",
+      "value": 64,
+      "range": [12, 120],
+      "notes": "D2: how deep roots may go inside the authored region, metres below the edited surface. 64 gives the arch's ground a body of its own without a planet of pergola."
     }
   }
 }

@@ -2,9 +2,13 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { DEFAULT_TERRAIN_FIELD } from '@plant-legacy/shared/world';
 import * as THREE from 'three';
+import { craterDropAt } from '../../terrain/deformedSurface.ts';
 import {
   createPlanetBody,
   createPlayDisk,
+  createPlayDiskSurfaceUpdate,
+  createSurfaceRing,
+  createSurfaceRingUpdate,
   createTerrainFarField,
   createTerrainPatch,
   createTerrainPatches,
@@ -26,6 +30,8 @@ import {
   surfaceUpAt,
   TERRAIN_SKIN_M,
   terrainRelief,
+  updatePlayDiskSurface,
+  updateSurfaceRingOffset,
 } from './planetSurface.ts';
 
 const RADIUS = 300;
@@ -501,5 +507,204 @@ describe('the coarse ring and the body under it', () => {
       measured = Math.max(measured, RADIUS - r);
     }
     assert.ok(measured > 0, 'the body has no facets, so this test proves nothing');
+  });
+});
+
+describe('the lowered disc and the ground query', () => {
+  it('leaves the disc exactly as drawn when the offset is zero', () => {
+    const disk = createPlayDisk({
+      radiusM: RADIUS,
+      field: FIELD,
+      material: new THREE.MeshBasicMaterial(),
+      playRadiusM: 40,
+    });
+    const before = disk.geometry.getAttribute('position');
+    const beforeNormal = disk.geometry.getAttribute('normal');
+    const heights = [0, 1, 500, before.count - 1].map((i) => before.getY(i));
+    const normals = [0, 1, 500].map((i) => [beforeNormal.getX(i), beforeNormal.getY(i)] as const);
+
+    assert.equal(
+      updatePlayDiskSurface(disk, () => 0),
+      true,
+    );
+    const after = disk.geometry.getAttribute('position');
+    const afterNormal = disk.geometry.getAttribute('normal');
+    for (const [n, i] of [0, 1, 500, before.count - 1].entries()) {
+      assert.ok(Math.abs(after.getY(i) - (heights[n] as number)) < 1e-6, `height ${i} moved`);
+    }
+    for (const [n, i] of [0, 1, 500].entries()) {
+      const [x, y] = normals[n] as readonly [number, number];
+      assert.ok(Math.abs(afterNormal.getX(i) - x) < 1e-6, `normal ${i} moved`);
+      assert.ok(Math.abs(afterNormal.getY(i) - y) < 1e-6, `normal ${i} moved`);
+    }
+    disk.geometry.dispose();
+  });
+
+  it('lowers every disc vertex by the same drop the queries read', () => {
+    const craters = [{ id: 1, x: 0, z: 0, rimDiameterM: 30, depthM: 6 }];
+    const offsetAt = (x: number, z: number): number => craterDropAt(craters, x, z, 12);
+    const disk = createPlayDisk({
+      radiusM: RADIUS,
+      field: FIELD,
+      material: new THREE.MeshBasicMaterial(),
+      playRadiusM: 40,
+    });
+    assert.equal(updatePlayDiskSurface(disk, offsetAt), true);
+    const positions = disk.geometry.getAttribute('position');
+    const rings = disk.userData.playDiskRings as number;
+    const segments = disk.userData.playDiskSegments as number;
+    // `patchLocalSurfaceY` is `planetTerrainY` (pinned above), so this is the
+    // same height a ground query returns, with the disc's own skin and placement.
+    for (let i = 0; i < 1 + rings * segments; i += 1) {
+      const x = positions.getX(i);
+      const z = positions.getZ(i);
+      const expected = patchLocalSurfaceY(RADIUS, x, z, FIELD, TERRAIN_SKIN_M) - offsetAt(x, z);
+      assert.ok(Math.abs(positions.getY(i) - expected) < 1e-3, `vertex ${i} left the query`);
+    }
+    // A disc that ignored the offset would pass a zero one; this one dug.
+    assert.ok(offsetAt(0, 0) > 0.5, 'the offset is too small to prove anything');
+    assert.ok(
+      Math.abs(
+        positions.getY(0) -
+          (patchLocalSurfaceY(RADIUS, 0, 0, FIELD, TERRAIN_SKIN_M) - offsetAt(0, 0)),
+      ) < 1e-3,
+    );
+    // The clamped floor is flat, so the centre normal is the surface normal up.
+    const normals = disk.geometry.getAttribute('normal');
+    assert.ok(normals.getY(0) > 0.999, `centre normal is not up (${normals.getY(0)})`);
+    // An edit replay applies the same records again; the second pass must land on
+    // the same surface rather than subtracting the drop twice.
+    const height = positions.getY(0);
+    const normalY = normals.getY(0);
+    assert.equal(updatePlayDiskSurface(disk, offsetAt), true);
+    assert.ok(Math.abs(positions.getY(0) - height) < 1e-6, 'a replay moved the floor');
+    assert.ok(Math.abs(normals.getY(0) - normalY) < 1e-6, 'a replay moved the normal');
+    disk.geometry.dispose();
+  });
+
+  it('moves the transition ring with the same offset, so the rim stays continuous', () => {
+    const ring = createSurfaceRing({
+      innerRadiusM: 40,
+      outerRadiusM: 120,
+      segments: 64,
+      rows: 4,
+      heightAt: () => 5,
+      material: new THREE.MeshBasicMaterial(),
+      lipDepthM: 8,
+      name: 'test-ring',
+    });
+    const positions = ring.geometry.getAttribute('position');
+    const normals = ring.geometry.getAttribute('normal');
+    const baseNormalY = normals.getY(0);
+    assert.equal(
+      updateSurfaceRingOffset(ring, () => 0),
+      true,
+    );
+    assert.ok(Math.abs(positions.getY(0) - 5) < 1e-6, 'a zero offset moved the ring');
+    assert.ok(Math.abs(normals.getY(0) - baseNormalY) < 1e-6, 'a zero offset moved the normal');
+
+    // A crater that straddles the ring's first row: every vertex still reads its
+    // own base minus the drop, and the floor's normal points up again.
+    const craters = [{ id: 1, x: 40, z: 0, rimDiameterM: 60, depthM: 4 }];
+    const offsetAt = (x: number, z: number): number => craterDropAt(craters, x, z, 12);
+    assert.ok(offsetAt(40, 0) > 1, 'the offset is too small to prove anything');
+    assert.equal(updateSurfaceRingOffset(ring, offsetAt), true);
+    const base = ring.userData.surfaceRingBaseHeights as Float32Array;
+    for (let i = 0; i < positions.count; i += 7) {
+      const expected = (base[i] as number) - offsetAt(positions.getX(i), positions.getZ(i));
+      assert.ok(Math.abs(positions.getY(i) - expected) < 1e-3, `ring vertex ${i} left its base`);
+    }
+    assert.ok(positions.getY(0) < 5, 'the ring did not follow the dropped rim');
+    const centre = [...Array(positions.count).keys()].find((i) => {
+      const x = positions.getX(i);
+      const z = positions.getZ(i);
+      return Math.hypot(x - 40, z) < 1;
+    });
+    if (centre !== undefined) {
+      assert.ok(
+        normals.getY(centre) > 0.999,
+        `ring floor normal is not up (${normals.getY(centre)})`,
+      );
+    }
+    ring.geometry.dispose();
+  });
+
+  it('splits the disc edit into chunks that land on the same surface', () => {
+    const craters = [{ id: 1, x: 0, z: 0, rimDiameterM: 600, depthM: 9 }];
+    const offsetAt = (x: number, z: number): number => craterDropAt(craters, x, z, 12);
+    const options = {
+      radiusM: RADIUS,
+      field: FIELD,
+      material: new THREE.MeshBasicMaterial(),
+      playRadiusM: 40,
+    };
+    const chunked = createPlayDisk({
+      ...options,
+      material: new THREE.MeshBasicMaterial(),
+    });
+    const whole = createPlayDisk({
+      ...options,
+      material: new THREE.MeshBasicMaterial(),
+    });
+    const job = createPlayDiskSurfaceUpdate(chunked, offsetAt);
+    assert.ok(job);
+    let steps = 0;
+    // A tiny budget forces a chunk per call; the real frame budget just makes
+    // fewer, larger chunks.
+    while (!job.step(0.05)) {
+      steps += 1;
+      assert.ok(steps < 100_000, 'the chunked job never finished');
+    }
+    steps += 1;
+    assert.ok(steps > 1, `the job did not split (${steps} step)`);
+    assert.equal(updatePlayDiskSurface(whole, offsetAt), true);
+
+    const a = chunked.geometry.getAttribute('position');
+    const b = whole.geometry.getAttribute('position');
+    const an = chunked.geometry.getAttribute('normal');
+    const bn = whole.geometry.getAttribute('normal');
+    for (let i = 0; i < a.count; i += 1) {
+      if (Math.abs(a.getY(i) - b.getY(i)) > 1e-6) {
+        assert.fail(`height ${i} differs after chunking`);
+      }
+      if (Math.abs(an.getY(i) - bn.getY(i)) > 1e-6) {
+        assert.fail(`normal ${i} differs after chunking`);
+      }
+    }
+    chunked.geometry.dispose();
+    whole.geometry.dispose();
+  });
+
+  it('splits the ring edit into chunks that land on the same surface', () => {
+    const make = (): THREE.Mesh =>
+      createSurfaceRing({
+        innerRadiusM: 40,
+        outerRadiusM: 120,
+        segments: 512,
+        rows: 20,
+        heightAt: () => 5,
+        material: new THREE.MeshBasicMaterial(),
+        lipDepthM: 8,
+      });
+    const craters = [{ id: 1, x: 40, z: 0, rimDiameterM: 60, depthM: 4 }];
+    const offsetAt = (x: number, z: number): number => craterDropAt(craters, x, z, 12);
+    const chunked = make();
+    const whole = make();
+    const job = createSurfaceRingUpdate(chunked, offsetAt);
+    assert.ok(job);
+    let steps = 0;
+    while (!job.step(0.01)) {
+      steps += 1;
+      assert.ok(steps < 10_000, 'the chunked ring job never finished');
+    }
+    assert.ok(steps + 1 > 1, `the ring job did not split (${steps + 1} step)`);
+    assert.equal(updateSurfaceRingOffset(whole, offsetAt), true);
+    const a = chunked.geometry.getAttribute('position');
+    const b = whole.geometry.getAttribute('position');
+    for (let i = 0; i < a.count; i += 1) {
+      assert.ok(Math.abs(a.getY(i) - b.getY(i)) < 1e-6, `ring vertex ${i} differs after chunking`);
+    }
+    chunked.geometry.dispose();
+    whole.geometry.dispose();
   });
 });

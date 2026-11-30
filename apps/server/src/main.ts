@@ -5,6 +5,7 @@ import process from 'node:process';
 import { readNumber } from '@plant-legacy/shared/config';
 import { validateDisplayName } from '@plant-legacy/shared/displayName';
 import type { Plant, PlantArchetypeTraits, PlantSpawnPoint } from '@plant-legacy/shared/growth';
+import { rngFor } from '@plant-legacy/shared/math';
 import { validateMessage } from '@plant-legacy/shared/protocol/messageSchemas';
 import {
   localToGeodetic,
@@ -41,6 +42,16 @@ import { createAccountsHandlers, createAuthMiddleware } from './ops/accounts/htt
 import { AccountsService } from './ops/accounts/service.ts';
 import { addBlockedPlayer } from './ops/blockList.ts';
 import {
+  type CalamityConfig,
+  calamityDamageAt,
+  carveSeasonCalamity,
+  defaultCalamityConfig,
+  loadCalamityConfig,
+  rollSeasonCalamity,
+  type SeasonCalamity,
+  settlePlantsAfterCalamity,
+} from './ops/calamity.ts';
+import {
   type ChatConfig,
   loadChatConfig,
   loadReportConfig,
@@ -63,6 +74,7 @@ import {
 import { loadDamageConfig, loadTumblingConfig, loadUprootConfig } from './ops/damage/config.ts';
 import { DamagePipeline } from './ops/damage/damagePipeline.ts';
 import { DatabaseProbe } from './ops/db.ts';
+import { MAX_REMEMBERED_LINEAGES } from './ops/deathRings.ts';
 import { handleGetDevConfig, handlePostDevConfig } from './ops/dev.ts';
 import { resolveDevAccess } from './ops/devAccess.ts';
 import { resolveDevWeatherCommand } from './ops/devCommands.ts';
@@ -78,7 +90,7 @@ import {
 } from './ops/growthIntentStateMachine.ts';
 import { buildHealthReport, isReady } from './ops/health.ts';
 import { InterestManager } from './ops/interestManager.ts';
-import { addItem, createInventory, type Inventory } from './ops/inventory.ts';
+import { addItem, createInventory, type Inventory, removeItem } from './ops/inventory.ts';
 import {
   type InventoryPlayer,
   type InventoryPorts,
@@ -117,6 +129,7 @@ import { computePlantCapacity } from './ops/plantCapacity.ts';
 import { PlantEventLog } from './ops/plantEventLog.ts';
 import { plantOwnerName } from './ops/plantOwnerName.ts';
 import { canAdoptGuestPlant, isAnonymousOwner } from './ops/plantOwnership.ts';
+import { PlantSeasonRings, type SeasonRing } from './ops/plantSeasonRings.ts';
 import { selectVisiblePlants } from './ops/plantVisibility.ts';
 import { PlantWorld } from './ops/plantWorld.ts';
 import { awardSporesStored, mutatePlayerState } from './ops/playerStateMutations.ts';
@@ -273,7 +286,11 @@ async function saveAllPlants(
   let saved = 0;
   for (const plant of plants) {
     try {
-      await plantPersistence.savePlant(plant, eventLog?.get(plant.id) ?? []);
+      await plantPersistence.savePlant(
+        plant,
+        eventLog?.get(plant.id) ?? [],
+        eventLog?.ringsFor(plant.id) ?? [],
+      );
       saved += 1;
     } catch (error) {
       log.error('plant save failed', {
@@ -285,6 +302,12 @@ async function saveAllPlants(
   }
   return { saved, total: plants.length };
 }
+
+/** The pouch items a lineage can be planted from, keyed as RESPAWN names them. */
+const SEED_ITEM_FOR = {
+  heirloom: 'heirloom_seed_basic',
+  offspring: 'offspring_seed_basic',
+} as const;
 
 class World {
   private players = new Map<string, ConnectedPlayer>();
@@ -367,6 +390,14 @@ class World {
   private seasonClock: SeasonClock;
   private seasonLengthDays: number;
   private lastCalamityAt: number | null = null;
+  /** Threat table, exposure floor and survival cap for the season-end calamity. */
+  private readonly calamityConfig: CalamityConfig;
+  /**
+   * The rings of each owner's last dead plant, so a seed planted from an heirloom
+   * or offspring can start with its ancestor's seasons. Bounded like the loss
+   * reports: an owner who never returns must not leak an entry each.
+   */
+  private readonly lastDeathRings = new Map<string, SeasonRing[]>();
   private onSeasonEnded: ((state: SeasonSnapshot) => void) | null = null;
   private damagePipeline: DamagePipeline | null = null;
   /** Bounded per-plant audit history, written with every save (INV-PR-07). */
@@ -559,6 +590,8 @@ class World {
         totalUpkeep: plant.totalUpkeep,
         archetype: plant.archetype,
         spawn: plant.spawn,
+        // The rings the plant already lived through, so a rival draws its own.
+        seasonRings: this.plantEventLog.ringsFor(plant.id),
         nodes: Array.from(plant.nodes.values()).map((n) =>
           nodeWireFields(n, this.plantWorld.getNodeHealth(plant.id, n.id)),
         ),
@@ -742,6 +775,12 @@ class World {
           this.lastRootResourceUpdate.delete(player.playerId);
         }
       }
+      // The rings of a dead plant are what a seed planted from its lineage starts
+      // with. They outlive the row and the log's compaction because they are
+      // counters, and this is the last moment the server still knows them.
+      if (death.cause !== 'removed') {
+        this.rememberDeathRings(death.ownerId, this.plantEventLog.ringsFor(death.id));
+      }
       try {
         this.broadcast(MESSAGE_TYPE.PLANT_REMOVED, {
           plantId: death.id,
@@ -791,6 +830,10 @@ class World {
             source: death.killedBy,
             totalBiomass: death.totalBiomass,
             nodeCount: death.nodes.size,
+            // The row is deleted below, so this is the only place the rings can
+            // survive the plant: they are what a memorial or a lineage portrait
+            // reads after the plant itself is gone.
+            seasonRings: this.plantEventLog.ringsFor(death.id),
           })
           .catch((error: unknown) => {
             this.log.error('recording plant death event failed', {
@@ -874,6 +917,12 @@ class World {
               totalBiomass: event.totalBiomass,
               damageHp: event.damageHp,
               structuralThreshold: event.structuralThreshold,
+              // What the scar needs: a destroyed part has no health to report and
+              // is leaving the graph anyway, so only a survivor carries a value.
+              nodeHealth:
+                event.nodeId && !event.destroyedNodeIds.includes(event.nodeId)
+                  ? this.plantWorld.getNodeHealth(event.plantId, event.nodeId)
+                  : undefined,
             });
             break;
           case 'uproot':
@@ -1032,8 +1081,14 @@ class World {
     maxPlayersPerWorld = 10000,
     perClientEntityCap = 1000,
     spawnConfig: SpawnConfigBundle | null = null,
+    seasonRingsMax: number,
+    initialRings: Map<string, SeasonRing[]> = new Map(),
+    calamityConfig: CalamityConfig = defaultCalamityConfig(),
+    initialDeathRings: Map<string, SeasonRing[]> = new Map(),
   ) {
     this.config = config;
+    this.calamityConfig = calamityConfig;
+    this.lastDeathRings = initialDeathRings;
     this.log = log;
     this.plantWorld = plantWorld;
     this.resourceWorld = resourceWorld;
@@ -1047,9 +1102,20 @@ class World {
     this.weatherSystem.setTerrainSampler((x, z) => this.terrain?.heightAt(x, z) ?? 0);
     this.maxFrameTimeMs = maxFrameTimeMs;
     this.persistenceEnabled = persistenceEnabled;
-    this.plantEventLog = new PlantEventLog(eventLogCompactionThreshold);
+    // The rings outlive both the log's compaction bound and the plant's row, so
+    // they get their own accumulator and their own, much larger, bound. They are
+    // fed from the log's single append path, not from a second event stream.
+    const seasonRings = new PlantSeasonRings(seasonRingsMax);
+    this.plantEventLog = new PlantEventLog(
+      eventLogCompactionThreshold,
+      seasonRings,
+      () => this.seasonClock.season,
+    );
     for (const [plantId, events] of initialEvents) {
       this.plantEventLog.seed(plantId, events);
+    }
+    for (const [plantId, rings] of initialRings) {
+      this.plantEventLog.seedRings(plantId, rings);
     }
     this.itemsConfig = itemsConfig;
     this.sporeConfig = sporeConfig;
@@ -1158,8 +1224,14 @@ class World {
    * Current season state for a joining client. `calamity` is set only on the
    * update that announces a rollover, so a late joiner never sees one fired.
    */
-  getSeasonUpdate(calamity = false): SeasonUpdatePayload {
-    return seasonUpdatePayload(this.seasonClock, this.getTick(), this.config.tickRateHz, calamity);
+  getSeasonUpdate(calamity = false, threat?: SeasonUpdatePayload['threat']): SeasonUpdatePayload {
+    return seasonUpdatePayload(
+      this.seasonClock,
+      this.getTick(),
+      this.config.tickRateHz,
+      calamity,
+      threat,
+    );
   }
 
   /** Consume the death notice for a plant id, if it died in the world. */
@@ -1180,28 +1252,111 @@ class World {
   }
 
   /**
-   * The calamity: at a season boundary every plant still standing dies and the
-   * next season starts from bare soil. It is the only death that is not the
-   * player's fault, so the removal carries its cause for the loss screen.
+   * The calamity: one placed natural event with a threat level, at a season
+   * boundary.
+   *
+   * It used to kill every plant still standing, which made the calendar a reset
+   * button and a plant's life exactly one season long. ADR-078 made a calamity a
+   * real event instead: it lands somewhere, it has a size, and it is survivable —
+   * exposure decides the damage and the damage pipeline decides the deaths, so a
+   * plant at the rim keeps everything and one at the centre has to regrow.
    */
   private endSeason(seasonsPassed: number): void {
-    let killed = 0;
-    for (const plant of this.plantWorld.getAllPlants()) {
-      if (this.plantWorld.killPlant(plant.id, 'calamity')) killed += 1;
+    const tick = this.getTick();
+    const calamity = this.rollCalamity(this.seasonClock.season);
+    // Ground under each plant before the carve, so the ones it lowers can follow
+    // it down instead of hovering over their own pit.
+    const rootPoints: Array<{ id: string; x: number; z: number }> = [];
+    const groundBefore = new Map<string, number>();
+    if (this.terrain) {
+      for (const plant of this.plantWorld.getAllPlants()) {
+        const root = plant.rootNodeId ? plant.nodes.get(plant.rootNodeId) : undefined;
+        if (!root) continue;
+        groundBefore.set(plant.id, this.terrain.heightAt(root.x, root.z));
+        rootPoints.push({ id: plant.id, x: root.x, z: root.z });
+      }
     }
+    // The ground change comes first: an impact that only billed biomass left the
+    // crater on the event record and nowhere a player could stand in it. The
+    // broadcast is the same one a root tunnel uses, so a client refetches the
+    // region by the new revision.
+    const crater = this.terrain ? carveSeasonCalamity(this.terrain, calamity, tick) : null;
+    if (crater && this.terrain) {
+      this.broadcastNear(
+        MESSAGE_TYPE.TERRAIN_EDITS,
+        { revision: this.terrain.getLatestRevision(), edits: [crater] },
+        crater.x,
+        crater.z,
+      );
+    }
+    // Then the plants standing on the new ground: a rigid settle, so the event
+    // is billed once (through damage) rather than twice (damage and uproot).
+    const settled = this.terrain
+      ? settlePlantsAfterCalamity(this.terrain, rootPoints, groundBefore, (id, drop) =>
+          this.plantWorld.settleOntoGround(id, drop),
+        )
+      : 0;
+    const before = this.plantWorld.getAllPlants().length;
+    let struck = 0;
+    for (const plant of this.plantWorld.getAllPlants()) {
+      if (!this.damagePipeline) break;
+      const root = plant.rootNodeId ? plant.nodes.get(plant.rootNodeId) : undefined;
+      const amount = calamityDamageAt(calamity, this.calamityConfig, {
+        x: root?.x ?? 0,
+        z: root?.z ?? 0,
+        biomass: plant.totalBiomass,
+      });
+      if (amount <= 0) continue;
+      struck += 1;
+      this.damagePipeline.applyDamage(plant.id, amount, 'weather', tick);
+    }
+    // The pipeline queues what it did; settling here means the casualty count in
+    // the log is what the event actually caused, not what it hoped to.
+    this.processDamageEvents();
     this.processPlantDeaths();
+    const killed = Math.max(0, before - this.plantWorld.getAllPlants().length);
     this.log.info('season ended', {
       season: this.seasonClock.season,
       seasonsPassed,
+      threat: calamity.threat,
+      centre: calamity.centre,
+      radiusM: calamity.radiusM,
+      // The event's rim and whether the soil took it, so a carve stopped by the
+      // crust floor is distinguishable from an event that never reached ground.
+      craterRimM: calamity.crater.rimDiameterM,
+      carved: crater !== null,
+      settled,
+      struck,
       killed,
     });
-    this.broadcast(MESSAGE_TYPE.SEASON_UPDATE, this.getSeasonUpdate(true));
+    this.broadcast(MESSAGE_TYPE.SEASON_UPDATE, this.getSeasonUpdate(true, calamity.threat));
     this.lastCalamityAt = Date.now();
     try {
       this.onSeasonEnded?.(this.getSeasonState());
     } catch (error) {
       this.log.error('season-state save failed', { error: String(error) });
     }
+  }
+
+  /**
+   * Roll this rollover's calamity and place it.
+   *
+   * The centre is a plant's neighbourhood rather than an arbitrary coordinate:
+   * an event nobody is standing near is indistinguishable from no event, and the
+   * point of the season end is that the world did something to someone. Keyed by
+   * the season, so the same seed replays the same calamity.
+   */
+  private rollCalamity(season: number): SeasonCalamity {
+    const plants = this.plantWorld.getAllPlants();
+    const random = rngFor(this.plantWorld.getWorldSeed(), 'calamity', season);
+    const anchor = plants.length > 0 ? plants[Math.floor(random() * plants.length)] : undefined;
+    const root = anchor?.rootNodeId ? anchor.nodes.get(anchor.rootNodeId) : undefined;
+    return rollSeasonCalamity({
+      config: this.calamityConfig,
+      random,
+      centre: { x: root?.x ?? 0, z: root?.z ?? 0 },
+      planetRadiusM: this.spawnConfig?.planetRadiusM ?? 100_000,
+    });
   }
 
   /** Dev action: end the season now without waiting out its days. */
@@ -1226,13 +1381,19 @@ class World {
     playerId: string,
     plant: import('@plant-legacy/shared/growth').Plant,
   ): WelcomePayload {
-    return buildWelcomePayload({
+    const welcome = buildWelcomePayload({
       playerId,
       plant,
       reconnectToken: this.issueReconnectToken(plant.id),
       tick: this.getTick(),
       nodeHealth: (nodeId) => this.plantWorld.getNodeHealth(plant.id, nodeId),
     });
+    // A plant that inherited its ancestor's seasons has to draw them on the
+    // first frame. Waiting for the join sync meant a descendant stood bare until
+    // the client asked again, which on a respawn it never does.
+    const rings = this.plantEventLog.ringsFor(plant.id);
+    if (rings.length > 0) welcome.seasonRings = rings;
+    return welcome;
   }
 
   /**
@@ -1592,6 +1753,22 @@ class World {
   }
 
   /**
+   * Keep an owner's last dead plant's rings, bounded, so an heirloom seed has
+   * something to inherit. Keyed by owner rather than plant: the plant's id is
+   * gone, and the lineage is the owner's.
+   */
+  private rememberDeathRings(ownerId: string, rings: SeasonRing[]): void {
+    if (rings.length === 0) return;
+    this.lastDeathRings.delete(ownerId);
+    this.lastDeathRings.set(ownerId, rings);
+    while (this.lastDeathRings.size > MAX_REMEMBERED_LINEAGES) {
+      const oldest = this.lastDeathRings.keys().next().value;
+      if (oldest === undefined) break;
+      this.lastDeathRings.delete(oldest);
+    }
+  }
+
+  /**
    * Give a plantless player a fresh seed on the socket they already hold.
    *
    * The death card's "Grow again" used to send the player back to the title,
@@ -1608,6 +1785,7 @@ class World {
   respawnPlayerAsSeed(
     playerId: string,
     selection?: SpawnSelection,
+    options: { useSeed?: 'heirloom' | 'offspring' } = {},
   ): { ok: true; plantId: string } | { ok: false; reason: string; message?: string } {
     const player = this.players.get(playerId);
     if (!player) return { ok: false, reason: 'no_player' };
@@ -1642,6 +1820,25 @@ class World {
       }
       player.spores = remaining;
       this.persistPlayerState(player);
+    }
+    // An heirloom or offspring seed is spent here and starts the descendant with
+    // its ancestor's seasons. The seed is the propagule: lineage without one is
+    // not a lineage (DESIGN 1.2), and the rings are the part of the ancestor a
+    // ring on the ground can still show.
+    if (options.useSeed) {
+      const seedItemId = SEED_ITEM_FOR[options.useSeed];
+      const fixed = removeItem(player.inventory, seedItemId, 1);
+      if (fixed !== 1) {
+        this.removePlantFromWorld(plant.id);
+        return {
+          ok: false,
+          reason: 'no_seed',
+          message: `No ${options.useSeed} seed in the pouch.`,
+        };
+      }
+      this.persistPlayerState(player);
+      const inherited = this.lastDeathRings.get(plant.ownerId) ?? [];
+      if (inherited.length > 0) this.plantEventLog.seedRings(plant.id, inherited);
     }
     player.plantId = plant.id;
     connectionRegistrySetPlant(this.connectionRegistry, playerId, plant.id);
@@ -1718,7 +1915,11 @@ class World {
       const disconnectedPlant = this.plantWorld.getPlant(disconnectedPlantId);
       if (disconnectedPlant) {
         this.plantPersistence
-          .savePlant(disconnectedPlant, this.plantEventLog.get(disconnectedPlantId))
+          .savePlant(
+            disconnectedPlant,
+            this.plantEventLog.get(disconnectedPlantId),
+            this.plantEventLog.ringsFor(disconnectedPlantId),
+          )
           .catch((error: unknown) => {
             this.log.error('plant save on disconnect failed', {
               plantId: disconnectedPlantId,
@@ -2268,8 +2469,12 @@ class World {
         }
         case MESSAGE_TYPE.RESPAWN: {
           const respawner = this.players.get(playerId);
-          const request = payload as { spawn?: SpawnSelection };
-          const result = this.respawnPlayerAsSeed(playerId, request?.spawn);
+          const request = payload as { spawn?: SpawnSelection; useSeed?: string };
+          const useSeed =
+            request?.useSeed === 'heirloom' || request?.useSeed === 'offspring'
+              ? request.useSeed
+              : undefined;
+          const result = this.respawnPlayerAsSeed(playerId, request?.spawn, { useSeed });
           if (!result.ok && respawner) {
             this.send(respawner.ws, MESSAGE_TYPE.REJECT, {
               reason: result.reason,
@@ -2480,6 +2685,7 @@ class World {
               totalUpkeep: p.totalUpkeep,
               appearance: this.plantWorld.getPlantAppearance(p.id) ?? undefined,
               pigment: this.plantWorld.getPlantPigment(p.id) ?? undefined,
+              seasonRings: this.plantEventLog.ringsFor(p.id),
               // Display names, so a rival (or a gallery plant) can carry a tag
               // with the mutation it expresses.
               mutations: (
@@ -2753,6 +2959,8 @@ class World {
             worldZ: number;
             radiusM: number;
             revision?: number;
+            /** How far out to return edit records; the heights stay capped. */
+            editsRadiusM?: number;
           };
           if (
             !Number.isFinite(request.worldX) ||
@@ -2788,11 +2996,18 @@ class World {
             ).toString('base64'),
             materialBase64: Buffer.from(region.moisture).toString('base64'),
           });
+          // The heights payload is capped at 120 m, but an edit record is a few
+          // numbers. A reconnecting client needs the whole play disc in one go,
+          // or a crater it never saw is drawn as flat ground it then stands on.
+          const editsRadiusM = Math.max(
+            radiusM,
+            Math.min(650, Number(request.editsRadiusM ?? radiusM)),
+          );
           const edits = this.terrain
             .getEditsSince(Math.max(0, Number(request.revision ?? 0)))
             .filter(
               (edit) =>
-                Math.hypot(edit.x - request.worldX, edit.z - request.worldZ) <= radiusM + 32,
+                Math.hypot(edit.x - request.worldX, edit.z - request.worldZ) <= editsRadiusM + 32,
             );
           this.send(player.ws, MESSAGE_TYPE.TERRAIN_EDITS, {
             revision: this.terrain.getLatestRevision(),
@@ -3415,8 +3630,12 @@ class World {
   private findSpawnPosition(): { x: number; z: number } {
     const existing = this.plantWorld.getAllPlants();
     if (existing.length === 0) {
-      const angle = Math.random() * Math.PI * 2;
-      const radius = 2 + Math.random() * 3;
+      // The first plant's side of the world is part of the world, not of the
+      // clock: two servers with the same seed put the first seed in the same
+      // place.
+      const roll = rngFor(this.plantWorld.getWorldSeed(), 'spawn', 'first');
+      const angle = roll() * Math.PI * 2;
+      const radius = 2 + roll() * 3;
       return { x: Math.cos(angle) * radius, z: Math.sin(angle) * radius };
     }
     for (let i = 0; i < 256; i++) {
@@ -3843,6 +4062,11 @@ class World {
           });
       },
       endSeason: () => ({ season: this.forceSeasonEnd(this.getTick()).season }),
+      seedSeasonRings: (rings) => {
+        if (!plant) return 0;
+        this.plantEventLog.seedRings(plant.id, rings);
+        return this.plantEventLog.ringsFor(plant.id).length;
+      },
       prepareRootGrowth: () => {
         const current = live();
         if (!current) return false;
@@ -3946,8 +4170,21 @@ class World {
   }
 
   /** The tick timing window, served by the metrics route and asserted in tests. */
-  getMetrics(): TickMetricsSnapshot {
-    return this.tickMetrics.snapshot();
+  getMetrics(): TickMetricsSnapshot & {
+    /**
+     * The soil's own books: the stores, and the mineral overflow the cap threw
+     * away. `soil + plants + drops = start + added - discarded` is the audit the
+     * conservation work closes, and these are the numbers it reads.
+     */
+    soil: ReturnType<ResourceWorld['getTileTotals']>;
+    /** Awake fine chunks and the times they woke and slept. */
+    fineSoil: ReturnType<ResourceWorld['getFineSoilStats']>;
+  } {
+    return {
+      ...this.tickMetrics.snapshot(),
+      soil: this.resourceWorld.getTileTotals(),
+      fineSoil: this.resourceWorld.getFineSoilStats(),
+    };
   }
 
   /** The resource-facing view of a plant, carrying its current capacities. */
@@ -4208,6 +4445,14 @@ async function main(): Promise<void> {
       runoffFraction: readNumber(configs, 'terrain', 'runoff_fraction'),
       evaporationPerS: readNumber(configs, 'terrain', 'evaporation_per_s'),
       rainAbsorptionPerS: readNumber(configs, 'terrain', 'rain_absorption_per_s'),
+      // D2: one authored region is deeper than the 12 m crust, on the ground
+      // T56's arch already occupies.
+      deepRegion: {
+        centreX: readNumber(configs, 'terrain', 'deep_region_centre_x_m'),
+        centreZ: readNumber(configs, 'terrain', 'deep_region_centre_z_m'),
+        radiusM: readNumber(configs, 'terrain', 'deep_region_radius_m'),
+        depthM: readNumber(configs, 'terrain', 'deep_region_depth_m'),
+      },
     });
   }
 
@@ -4231,6 +4476,9 @@ async function main(): Promise<void> {
     },
     resourcesConfig,
   );
+  // One seed for every simulation random stream (ADR-088). Per-system seeds
+  // (terrain, climate) stay separate: they seed generation, this seeds decisions.
+  plantWorld.setWorldSeed(worldConfig.seed);
 
   // Resource world (T00A)
   // The plant radius is what makes the resource cells the planet's lat/lon
@@ -4278,6 +4526,14 @@ async function main(): Promise<void> {
   let plantPersistence: PlantPersistence | null = null;
   /** Loaded audit history, handed to the World once it exists. */
   const loadedPlantEvents = new Map<string, PlantEvent[]>();
+  /** Loaded season rings, which outlive the log and the plant's row. */
+  const loadedPlantRings = new Map<string, SeasonRing[]>();
+  /**
+   * Each owner's last dead plant's rings, read back from the world death log.
+   * Without this the lineage map is per-process and a deploy forgets every
+   * ancestor, so an heirloom seed planted after a restart starts bare.
+   */
+  const loadedDeathRings = new Map<string, SeasonRing[]>();
   if (database.pool && terrainService) {
     terrainPersistence = new TerrainPersistence(database.pool, worldId);
     try {
@@ -4338,6 +4594,7 @@ async function main(): Promise<void> {
       try {
         plantWorld.loadPlant(plant);
         loadedPlantEvents.set(plant.id, loadedEntry.events);
+        loadedPlantRings.set(plant.id, loadedEntry.rings);
       } catch (error) {
         skippedPlants += 1;
         log.error('skipping unreadable plant snapshot', {
@@ -4345,6 +4602,17 @@ async function main(): Promise<void> {
           error: error instanceof Error ? error.message : String(error),
         });
       }
+    }
+    try {
+      const lineages = await plantPersistence.loadLastDeathRings();
+      for (const [ownerId, rings] of lineages) loadedDeathRings.set(ownerId, rings);
+      log.info('loaded inherited rings from database', { lineages: lineages.size });
+    } catch (error) {
+      // A lineage is a nicety on top of a plant: a failed read costs inherited
+      // rings, never the boot or the plants that loaded before it.
+      log.error('loading inherited rings failed', {
+        error: error instanceof Error ? error.message : String(error),
+      });
     }
     log.info('loaded plants from database', {
       count: loadedPlants.length - skippedPlants,
@@ -4443,6 +4711,8 @@ async function main(): Promise<void> {
     getWeatherState: () => weatherSystem.getWeatherState(),
     lightningFrequencyPerMinute: weatherConfig.lightningFrequencyPerMinute,
     lightningRadiusM: weatherConfig.lightningDamageRadius,
+    random: rngFor(worldConfig.seed, 'damage', 'pipeline'),
+    randomFor: (salt, ...parts) => rngFor(worldConfig.seed, 'damage', salt, ...parts),
     log,
   });
 
@@ -4498,9 +4768,16 @@ async function main(): Promise<void> {
     worldConfig.maxPlayersPerWorld,
     worldConfig.perClientEntityCap,
     spawnConfig,
+    worldConfig.seasonRingsMax,
+    loadedPlantRings,
+    loadCalamityConfig(configs),
+    loadedDeathRings,
   );
   if (terrainService) {
     plantWorld.setGrowthResistanceProvider((x, y, z) => terrainService.growthResistanceAt(x, y, z));
+    // D2: roots stop where the soil stops; the 64 m region is the only place
+    // that is deeper than 12 m.
+    plantWorld.setRootDepthProvider((x, y, z) => terrainService.rootFitsAt(x, y, z));
   }
   world.setDamagePipeline(damagePipeline);
 
@@ -5159,7 +5436,11 @@ async function main(): Promise<void> {
       const plants = plantWorld.getAllPlants();
       for (const plant of plants) {
         try {
-          await plantPersistence.savePlant(plant, world.getPlantEventLog().get(plant.id));
+          await plantPersistence.savePlant(
+            plant,
+            world.getPlantEventLog().get(plant.id),
+            world.getPlantEventLog().ringsFor(plant.id),
+          );
         } catch (error) {
           log.error('shutdown plant save failed', {
             plantId: plant.id,

@@ -10,6 +10,8 @@ import type {
   PlantUprootState,
 } from '@plant-legacy/shared/growth';
 import type { Pool } from 'pg';
+import { inheritedRingsFromDeaths, MAX_REMEMBERED_LINEAGES } from '../deathRings.ts';
+import type { SeasonRing } from '../plantSeasonRings.ts';
 import type { SeasonSnapshot } from '../seasonClock.ts';
 
 export interface PlantSnapshot {
@@ -725,6 +727,37 @@ export function deserializePlant(data: Uint8Array): PlantSnapshot {
   };
 }
 
+/**
+ * Events read back from `world_plants.event_log`.
+ *
+ * `pg` hands a JSONB column back already parsed, so `JSON.parse` on it throws on
+ * the empty string — which is exactly what the single-plant loader used to do.
+ * Both loaders go through here now, and null means "not a readable array".
+ */
+function parsePlantEvents(raw: unknown): PlantEvent[] | null {
+  try {
+    const parsed: unknown = typeof raw === 'string' ? JSON.parse(raw || '[]') : raw;
+    return Array.isArray(parsed) ? (parsed as PlantEvent[]) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Season rings read back from `world_plants.season_rings`.
+ *
+ * Tolerant on purpose, like the event log next to it: a malformed summary costs
+ * the plant its rings, never its life.
+ */
+function parseSeasonRings(raw: unknown): SeasonRing[] {
+  try {
+    const parsed: unknown = typeof raw === 'string' ? JSON.parse(raw || '[]') : raw;
+    return Array.isArray(parsed) ? (parsed as SeasonRing[]) : [];
+  } catch {
+    return [];
+  }
+}
+
 export class PlantPersistence {
   private pool: Pool;
   private worldId: string;
@@ -748,29 +781,39 @@ export class PlantPersistence {
    * Different plants still write in parallel. The map holds one settled promise
    * per plant, which is as bounded as the world's plant count.
    */
-  async savePlant(plant: Plant, eventLog: PlantEvent[] = []): Promise<void> {
+  async savePlant(
+    plant: Plant,
+    eventLog: PlantEvent[] = [],
+    seasonRings: SeasonRing[] = [],
+  ): Promise<void> {
     const key = plant.id;
     const previous = this.saveChains.get(key) ?? Promise.resolve();
     // A failed save must not cancel the next attempt, so the chain swallows the
     // rejection while the caller still receives it from its own promise.
-    const next = previous.catch(() => {}).then(() => this.writePlant(plant, eventLog));
+    const next = previous.catch(() => {}).then(() => this.writePlant(plant, eventLog, seasonRings));
     this.saveChains.set(key, next);
     return next;
   }
 
-  private async writePlant(plant: Plant, eventLog: PlantEvent[]): Promise<void> {
+  private async writePlant(
+    plant: Plant,
+    eventLog: PlantEvent[],
+    seasonRings: SeasonRing[],
+  ): Promise<void> {
     const snapshot = serializePlant(plant);
     const eventLogJson = JSON.stringify(eventLog);
+    const seasonRingsJson = JSON.stringify(seasonRings);
 
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
       await client.query(
-        `INSERT INTO world_plants (id, world_id, owner_id, snapshot, event_log, root_node_id, total_biomass, total_upkeep, node_count, max_nodes, last_growth_tick, growth_cooldown_until, tier, last_tick)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+        `INSERT INTO world_plants (id, world_id, owner_id, snapshot, event_log, root_node_id, total_biomass, total_upkeep, node_count, max_nodes, last_growth_tick, growth_cooldown_until, tier, last_tick, season_rings)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
          ON CONFLICT (id) DO UPDATE SET
            snapshot = EXCLUDED.snapshot,
            event_log = EXCLUDED.event_log,
+           season_rings = EXCLUDED.season_rings,
            root_node_id = EXCLUDED.root_node_id,
            total_biomass = EXCLUDED.total_biomass,
            total_upkeep = EXCLUDED.total_upkeep,
@@ -796,6 +839,7 @@ export class PlantPersistence {
           plant.growthCooldownUntil,
           plant.tier ?? 'dormant',
           plant.lastTick ?? plant.lastGrowthTick,
+          seasonRingsJson,
         ],
       );
       await client.query('COMMIT');
@@ -818,15 +862,16 @@ export class PlantPersistence {
 
   async loadPlantWithEvents(
     plantId: string,
-  ): Promise<{ snapshot: PlantSnapshot; events: PlantEvent[] } | null> {
+  ): Promise<{ snapshot: PlantSnapshot; events: PlantEvent[]; rings: SeasonRing[] } | null> {
     const result = await this.pool.query(
-      'SELECT snapshot, event_log FROM world_plants WHERE id = $1 AND world_id = $2',
+      'SELECT snapshot, event_log, season_rings FROM world_plants WHERE id = $1 AND world_id = $2',
       [plantId, this.worldId],
     );
     if (result.rows.length === 0) return null;
     return {
       snapshot: deserializePlant(result.rows[0].snapshot),
-      events: JSON.parse(result.rows[0].event_log ?? '[]'),
+      events: parsePlantEvents(result.rows[0].event_log) ?? [],
+      rings: parseSeasonRings(result.rows[0].season_rings),
     };
   }
 
@@ -864,25 +909,26 @@ export class PlantPersistence {
    * is audit data and must never cost the player their plant.
    */
   async loadAllPlantsWithEvents(): Promise<
-    Array<{ snapshot: PlantSnapshot; events: PlantEvent[] }>
+    Array<{ snapshot: PlantSnapshot; events: PlantEvent[]; rings: SeasonRing[] }>
   > {
     const result = await this.pool.query(
-      'SELECT snapshot, event_log FROM world_plants WHERE world_id = $1',
+      'SELECT snapshot, event_log, season_rings FROM world_plants WHERE world_id = $1',
       [this.worldId],
     );
-    const loaded: Array<{ snapshot: PlantSnapshot; events: PlantEvent[] }> = [];
+    const loaded: Array<{
+      snapshot: PlantSnapshot;
+      events: PlantEvent[];
+      rings: SeasonRing[];
+    }> = [];
     for (const row of result.rows) {
       try {
         const snapshot = deserializePlant(row.snapshot);
-        let events: PlantEvent[] = [];
-        try {
-          const raw: unknown = row.event_log;
-          const parsed: unknown = typeof raw === 'string' ? JSON.parse(raw || '[]') : raw;
-          if (Array.isArray(parsed)) events = parsed as PlantEvent[];
-        } catch (error) {
-          this.onLoadError?.(error);
+        const parsedEvents = parsePlantEvents(row.event_log);
+        if (parsedEvents === null) {
+          this.onLoadError?.(new Error('unreadable plant event log'));
         }
-        loaded.push({ snapshot, events });
+        const events = parsedEvents ?? [];
+        loaded.push({ snapshot, events, rings: parseSeasonRings(row.season_rings) });
       } catch (error) {
         this.onLoadError?.(error);
       }
@@ -899,6 +945,31 @@ export class PlantPersistence {
     await this.pool.query(
       'INSERT INTO world_events (world_id, type, payload, tick) VALUES ($1, $2, $3, $4)',
       [this.worldId, type, JSON.stringify(payload), tick],
+    );
+  }
+
+  /**
+   * Rebuild the lineage map at boot from the death log.
+   *
+   * A dead plant's row is deleted, so its rings survive only in the `plant_death`
+   * event it wrote on the way out. Reading the newest death per owner here is
+   * what lets an heirloom seed inherit its ancestor's seasons across a restart
+   * instead of only within the process that saw the death.
+   */
+  async loadLastDeathRings(
+    limit: number = MAX_REMEMBERED_LINEAGES,
+  ): Promise<Map<string, SeasonRing[]>> {
+    const cap = Math.max(1, Math.floor(limit));
+    const result = await this.pool.query(
+      `SELECT payload FROM world_events
+       WHERE world_id = $1 AND type = 'plant_death'
+       ORDER BY tick DESC
+       LIMIT $2`,
+      [this.worldId, cap * 8],
+    );
+    return inheritedRingsFromDeaths(
+      result.rows.map((row: { payload?: unknown }) => row.payload),
+      cap,
     );
   }
 

@@ -11,7 +11,23 @@
  * the displaced earth into a ring, compacts the wall, and leaves a void that
  * collapses when it is dry and loose. There is no manual dig verb.
  */
+import { type CraterShape, craterHeightAt } from '@plant-legacy/shared/damage';
 import { type TerrainFieldParams, terrainHeightAt } from '@plant-legacy/shared/world';
+
+/**
+ * The one authored region where the crust is deeper than `maxDepthM` (D2).
+ *
+ * The rest of the body stays a 12 m skin; this is the ground T56 meshes, so a
+ * root can go down to where the real volume is. Outside the circle a tunnel
+ * deeper than `maxDepthM` is refused rather than recorded in soil that has no
+ * body under it.
+ */
+export interface TerrainDeepRegion {
+  centreX: number;
+  centreZ: number;
+  radiusM: number;
+  depthM: number;
+}
 
 export interface TerrainServiceOptions {
   cellSizeM: number;
@@ -28,6 +44,8 @@ export interface TerrainServiceOptions {
   runoffFraction: number;
   evaporationPerS: number;
   rainAbsorptionPerS: number;
+  /** Omit for a uniform `maxDepthM` crust. */
+  deepRegion?: TerrainDeepRegion | null;
 }
 
 export interface TerrainChunk {
@@ -41,7 +59,7 @@ export interface TerrainChunk {
   revision: number;
 }
 
-export type TerrainEditKind = 'root_tunnel' | 'collapse' | 'rain' | 'backfill';
+export type TerrainEditKind = 'root_tunnel' | 'collapse' | 'rain' | 'backfill' | 'crater';
 
 export interface TerrainEdit {
   id: number;
@@ -53,6 +71,12 @@ export interface TerrainEdit {
   z: number;
   radiusM: number;
   volumeM3: number;
+  /**
+   * Present on `crater` edits: the record the client draws. Sent with the edit so
+   * the client does not have to re-derive the bowl from a footprint radius.
+   */
+  rimDiameterM?: number;
+  depthM?: number;
 }
 
 export interface TerrainVoid {
@@ -110,11 +134,46 @@ export class TerrainService {
 
   constructor(field: TerrainFieldParams, options: TerrainServiceOptions) {
     this.field = field;
+    const region = options.deepRegion;
     this.options = {
       ...options,
       cellSizeM: Math.max(0.1, options.cellSizeM),
       chunkCells: Math.max(2, Math.round(options.chunkCells)),
+      deepRegion: region
+        ? {
+            centreX: region.centreX,
+            centreZ: region.centreZ,
+            radiusM: Math.max(0.5, region.radiusM),
+            depthM: Math.max(options.maxDepthM, region.depthM),
+          }
+        : null,
     };
+  }
+
+  /**
+   * How deep soil can be torn open at a point: `deep_region_depth_m` inside the
+   * authored region, `max_depth_m` everywhere else.
+   */
+  /**
+   * Whether a root may occupy this point: it has to sit above the crust's floor
+   * at that spot. Above the ground is always fine - that is a shoot, and this
+   * only answers the soil question.
+   *
+   * The growth path asks this, not just the edit path: refusing the tunnel while
+   * still placing the node left a plant paying for root nodes hanging in empty
+   * space below the crust.
+   */
+  rootFitsAt(x: number, y: number, z: number): boolean {
+    return this.heightAt(x, z) - y <= this.maxDepthAt(x, z);
+  }
+
+  maxDepthAt(x: number, z: number): number {
+    const region = this.options.deepRegion;
+    if (!region) return this.options.maxDepthM;
+    const dx = x - region.centreX;
+    const dz = z - region.centreZ;
+    if (dx * dx + dz * dz > region.radiusM * region.radiusM) return this.options.maxDepthM;
+    return region.depthM;
   }
 
   /** Base surface height at a pole-local point, before edits. */
@@ -189,6 +248,9 @@ export class TerrainService {
     const surface = this.heightAt(x, z);
     const depth = surface - y;
     if (depth < -0.25) return null; // Above the ground: a stem, not a tunnel.
+    // Below the crust there is no soil to open (D2): 12 m everywhere, 64 m in
+    // the one authored region. Refusing here keeps stored voids honest.
+    if (depth > this.maxDepthAt(x, z)) return null;
 
     const chunk = this.chunkAtWorld(x, z, true);
     if (!chunk) return null;
@@ -228,6 +290,67 @@ export class TerrainService {
       volumeM3: volume,
     });
     return edit;
+  }
+
+  /**
+   * Apply a rolled crater to the stored cells it overlaps (D2).
+   *
+   * Only chunks that already exist are carved: the crust is sparse, and a 1 km
+   * rim would otherwise allocate the whole disc on one event. The chunk holding
+   * the centre is created so an impact on untouched ground still leaves a mark.
+   * Heights are additive, so a later crater deepens an earlier one rather than
+   * replacing it, and every touched chunk bumps its revision so clients refetch.
+   *
+   * The carve stops at the crust floor. A minor class's bowl is 210 m deep and
+   * the crust is 12 m, so an unclamped carve would take the play disc to the
+   * event's depth and leave ground no root may occupy; the floor is per point,
+   * so the authored 64 m region still carves to 64 m. The record keeps its own
+   * rim, depth and volume - what the impact *was* is not what the soil can hold.
+   */
+  applyCrater(crater: CraterShape, centreX: number, centreZ: number, tick = 0): TerrainEdit | null {
+    const rim = crater.rimDiameterM / 2;
+    if (!(rim > 0) || !(crater.depthM > 0)) return null;
+    this.chunkAtWorld(centreX, centreZ, true);
+    const cell = this.options.cellSizeM;
+    const size = this.options.chunkCells * cell;
+    let carved = 0;
+    for (const chunk of this.chunks.values()) {
+      let touched = false;
+      for (let j = 0; j < this.options.chunkCells; j += 1) {
+        for (let i = 0; i < this.options.chunkCells; i += 1) {
+          const x = chunk.cx * size + (i + 0.5) * cell;
+          const z = chunk.cz * size + (j + 0.5) * cell;
+          const drop = craterHeightAt(crater, Math.hypot(x - centreX, z - centreZ));
+          if (drop === 0) continue;
+          const index = j * this.options.chunkCells + i;
+          // Height deltas are measured from the base field, so the crust floor
+          // at this cell is `-maxDepthAt`: the ground may not drop through it.
+          const carvedHeight = Math.max(-this.maxDepthAt(x, z), chunk.heights[index] + drop);
+          if (carvedHeight === chunk.heights[index]) continue;
+          chunk.heights[index] = carvedHeight;
+          // The bowl is compacted and drier than the ground it replaced.
+          chunk.compaction[index] = Math.min(1, chunk.compaction[index] + 0.5);
+          chunk.moisture[index] = Math.max(0, chunk.moisture[index] - 0.05);
+          carved += 1;
+          touched = true;
+        }
+      }
+      if (touched) chunk.revision += 1;
+    }
+    if (carved === 0) return null;
+    return this.pushEdit({
+      tick,
+      actorPlantId: null,
+      kind: 'crater',
+      x: centreX,
+      // The floor the soil actually reached, not the record's ideal depth.
+      y: this.heightAt(centreX, centreZ),
+      z: centreZ,
+      radiusM: rim,
+      volumeM3: crater.volumeM3,
+      rimDiameterM: crater.rimDiameterM,
+      depthM: crater.depthM,
+    });
   }
 
   /** Collapse unsupported voids. Runs at `collapse_cadence_hz`, not per tick. */
@@ -326,10 +449,12 @@ export class TerrainService {
       moisture = chunk.moisture[index] ?? 0.3;
     }
     const depth = Math.max(0, this.heightAt(x, z) - y);
+    // The gradient is per-crust, not per-metre-fixed: the deep region is 64 m
+    // of soil, so its floor is as hard to reach as the 12 m floor elsewhere.
     const raw =
       1 +
       compaction * 0.8 +
-      (depth / Math.max(1, this.options.maxDepthM)) * 0.6 +
+      (depth / Math.max(1, this.maxDepthAt(x, z))) * 0.6 +
       (1 - moisture) * 0.15;
     return Math.min(
       this.options.growthResistanceMax,

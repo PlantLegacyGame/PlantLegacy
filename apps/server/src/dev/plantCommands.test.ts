@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
+  demoSeasonRings,
   handlePlantCommand,
   type PlantCommandContext,
   type PlantCommandPorts,
@@ -52,6 +53,10 @@ function createPorts(overrides: Partial<PlantCommandPorts> = {}) {
       calls.push('season');
       return { season: 'summer' };
     },
+    seedSeasonRings: (rings) => {
+      calls.push(`rings:${rings.length}`);
+      return rings.length;
+    },
     prepareRootGrowth: () => {
       calls.push('prepare');
       return true;
@@ -77,7 +82,31 @@ function createPorts(overrides: Partial<PlantCommandPorts> = {}) {
   return { ports, calls, responses, broadcasts };
 }
 
+describe('demoSeasonRings', () => {
+  it('numbers the seasons and tapers the growth', () => {
+    const rings = demoSeasonRings(3);
+    assert.deepEqual(
+      rings.map((ring) => ring.season),
+      [1, 2, 3],
+    );
+    assert.ok((rings[0]?.growths ?? 0) > (rings[2]?.growths ?? 0));
+  });
+
+  it('damages exactly one season, so a band is drawn dark', () => {
+    const rings = demoSeasonRings(3);
+    assert.equal(rings.filter((ring) => ring.damageEvents > 0).length, 1);
+    assert.ok(rings.some((ring) => ring.biomassLost > 0));
+  });
+});
+
 describe('handlePlantCommand', () => {
+  it('seeds the demo history and clamps how many seasons it will write', () => {
+    const { ports, calls, responses } = createPorts();
+    handlePlantCommand(ports, { type: 'dev_seed_rings' }, both);
+    handlePlantCommand(ports, { type: 'dev_seed_rings', seasons: 99 }, both);
+    assert.deepEqual(calls, ['rings:3', 'rings:12']);
+    assert.deepEqual(responses[0]?.payload, { ok: true, seasons: 3 });
+  });
   it('claims only plant writes', () => {
     const { ports, calls } = createPorts();
     assert.equal(handlePlantCommand(ports, { type: 'dev_damage_plant' }, both), false);
@@ -94,6 +123,7 @@ describe('handlePlantCommand', () => {
       'dev_fill_biomass',
       'dev_fill_resources',
       'dev_regenerate_plant',
+      'dev_seed_rings',
     ];
     for (const type of plantOnly) {
       handlePlantCommand(ports, { type }, { hasPlant: false, hasPlayer: true });

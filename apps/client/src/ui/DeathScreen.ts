@@ -33,6 +33,8 @@ export interface DeathScreenInput {
   stats: PlantStatsSummary;
   /** Human sentence, from the same describer the title card uses. */
   reason: string;
+  /** Heirloom or offspring seeds in the pouch that could start a descendant. */
+  inheritedSeeds?: number;
 }
 
 export interface DeathScreenOptions {
@@ -41,6 +43,12 @@ export interface DeathScreenOptions {
   onSpectate: () => void;
   /** Ask the server for a fresh seed here, without leaving the world. */
   onNewSeed: () => void;
+  /**
+   * Plant the ancestor's lineage: spends one seed and keeps its seasons.
+   * Absent when the card has no seed to offer, so the button cannot be pressed
+   * into a refusal.
+   */
+  onHeirloomSeed?: () => void;
 }
 
 export interface DeathScreen {
@@ -315,7 +323,10 @@ export function createDeathScreen(
 
   const note = document.createElement('p');
   note.className = 'pl-death__note';
-  note.textContent = 'A new seed starts with no mutations. The soil keeps what it took.';
+  note.textContent =
+    (input.inheritedSeeds ?? 0) > 0
+      ? 'A new seed starts with no mutations. An heirloom seed starts with this plant\u2019s seasons.'
+      : 'A new seed starts with no mutations. The soil keeps what it took.';
 
   const row = document.createElement('div');
   row.className = 'pl-death__row';
@@ -329,7 +340,17 @@ export function createDeathScreen(
   spectate.type = 'button';
   spectate.textContent = 'Spectate';
   spectate.addEventListener('click', () => options.onSpectate());
-  row.append(reseed, spectate);
+  const inheritedSeeds = input.inheritedSeeds ?? 0;
+  if (options.onHeirloomSeed && inheritedSeeds > 0) {
+    const heirloom = document.createElement('button');
+    heirloom.className = 'pl-death__btn';
+    heirloom.type = 'button';
+    heirloom.innerHTML = `Plant an heirloom seed<small>${inheritedSeeds} in the pouch, keeps the old seasons</small>`;
+    heirloom.addEventListener('click', () => options.onHeirloomSeed?.());
+    row.append(reseed, heirloom, spectate);
+  } else {
+    row.append(reseed, spectate);
+  }
 
   card.append(eyebrow, title, reason, rule, stats, note, row);
   scrim.appendChild(card);

@@ -1,4 +1,49 @@
 /**
+ * Radius floor for a part's excavation bubble, metres. A part that has just
+ * started is already opening soil: without a floor on the result the opening
+ * shrank to 5 mm and clustering rounded it to its own 0.12 m - a hole the merge
+ * decided, not one this rule set.
+ */
+export const ROOT_BUBBLE_RADIUS_FLOOR_M = 0.02;
+
+/** The least share of its radius a growing part opens with, so it is not a point. */
+const ROOT_BUBBLE_MIN_GROWTH = 0.25;
+
+/** One part, as the frame code knows it: what it is and how far it has grown. */
+export interface RootBubbleSource {
+  id: string;
+  /** The part's drawn radius, metres. */
+  radius: number;
+  /** Share of its segment the server has committed, 0..1. */
+  growthProgress: number;
+}
+
+/**
+ * The bubble a part digs, placed where the part is drawn.
+ *
+ * `drawn` is `drawnNodePosition`, the point the pick sphere, growth ring and aim
+ * arrow already use. The bubble used to be built from the node's *target*, so on
+ * the first frame of growth the pit already sat at the far end and a root heading
+ * down dropped the floor to its final depth at once (A28).
+ */
+export function rootBubbleFor(
+  source: RootBubbleSource,
+  drawn: { x: number; y: number; z: number },
+): RootCavityBubble & { id: string } {
+  const progress = Math.min(1, Math.max(0, source.growthProgress));
+  return {
+    id: source.id,
+    x: drawn.x,
+    y: drawn.y,
+    z: drawn.z,
+    radius: Math.max(
+      ROOT_BUBBLE_RADIUS_FLOOR_M,
+      Math.max(0, source.radius) * Math.max(ROOT_BUBBLE_MIN_GROWTH, progress),
+    ),
+  };
+}
+
+/**
  * The cavity's size, decided by the roots that dug it.
  *
  * Root Sight used to open a hole sized from the configured cutaway radius alone,

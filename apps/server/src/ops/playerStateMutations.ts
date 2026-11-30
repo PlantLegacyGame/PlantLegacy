@@ -14,6 +14,7 @@
 import type {
   PersistedPlayerState,
   PlayerStateStore,
+  SporeLedgerDescriptor,
 } from './persistence/playerStatePersistence.ts';
 import { earnSpores } from './spores.ts';
 
@@ -42,6 +43,7 @@ export function mutatePlayerState<T>(
   context: StoredMutationContext,
   apply: StoredChange<T>,
   onCommitted: (state: PersistedPlayerState) => void,
+  ledger?: SporeLedgerDescriptor,
 ): Promise<T | null> {
   const { store, accountId, unavailable } = context;
   if (!store || !accountId || unavailable) {
@@ -50,12 +52,15 @@ export function mutatePlayerState<T>(
     if (change.next) onCommitted(change.next);
     return Promise.resolve(change.result);
   }
-  return store.mutate(accountId, context.initial, apply, onCommitted);
+  return store.mutate(accountId, context.initial, apply, onCommitted, ledger);
 }
 
 export interface SporeAwardOptions extends StoredMutationContext {
   amount: number;
   maxBalance: number;
+  /** Why the spores were paid, and in which world, for the append-only ledger. */
+  reason?: string;
+  worldId?: string;
 }
 
 /**
@@ -70,6 +75,10 @@ export function awardSporesStored(
   onCommitted: (state: PersistedPlayerState, earned: number) => void,
 ): Promise<number | null> {
   let earned = 0;
+  const ledger: SporeLedgerDescriptor = {
+    reason: options.reason ?? 'award',
+    worldId: options.worldId ?? 'world_0',
+  };
   return mutatePlayerState<number | null>(
     options,
     (current) => {
@@ -80,5 +89,6 @@ export function awardSporesStored(
       return { next: { slots: current.slots, spores: next }, result: next };
     },
     (state) => onCommitted(state, earned),
+    ledger,
   );
 }

@@ -9,9 +9,15 @@
  * RULE_3: every tunable here comes from config. Nothing is hardcoded.
  */
 
+import {
+  DEFAULT_LEGIBILITY_CONFIG,
+  type LegibilityConfig,
+  validateLegibilityConfig,
+} from '@plant-legacy/shared/legibility';
 import { DEFAULT_TERRAIN_VOLUME, type TerrainVolumeParams } from '@plant-legacy/shared/world';
 import { type BenchmarkPose, DEFAULT_BENCHMARK_POSES } from '../dev/benchmark.ts';
 import { CAVITY_PALETTE } from '../renderers/environment/cavity/profile.ts';
+import { fetchConfigDocument } from './configSource.ts';
 import { type ControlsBindingsSource, normalizeBindings } from './controlsBindings.ts';
 
 /** ADR-027: one organism size class, as framing and detail multipliers. */
@@ -63,6 +69,12 @@ export interface RenderConfig {
   cameraMinDistanceRoot: number;
   cameraMaxDistance: number;
   cameraMaxPolarAngle: number;
+  /**
+   * Radians from the top (or bottom) of the orbit inside which the azimuth is
+   * held, so a view that is already looking straight down does not spin about
+   * its own axis when the hand drifts sideways.
+   */
+  cameraPoleLockAngle: number;
   cameraCollisionEnabled: boolean;
   cameraCollisionMargin: number;
   cameraStartDistance: number;
@@ -183,6 +195,12 @@ export interface RenderConfig {
   growthAimTipRadius: number;
   growthAimCurveBend: number;
   growthAimCurveWobble: number;
+  /** T60: the translucent sector that shows the gene envelope. */
+  growthEnvelopeOpacity: number;
+  growthEnvelopeEdgeOpacity: number;
+  growthEnvelopeLinePx: number;
+  growthEnvelopeArcSegments: number;
+  growthEnvelopeRadiusScale: number;
   terrainMeshSubdivisions: number;
   terrainRadius: number;
   /** Peak height of the procedural ground relief, in metres. 0 = smooth sphere. */
@@ -502,6 +520,8 @@ interface RenderConfigResponse {
   cameraMaxDistance?: number;
   camera_max_polar_angle?: number;
   cameraMaxPolarAngle?: number;
+  camera_pole_lock_angle?: number;
+  cameraPoleLockAngle?: number;
   camera_collision_enabled?: boolean;
   camera_collision_margin?: number;
   cameraCollisionEnabled?: boolean;
@@ -675,6 +695,16 @@ interface RenderConfigResponse {
   growthAimCurveBend?: number;
   growth_aim_curve_wobble?: number;
   growthAimCurveWobble?: number;
+  growth_envelope_opacity?: number;
+  growthEnvelopeOpacity?: number;
+  growth_envelope_edge_opacity?: number;
+  growthEnvelopeEdgeOpacity?: number;
+  growth_envelope_line_px?: number;
+  growthEnvelopeLinePx?: number;
+  growth_envelope_arc_segments?: number;
+  growthEnvelopeArcSegments?: number;
+  growth_envelope_radius_scale?: number;
+  growthEnvelopeRadiusScale?: number;
   terrain_mesh_subdivisions?: number;
   terrainMeshSubdivisions?: number;
   terrain_radius?: number;
@@ -997,6 +1027,8 @@ function normalizeRenderConfig(data: RenderConfigResponse, fallback: RenderConfi
       fallback.cameraRecenterElevation,
     cameraMaxPolarAngle:
       data.camera_max_polar_angle ?? data.cameraMaxPolarAngle ?? fallback.cameraMaxPolarAngle,
+    cameraPoleLockAngle:
+      data.camera_pole_lock_angle ?? data.cameraPoleLockAngle ?? fallback.cameraPoleLockAngle,
     cameraCollisionEnabled:
       data.camera_collision_enabled ??
       data.cameraCollisionEnabled ??
@@ -1150,6 +1182,22 @@ function normalizeRenderConfig(data: RenderConfigResponse, fallback: RenderConfi
       data.growth_aim_curve_bend ?? data.growthAimCurveBend ?? fallback.growthAimCurveBend,
     growthAimCurveWobble:
       data.growth_aim_curve_wobble ?? data.growthAimCurveWobble ?? fallback.growthAimCurveWobble,
+    growthEnvelopeOpacity:
+      data.growth_envelope_opacity ?? data.growthEnvelopeOpacity ?? fallback.growthEnvelopeOpacity,
+    growthEnvelopeEdgeOpacity:
+      data.growth_envelope_edge_opacity ??
+      data.growthEnvelopeEdgeOpacity ??
+      fallback.growthEnvelopeEdgeOpacity,
+    growthEnvelopeLinePx:
+      data.growth_envelope_line_px ?? data.growthEnvelopeLinePx ?? fallback.growthEnvelopeLinePx,
+    growthEnvelopeArcSegments:
+      data.growth_envelope_arc_segments ??
+      data.growthEnvelopeArcSegments ??
+      fallback.growthEnvelopeArcSegments,
+    growthEnvelopeRadiusScale:
+      data.growth_envelope_radius_scale ??
+      data.growthEnvelopeRadiusScale ??
+      fallback.growthEnvelopeRadiusScale,
     terrainMeshSubdivisions:
       data.terrain_mesh_subdivisions ??
       data.terrainMeshSubdivisions ??
@@ -1385,7 +1433,7 @@ function normalizeReportsConfig(
 
 async function fetchFlat<T>(serverOrigin: string, path: string, fallback: T): Promise<T> {
   try {
-    const response = await fetch(`${serverOrigin}${path}`, { cache: 'no-store' });
+    const response = await fetchConfigDocument(serverOrigin, path);
     if (response.ok) {
       const data = (await response.json()) as Record<string, unknown>;
       if (path === '/config/render') {
@@ -1429,7 +1477,7 @@ export interface GrowthSegmentConfig {
 /** One real growth step per layer, used to draw a to-scale aim preview. */
 export async function loadGrowthSegmentConfig(serverOrigin: string): Promise<GrowthSegmentConfig> {
   try {
-    const response = await fetch(`${serverOrigin}/config/growth`, { cache: 'no-store' });
+    const response = await fetchConfigDocument(serverOrigin, '/config/growth');
     if (response.ok) {
       const data = (await response.json()) as {
         root_growth_speed?: number;
@@ -1454,7 +1502,7 @@ export async function loadGrowthSegmentConfig(serverOrigin: string): Promise<Gro
 export async function loadRenderConfig(serverOrigin: string): Promise<RenderConfig> {
   return fetchFlat<RenderConfig>(serverOrigin, '/config/render', {
     targetFps: 60,
-    fpsWarningThreshold: 0.85,
+    fpsWarningThreshold: 0.7,
     // One normal floor, in the file and in the fallback: 0.9. These had drifted
     // (the fallback was 0.75 while the shipped config said 0.9), so a client that
     // could not read the config drew a softer picture with no way to recover the
@@ -1495,11 +1543,12 @@ export async function loadRenderConfig(serverOrigin: string): Promise<RenderConf
         lodSizeBias: 2,
       },
     ],
-    cameraSmoothing: 0.05,
-    cameraMinDistance: 10.0,
+    cameraSmoothing: 0.14,
+    cameraMinDistance: 1.0,
     cameraMinDistanceRoot: 0.15,
-    cameraMaxDistance: 200.0,
-    cameraMaxPolarAngle: 3.09,
+    cameraMaxDistance: 2000.0,
+    cameraMaxPolarAngle: 3.1,
+    cameraPoleLockAngle: 0.35,
     cameraCollisionEnabled: true,
     cameraCollisionMargin: 0.3,
     cameraStartDistance: 6.0,
@@ -1507,12 +1556,12 @@ export async function loadRenderConfig(serverOrigin: string): Promise<RenderConf
     cameraYoungElevation: 0.55,
     cameraRecenterElevation: 0.27,
     cameraPanSpeed: 8.0,
-    cameraZoomSpeed: 2.0,
-    cameraMode: 'ground',
+    cameraZoomSpeed: 4.0,
+    cameraMode: 'free',
     idleDropTimeoutMs: 30000,
-    shadowMapSize: 2048,
-    shadowBias: -0.0005,
-    shadowNormalBias: 0.5,
+    shadowMapSize: 1024,
+    shadowBias: -0.0002,
+    shadowNormalBias: 0.3,
     planetRadiusM: 100000,
     planetViewDistanceMultiplier: 3.0,
     planetViewFarMultiplier: 12.0,
@@ -1547,45 +1596,45 @@ export async function loadRenderConfig(serverOrigin: string): Promise<RenderConf
         antialiasing: true,
       },
     ],
-    skyZenithDay: '#4A7A96',
-    skyHorizonDay: '#C8D6D4',
-    skyZenithDusk: '#2A2038',
-    skyHorizonDusk: '#D4553A',
-    skyZenithNight: '#0B0E14',
-    skyHorizonNight: '#1B202A',
+    skyZenithDay: '#3E6E9C',
+    skyHorizonDay: '#BBD2E2',
+    skyZenithDusk: '#2B2340',
+    skyHorizonDusk: '#E26A3C',
+    skyZenithNight: '#0A0F18',
+    skyHorizonNight: '#222A38',
     skyNightMinLight: 0.12,
-    skylightDesaturation: 0.55,
-    skyZenithRain: '#2E3A44',
-    skyHorizonRain: '#5A6E7C',
+    skylightDesaturation: 0.34,
+    skyZenithRain: '#33404B',
+    skyHorizonRain: '#61747F',
     skyZenithStorm: '#181C22',
     skyHorizonStorm: '#2C333D',
     skyZenithTelegraph: '#242820',
     skyHorizonTelegraph: '#454A36',
-    sunColorDay: '#FFFFEE',
+    sunColorDay: '#FFF7E8',
     sunColorDusk: '#FFA066',
     sunColorNight: '#7088A8',
     sunIntensityDay: 1.4,
-    sunIntensityNight: 0.15,
+    sunIntensityNight: 0.6,
     ambientIntensityDay: 0.6,
-    ambientIntensityNight: 0.15,
+    ambientIntensityNight: 0.28,
     ambientFadeTauS: 0.35,
     fogHorizonMistScale: 0.62,
     exposureDay: 1.0,
     exposureHorizon: 1.07,
-    exposureNight: 0.92,
+    exposureNight: 1.0,
     fogNearClear: 70.0,
     fogFarClear: 320.0,
     fogNearRain: 25.0,
     fogFarRain: 160.0,
     fogNearStorm: 15.0,
     fogFarStorm: 100.0,
-    rainParticleCount: 1500,
+    rainParticleCount: 4000,
     rainParticleSpeed: 28.0,
     rainBoxWidth: 60.0,
     rainBoxHeight: 35.0,
     rainParticleSize: 0.25,
-    rainStreakLength: 25.0,
-    rainStreakWidth: 0.02,
+    rainStreakLength: 0.55,
+    rainStreakWidth: 0.007,
     rainMaxVelocity: 35.0,
     rainSlant: 0.12,
     sunOrbitalDistance: 120.0,
@@ -1607,11 +1656,16 @@ export async function loadRenderConfig(serverOrigin: string): Promise<RenderConf
     growthAimHeadRadius: 0.032,
     growthAimHeadLength: 0.095,
     growthAimTipRadius: 0.014,
-    growthAimCurveBend: 0.24,
-    growthAimCurveWobble: 0.05,
+    growthAimCurveBend: 0,
+    growthAimCurveWobble: 0,
+    growthEnvelopeOpacity: 0.14,
+    growthEnvelopeEdgeOpacity: 0.55,
+    growthEnvelopeLinePx: 2,
+    growthEnvelopeArcSegments: 24,
+    growthEnvelopeRadiusScale: 0.55,
     terrainMeshSubdivisions: 256,
-    terrainRadius: 300.0,
-    terrainAmplitudeM: 2.4,
+    terrainRadius: 620.0,
+    terrainAmplitudeM: 6.0,
     soilDepthM: 1.6,
     cameraGroundTouchM: 0.02,
     dropPickDistanceM: 6,
@@ -1620,7 +1674,7 @@ export async function loadRenderConfig(serverOrigin: string): Promise<RenderConf
     playerGravityMps2: 9.81,
     playerSpawnHeightM: 3.5,
     webgpuEnabled: false,
-    webgpuMaxPlants: 10000,
+    webgpuMaxPlants: 20000,
     webgpuTier0Threshold: 300,
     webgpuTier1Threshold: 80,
     webgpuTier2Threshold: 12,
@@ -1681,6 +1735,115 @@ export interface PaletteConfig {
   roles: PaletteRole[];
 }
 
+function normalizeLegibilityConfig(data: Record<string, unknown>): LegibilityConfig {
+  const number = (snake: string, camel: string, fallback: number): number => {
+    const value = data[snake] ?? data[camel];
+    return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+  };
+  const integer = (snake: string, camel: string, fallback: number): number => {
+    return Math.floor(number(snake, camel, fallback));
+  };
+  const config: LegibilityConfig = {
+    waterStressFraction: number(
+      'water_stress_fraction',
+      'waterStressFraction',
+      DEFAULT_LEGIBILITY_CONFIG.waterStressFraction,
+    ),
+    waterRecoverFraction: number(
+      'water_recover_fraction',
+      'waterRecoverFraction',
+      DEFAULT_LEGIBILITY_CONFIG.waterRecoverFraction,
+    ),
+    mineralStressFraction: number(
+      'mineral_stress_fraction',
+      'mineralStressFraction',
+      DEFAULT_LEGIBILITY_CONFIG.mineralStressFraction,
+    ),
+    mineralRecoverFraction: number(
+      'mineral_recover_fraction',
+      'mineralRecoverFraction',
+      DEFAULT_LEGIBILITY_CONFIG.mineralRecoverFraction,
+    ),
+    lightStress: number('light_stress', 'lightStress', DEFAULT_LEGIBILITY_CONFIG.lightStress),
+    lightRecover: number('light_recover', 'lightRecover', DEFAULT_LEGIBILITY_CONFIG.lightRecover),
+    healthWiltFraction: number(
+      'health_wilt_fraction',
+      'healthWiltFraction',
+      DEFAULT_LEGIBILITY_CONFIG.healthWiltFraction,
+    ),
+    healthRecoverFraction: number(
+      'health_recover_fraction',
+      'healthRecoverFraction',
+      DEFAULT_LEGIBILITY_CONFIG.healthRecoverFraction,
+    ),
+    causeLimit: integer('cause_limit', 'causeLimit', DEFAULT_LEGIBILITY_CONFIG.causeLimit),
+    traitTagLimit: integer(
+      'trait_tag_limit',
+      'traitTagLimit',
+      DEFAULT_LEGIBILITY_CONFIG.traitTagLimit,
+    ),
+    upkeepLightMaxEnergyPerS: number(
+      'upkeep_light_max_energy_per_s',
+      'upkeepLightMaxEnergyPerS',
+      DEFAULT_LEGIBILITY_CONFIG.upkeepLightMaxEnergyPerS,
+    ),
+    upkeepHeavyMinEnergyPerS: number(
+      'upkeep_heavy_min_energy_per_s',
+      'upkeepHeavyMinEnergyPerS',
+      DEFAULT_LEGIBILITY_CONFIG.upkeepHeavyMinEnergyPerS,
+    ),
+    envelopeNarrowMaxSpanDeg: number(
+      'envelope_narrow_max_span_deg',
+      'envelopeNarrowMaxSpanDeg',
+      DEFAULT_LEGIBILITY_CONFIG.envelopeNarrowMaxSpanDeg,
+    ),
+    envelopeWideMinSpanDeg: number(
+      'envelope_wide_min_span_deg',
+      'envelopeWideMinSpanDeg',
+      DEFAULT_LEGIBILITY_CONFIG.envelopeWideMinSpanDeg,
+    ),
+    acquisitionReceiptEnabled:
+      typeof data.acquisition_receipt_enabled === 'boolean'
+        ? data.acquisition_receipt_enabled
+        : DEFAULT_LEGIBILITY_CONFIG.acquisitionReceiptEnabled,
+    acquisitionReceiptMs: integer(
+      'acquisition_receipt_ms',
+      'acquisitionReceiptMs',
+      DEFAULT_LEGIBILITY_CONFIG.acquisitionReceiptMs,
+    ),
+    acquisitionReceiptTraitLimit: integer(
+      'acquisition_receipt_trait_limit',
+      'acquisitionReceiptTraitLimit',
+      DEFAULT_LEGIBILITY_CONFIG.acquisitionReceiptTraitLimit,
+    ),
+    acquisitionReceiptUpkeepDecimals: integer(
+      'acquisition_receipt_upkeep_decimals',
+      'acquisitionReceiptUpkeepDecimals',
+      DEFAULT_LEGIBILITY_CONFIG.acquisitionReceiptUpkeepDecimals,
+    ),
+    cardPreviewDecimals: integer(
+      'card_preview_decimals',
+      'cardPreviewDecimals',
+      DEFAULT_LEGIBILITY_CONFIG.cardPreviewDecimals,
+    ),
+    cardPreviewUpkeepDecimals: integer(
+      'card_preview_upkeep_decimals',
+      'cardPreviewUpkeepDecimals',
+      DEFAULT_LEGIBILITY_CONFIG.cardPreviewUpkeepDecimals,
+    ),
+  };
+  return validateLegibilityConfig(config).length === 0 ? config : DEFAULT_LEGIBILITY_CONFIG;
+}
+
+export async function loadGeneticLegibilityConfig(serverOrigin: string): Promise<LegibilityConfig> {
+  const raw = await fetchFlat<Record<string, unknown>>(
+    serverOrigin,
+    '/config/genetic_legibility',
+    {},
+  );
+  return normalizeLegibilityConfig(raw);
+}
+
 export async function loadPaletteConfig(serverOrigin: string): Promise<PaletteConfig> {
   return fetchFlat<PaletteConfig>(serverOrigin, '/config/palette', { ramps: [], roles: [] });
 }
@@ -1718,8 +1881,8 @@ export async function loadUIConfig(serverOrigin: string): Promise<UIConfig> {
     hudFontSecondaryPx: 11,
     displayNameMaxLength: 32,
     titleParallaxEnabled: true,
-    titleParallaxDragPx: 90,
-    titleParallaxHover: 0.35,
+    titleParallaxDragPx: 140,
+    titleParallaxHover: 0,
     titleHomeZoom: 0.72,
     titleParallaxDepth: { sky: 0.15, far: 0.35, mid: 0.6, near: 1 },
     titleParallaxSettleMs: 420,
@@ -1754,7 +1917,7 @@ export async function loadRootSightConfig(serverOrigin: string): Promise<RootSig
     cameraBurrowEnabled: true,
     maxBurrowDepthM: 12,
     cavityClearanceM: 0.2,
-    cavityEscapeLiftMps: 1.6,
+    cavityEscapeLiftMps: 0,
     cavityEscapeLookUp: 0.35,
     rebuildHz: 10,
     minExtentM: 0.05,
@@ -1774,7 +1937,7 @@ export async function loadRootSightConfig(serverOrigin: string): Promise<RootSig
 export async function loadTerrainVolumeConfig(serverOrigin: string): Promise<TerrainVolumeParams> {
   const fallback = DEFAULT_TERRAIN_VOLUME;
   try {
-    const response = await fetch(`${serverOrigin}/config/terrain_volume`, { cache: 'no-store' });
+    const response = await fetchConfigDocument(serverOrigin, '/config/terrain_volume');
     if (!response.ok) return fallback;
     const data = (await response.json()) as Record<string, unknown>;
     const num = (key: string, value: number): number => {
@@ -1795,6 +1958,12 @@ export async function loadTerrainVolumeConfig(serverOrigin: string): Promise<Ter
       widthM: num('width_m', fallback.widthM),
       bearingDeg: num('bearing_deg', fallback.bearingDeg),
       strataBandM: num('strata_band_m', fallback.strataBandM),
+      crustEnabled:
+        typeof data.crust_enabled === 'boolean' ? data.crust_enabled : fallback.crustEnabled,
+      crustCellM: num('crust_cell_m', fallback.crustCellM),
+      crustExtentM: num('crust_extent_m', fallback.crustExtentM),
+      crustDepthM: num('crust_depth_m', fallback.crustDepthM),
+      crustSkinM: num('crust_skin_m', fallback.crustSkinM),
     };
   } catch {
     return fallback;
@@ -1804,12 +1973,12 @@ export async function loadTerrainVolumeConfig(serverOrigin: string): Promise<Ter
 export async function loadTerrainConfig(serverOrigin: string): Promise<TerrainConfig> {
   const fallback: TerrainConfig = {
     seed: 1337,
-    surfaceAmplitudeM: 6,
-    surfaceBaseFrequency: 0.045,
+    surfaceAmplitudeM: 26,
+    surfaceBaseFrequency: 0.02,
     surfaceOctaves: 4,
     surfaceLacunarity: 2,
     surfaceGain: 0.5,
-    ridgeStrength: 0.35,
+    ridgeStrength: 0.6,
     patchRadiusM: 620,
     rimFadeFraction: 0.28,
     cellSizeM: 0.5,
@@ -1827,18 +1996,18 @@ export async function loadTerrainConfig(serverOrigin: string): Promise<TerrainCo
     evaporationPerS: 0.002,
     rainAbsorptionPerS: 0.05,
     riverEnabled: true,
-    riverCenterZM: 0,
-    riverWidthM: 7,
-    riverDepthM: 1.2,
+    riverCenterZM: 24,
+    riverWidthM: 12,
+    riverDepthM: 2.8,
     riverPathCellM: 2,
     riverBankSlope: 0.9,
     riverBankApronM: 12,
-    riverWaterDepthM: 0.35,
-    riverFlowSpeedMps: 1.4,
+    riverWaterDepthM: 0.9,
+    riverFlowSpeedMps: 2.4,
     riverLengthM: 320,
   };
   try {
-    const response = await fetch(`${serverOrigin}/config/terrain`, { cache: 'no-store' });
+    const response = await fetchConfigDocument(serverOrigin, '/config/terrain');
     if (!response.ok) return fallback;
     const data = (await response.json()) as Record<string, unknown>;
     const num = (key: string, value: number): number => {
@@ -1906,7 +2075,7 @@ export async function loadPhysicsConfig(serverOrigin: string): Promise<PhysicsCo
     rainDropMassKg: 0.001,
   };
   try {
-    const response = await fetch(`${serverOrigin}/config/physics`, { cache: 'no-store' });
+    const response = await fetchConfigDocument(serverOrigin, '/config/physics');
     if (!response.ok) return fallback;
     const data = (await response.json()) as Record<string, unknown>;
     const num = (key: string, value: number): number => {
@@ -1970,7 +2139,7 @@ export interface DayNightConfig {
  */
 export async function loadDayNightConfig(serverOrigin: string): Promise<DayNightConfig> {
   try {
-    const response = await fetch(`${serverOrigin}/config/daynight`, { cache: 'no-store' });
+    const response = await fetchConfigDocument(serverOrigin, '/config/daynight');
     if (response.ok) {
       const data = (await response.json()) as {
         cycle_length_s?: number;
@@ -1984,9 +2153,10 @@ export async function loadDayNightConfig(serverOrigin: string): Promise<DayNight
       };
     }
   } catch {
-    // Fall through to the default: a 60 minute day/night cycle.
+    // Fall through to the default: a 60 minute day/night cycle, two thirds of it
+    // daylight, which is what `config/daynight.json` ships.
   }
-  return { cycleLengthS: 3600, dayFraction: 0.5 };
+  return { cycleLengthS: 3600, dayFraction: 0.66 };
 }
 
 export interface ResourceTileConfig {
@@ -2019,7 +2189,7 @@ export interface ResourceRates {
  */
 export async function loadResourceTileConfig(serverOrigin: string): Promise<ResourceTileConfig> {
   try {
-    const response = await fetch(`${serverOrigin}/config/resources`, { cache: 'no-store' });
+    const response = await fetchConfigDocument(serverOrigin, '/config/resources');
     if (response.ok) {
       const data = (await response.json()) as {
         tile_light_base?: number;
@@ -2113,7 +2283,7 @@ export async function loadDevSettings(serverOrigin: string): Promise<DevSettings
     benchmarkPoses: DEFAULT_BENCHMARK_POSES,
   };
   try {
-    const response = await fetch(`${serverOrigin}/config/dev`, { cache: 'no-store' });
+    const response = await fetchConfigDocument(serverOrigin, '/config/dev');
     if (!response.ok) return fallback;
     const data = (await response.json()) as Record<string, unknown>;
     const sizeClass = data.seed_size_class;
@@ -2197,7 +2367,7 @@ export async function loadShopConfig(serverOrigin: string): Promise<ShopConfig> 
   return {
     enabled: data.shop_enabled ?? true,
     title: data.shop_title ?? 'Shop',
-    currencyName: data.shop_currency_name ?? '',
+    currencyName: data.shop_currency_name ?? 'spores',
     sections: normalizeShopSections(data.shop_sections),
   };
 }

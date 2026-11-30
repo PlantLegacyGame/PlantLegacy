@@ -60,6 +60,9 @@ const REFUSALS: Record<string, string> = {
   unknown_mutation: 'That mutation is not known.',
   shed_refused: 'That mutation could not be shed.',
   level_refused: 'That mutation could not be levelled.',
+  mutation_not_held: 'You no longer hold that mutation.',
+  max_level: 'Already at its highest level.',
+  effect_capped: "That card is already at the body's limit.",
 };
 
 /** `insufficient_spores` -> `insufficient spores`, for an unknown reason. */

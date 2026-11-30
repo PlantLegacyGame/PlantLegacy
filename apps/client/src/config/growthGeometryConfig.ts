@@ -3,6 +3,7 @@ import {
   type OrganMorphologyOverride,
   setGrowthGeometryTunables,
 } from '@plant-legacy/shared/growth';
+import { fetchConfigDocument } from './configSource.ts';
 
 /** Organism geometry published by `/config/growth`. */
 export interface GrowthGeometryPayload {
@@ -38,7 +39,7 @@ export function applyGrowthGeometry(payload: GrowthGeometryPayload): void {
 /** Fetch and apply `/config/growth`. A failure leaves the shared defaults. */
 export async function loadGrowthGeometryConfig(serverOrigin: string): Promise<void> {
   try {
-    const response = await fetch(`${serverOrigin}/config/growth`, { cache: 'no-store' });
+    const response = await fetchConfigDocument(serverOrigin, '/config/growth');
     if (!response.ok) return;
     applyGrowthGeometry((await response.json()) as GrowthGeometryPayload);
   } catch {

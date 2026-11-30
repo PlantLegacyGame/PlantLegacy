@@ -20,6 +20,17 @@ export {
   DEFAULT_CAVITY_OPTIONS,
 } from './cavityField.ts';
 export {
+  buildCrustChunkMesh,
+  type CrustChunkCoord,
+  type CrustChunkMesh,
+  crustChunkCells,
+  crustChunkCoordsAround,
+  crustChunkKey,
+  crustChunkSizeM,
+  crustStreamRadiusM,
+  crustTopDepthM,
+} from './crustChunks.ts';
+export {
   clampLatitude,
   directionToGeodetic,
   formatGeodetic,

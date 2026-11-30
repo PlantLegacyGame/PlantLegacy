@@ -77,8 +77,8 @@
         "free",
         "ground"
       ],
-      "value": "ground",
-      "notes": "The camera rig. free: a flying eye - W/A/S/D follow the whole view vector, and the eye is not clamped out of the terrain. ground: the ground-following rig, where the rig rises with the terrain and the eye is kept out of the dirt. Ground is the default so an orbit drag cannot leave the player looking at the underside of the world."
+      "value": "free",
+      "notes": "The camera rig. free: a free orbit - W/A/S/D and the arrows travel the view along the whole view vector (orbit target and eye together), the eye is not clamped out of the terrain and may be flown under the soil, a click frames a plant or part and Space returns to the player's own plant. A spectating player always uses it. ground: the old ground-following rig, where the rig rises with the terrain, the pivot is the soil under the player and the eye is kept out of the dirt."
     },
     "camera_min_distance": {
       "type": "number",
@@ -115,6 +115,15 @@
         3.14
       ],
       "notes": "Max polar angle in radians (~177 degrees, allows looking straight down)."
+    },
+    "camera_pole_lock_angle": {
+      "type": "number",
+      "value": 0.35,
+      "range": [
+        0,
+        1.5
+      ],
+      "notes": "Radians from the top or bottom of the orbit inside which the camera keeps its previous screen-up instead of taking the surface normal. At the top the eye is above the target and the normal lies along the view, so the picture rolled about the view axis as the hand drifted: measured 84 degrees of roll from a 180 px sideways drag. Inside this cap the roll is carried over, so looking straight down stays level."
     },
     "camera_start_distance": {
       "type": "number",
@@ -177,21 +186,21 @@
     },
     "shadow_bias": {
       "type": "number",
-      "value": -0.0005,
+      "value": -0.0002,
       "range": [
         -0.01,
         0.01
       ],
-      "notes": "Depth offset for the sun's shadow map. Without it the soil plane shadows itself at low sun angles and the near ground goes grey."
+      "notes": "Depth offset for the sun shadow map. Kept near zero: grazing-sun self-shadowing is held off by the normal bias, and a large negative value bought dashed acne instead."
     },
     "shadow_normal_bias": {
       "type": "number",
-      "value": 0.5,
+      "value": 0.3,
       "range": [
         0,
         2
       ],
-      "notes": "Normal-aligned shadow offset in metres; the soil plane needs it because a shadow texel covers a large patch of ground."
+      "notes": "Normal-aligned shadow offset in metres. The sun shadow camera covers 56 m in a 1024 map (5.5 cm per texel), so the offset that hides grazing acne is small again - a large one would detach the plant shadow from its base."
     },
     "planet_radius_m": {
       "type": "number",
@@ -319,32 +328,32 @@
     },
     "sky_zenith_day": {
       "type": "color",
-      "value": "#4A7A96",
+      "value": "#3E6E9C",
       "notes": "Sky zenith color during clear day."
     },
     "sky_horizon_day": {
       "type": "color",
-      "value": "#C8D6D4",
+      "value": "#BBD2E2",
       "notes": "Sky horizon color during clear day."
     },
     "sky_zenith_dusk": {
       "type": "color",
-      "value": "#2A2038",
+      "value": "#2B2340",
       "notes": "Sky zenith color during dawn/dusk transitions."
     },
     "sky_horizon_dusk": {
       "type": "color",
-      "value": "#D4553A",
+      "value": "#E26A3C",
       "notes": "Sky horizon color during dawn/dusk transitions."
     },
     "sky_zenith_night": {
       "type": "color",
-      "value": "#0B0E14",
+      "value": "#0A0F18",
       "notes": "Sky zenith color during night."
     },
     "sky_horizon_night": {
       "type": "color",
-      "value": "#1B202A",
+      "value": "#222A38",
       "notes": "Sky horizon color during night."
     },
     "sky_night_min_light": {
@@ -358,7 +367,7 @@
     },
     "skylight_desaturation": {
       "type": "number",
-      "value": 0.55,
+      "value": 0.34,
       "range": [
         0,
         1
@@ -367,12 +376,12 @@
     },
     "sky_zenith_rain": {
       "type": "color",
-      "value": "#2E3A44",
+      "value": "#33404B",
       "notes": "Sky zenith color during rain."
     },
     "sky_horizon_rain": {
       "type": "color",
-      "value": "#5A6E7C",
+      "value": "#61747F",
       "notes": "Sky horizon color during rain."
     },
     "sky_zenith_storm": {
@@ -397,7 +406,7 @@
     },
     "sun_color_day": {
       "type": "color",
-      "value": "#FFFFEE",
+      "value": "#FFF7E8",
       "notes": "Directional sun color during clear day."
     },
     "sun_color_dusk": {
@@ -1009,6 +1018,51 @@
         0.5
       ],
       "notes": "Secondary wave of the aim arrow, as a fraction of its length. 0 keeps the preview straight like the real segment."
+    },
+    "growth_envelope_opacity": {
+      "type": "number",
+      "value": 0.14,
+      "range": [
+        0,
+        1
+      ],
+      "notes": "T60: fill opacity of the translucent sector showing a node type's allowed growth directions."
+    },
+    "growth_envelope_edge_opacity": {
+      "type": "number",
+      "value": 0.55,
+      "range": [
+        0,
+        1
+      ],
+      "notes": "T60: opacity of the two boundary rings on the growth envelope."
+    },
+    "growth_envelope_line_px": {
+      "type": "number",
+      "value": 2,
+      "range": [
+        1,
+        6
+      ],
+      "notes": "T60: boundary-ring weight, expressed against the eye-sized aim gauge so it reads at any zoom."
+    },
+    "growth_envelope_arc_segments": {
+      "type": "integer",
+      "value": 24,
+      "range": [
+        8,
+        64
+      ],
+      "notes": "T60: longitude segments in the growth envelope mesh; more is smoother, not larger."
+    },
+    "growth_envelope_radius_scale": {
+      "type": "number",
+      "value": 0.55,
+      "range": [
+        0.2,
+        1
+      ],
+      "notes": "T60: envelope radius as a fraction of the previewed segment length, so it sits inside the shoot being aimed."
     },
     "atmosphere_extinction_r": {
       "type": "number",

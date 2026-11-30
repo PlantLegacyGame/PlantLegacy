@@ -269,6 +269,27 @@ const spawnSelection: FieldRule = {
 };
 
 /** The archetype wire shape; optional on WELCOME and PLANT_CREATED. */
+/**
+ * One season of a plant's life, as the growth rings draw it.
+ *
+ * Counters only: the client draws a band per season and a lesion per damaged
+ * part, and a part it can see already carries its own health in `fullNode`. A
+ * season the plant sat out has no ring at all, because rings are events, not a
+ * calendar.
+ */
+const ringFields = {
+  season: { type: 'number', required: true },
+  growths: { type: 'number', required: true },
+  damageEvents: { type: 'number', required: true },
+  biomassLost: { type: 'number', required: true },
+  nodesLost: { type: 'number', required: true },
+  startedTick: { type: 'number' },
+  lastTick: { type: 'number' },
+  uproots: { type: 'number' },
+  reroots: { type: 'number' },
+  tierChanges: { type: 'number' },
+};
+
 const archetypeWire: FieldRule = {
   type: 'object',
   required: false,
@@ -498,6 +519,13 @@ export const MESSAGE_SCHEMAS: Record<number, Record<string, FieldRule>> = {
           totalBiomass: { type: 'number', required: true },
           totalEnergy: { type: 'number', required: true },
           totalUpkeep: { type: 'number', required: true },
+          // One ring per season, for the growth rings on the ground. Optional so
+          // a client paired with an older server simply draws none.
+          seasonRings: {
+            type: 'array',
+            required: false,
+            items: { type: 'object', fields: ringFields as Record<string, FieldRule> },
+          },
           nodes: {
             type: 'array',
             items: { type: 'object', fields: fullNode.fields as Record<string, FieldRule> },
@@ -528,6 +556,11 @@ export const MESSAGE_SCHEMAS: Record<number, Record<string, FieldRule>> = {
         },
         archetype: archetypeWire,
         spawn: spawnWire,
+        seasonRings: {
+          type: 'array',
+          required: false,
+          items: { type: 'object', fields: ringFields as Record<string, FieldRule> },
+        },
       },
     },
   },
@@ -550,6 +583,8 @@ export const MESSAGE_SCHEMAS: Record<number, Record<string, FieldRule>> = {
     remainingSeconds: { type: 'number', required: true },
     lengthTicks: { type: 'number', required: true },
     calamity: { type: 'boolean', required: true },
+    // Present only on the update that announces a rollover.
+    threat: { type: 'string' },
   },
   21: {
     // WEATHER_UPDATE

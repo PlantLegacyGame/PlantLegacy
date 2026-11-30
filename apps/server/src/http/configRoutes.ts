@@ -63,7 +63,7 @@ export async function handleConfigRequest(
       const values = await readConfigValues(configDir, 'plant_renderer');
       if (!values) throw new Error('plant_renderer.json unreadable');
       const plantRendererConfig = {
-        max_nodes_per_plant: values.max_nodes_per_plant?.value ?? 1000,
+        max_nodes_per_plant: values.max_nodes_per_plant?.value ?? 2000,
         root_max_depth: values.root_max_depth?.value ?? 50.0,
         canopy_max_height: values.canopy_max_height?.value ?? 50.0,
         node_spacing_min: values.node_spacing_min?.value ?? 0.5,
@@ -99,10 +99,10 @@ export async function handleConfigRequest(
         mutation_bioluminescence_strength: values.mutation_bioluminescence_strength?.value ?? 0.55,
         mutation_bark_thickness_scale: values.mutation_bark_thickness_scale?.value ?? 1.35,
         mutation_variegation_strength: values.mutation_variegation_strength?.value ?? 0.35,
-        smin_blend_radius: values.smin_blend_radius?.value ?? 0.25,
-        max_raymarch_steps: values.max_raymarch_steps?.value ?? 32,
-        raymarch_hit_epsilon: values.raymarch_hit_epsilon?.value ?? 0.005,
-        bounding_box_padding: values.bounding_box_padding?.value ?? 1.2,
+        smin_blend_radius: values.smin_blend_radius?.value ?? 0.15,
+        max_raymarch_steps: values.max_raymarch_steps?.value ?? 128,
+        raymarch_hit_epsilon: values.raymarch_hit_epsilon?.value ?? 0.001,
+        bounding_box_padding: values.bounding_box_padding?.value ?? 0.5,
       };
 
       // Every entry in the file rides along. This route used to send only the

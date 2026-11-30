@@ -35,6 +35,8 @@ interface Harness {
   setWeather: (state: WeatherStateName) => void;
   setNow: (ms: number) => void;
   setMoisture: (moisture: number) => void;
+  /** Every `applyWear` the pipeline made, in order (ADR-091). */
+  wear: { x: number; z: number; amount: number }[];
 }
 
 function makeHarness(
@@ -56,6 +58,7 @@ function makeHarness(
   let weather: WeatherStateName = 'clear';
   let moisture = overrides.moisture ?? 30;
   let now: () => number = overrides.now ?? (() => 1_000);
+  const wear: { x: number; z: number; amount: number }[] = [];
   const resources = {
     getTileResources: () => ({
       light: 80,
@@ -64,6 +67,9 @@ function makeHarness(
       groundwater: 0,
       temperature: 20,
     }),
+    applyWear: (x: number, z: number, amount: number) => {
+      wear.push({ x, z, amount });
+    },
   } as unknown as ResourceWorld;
   const options: DamagePipelineOptions = {
     plantWorld,
@@ -89,6 +95,7 @@ function makeHarness(
   return {
     plantWorld,
     pipeline,
+    wear,
     setWeather: (state) => {
       weather = state;
     },
@@ -674,5 +681,47 @@ describe('T06 persistence', () => {
     assert.ok(plant);
     const restored = deserializePlant(serializePlant(plant));
     assert.equal(restored.uproot, undefined);
+  });
+});
+
+describe('damage pipeline: ground wear', () => {
+  const saturated = {
+    moisture: 96,
+    uproot: { saturationSeconds: 0.2, saturationCheckIntervalS: 0.1 },
+  } as const;
+
+  it('lays wear on the ground it crawls over', () => {
+    const h = makeHarness(saturated);
+    h.setWeather('thunderstorm_active');
+    const plantId = makePlant(h.plantWorld);
+    h.pipeline.tick(0.15, 1);
+    h.pipeline.tick(0.15, 2);
+    const plant = h.plantWorld.getPlant(plantId);
+    assert.ok(plant?.uproot, 'the plant has to be uprooted to crawl');
+
+    plant.uproot.crawlX = 1;
+    h.pipeline.tick(DT, 3);
+
+    const crawl = h.wear.find((entry) => entry.amount > 0);
+    assert.ok(crawl, 'a metre-scale crawl must scuff the ground it crosses');
+  });
+
+  it('lays wear where a tumbling body lands', () => {
+    const h = makeHarness(saturated);
+    h.setWeather('thunderstorm_active');
+    const plantId = makePlant(h.plantWorld);
+    h.pipeline.tick(0.15, 1);
+    h.pipeline.tick(0.15, 2);
+    assert.ok(h.plantWorld.getPlant(plantId)?.uproot);
+
+    // No crawl: the body only bounces, so any wear can only be a landing.
+    h.wear.length = 0;
+    for (let tick = 3; tick < 60; tick += 1) h.pipeline.tick(DT, tick);
+
+    assert.ok(h.wear.length > 0, 'a landing scuffs the ground under the body');
+    assert.ok(
+      h.wear.every((entry) => entry.amount === uprootConfig.wearPerImpact),
+      'a landing pays the configured impact wear',
+    );
   });
 });

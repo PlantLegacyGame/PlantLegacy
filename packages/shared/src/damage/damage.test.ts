@@ -65,6 +65,8 @@ const uproot: UprootConfig = {
   collapseUprootRadiusM: 3,
   uprootLiftM: 0.25,
   uprootTiltDegrees: 72,
+  wearPerMetreCrawled: 0.02,
+  wearPerImpact: 0.15,
 };
 
 const tumbling: TumblingConfig = {

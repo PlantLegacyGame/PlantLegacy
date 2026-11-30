@@ -7,6 +7,7 @@ import {
   ORBITAL_SHELL_FADE_START_M,
   ORBITAL_SHELL_OFFSET_M,
   orbitalShellFadeForAltitude,
+  orbitalShoreLandCoverage,
 } from './orbitalShell.ts';
 
 test('the orbital face is hidden while the ground is still readable', () => {
@@ -30,6 +31,36 @@ test('the fade rises smoothly and the halfway altitude is half way', () => {
     assert.ok(fade >= previous, 'the fade never goes backwards while climbing');
     previous = fade;
   }
+});
+
+test('the fade band lies inside the sky the camera can actually reach', () => {
+  // The band was written as 1,000-1,500 km while the camera reaches 250 km from
+  // the surface (`PLANET_ZOOM_OUT_DISTANCE_M`), so it never started: every orbit
+  // read uFade 0 at 140 km and at 200 km, and the painted face was never drawn.
+  //
+  // The older tests could not see it because every assertion was written with the
+  // constants themselves - `fade(START) === 0` and `fade(END) === 1` hold at any
+  // value, including an unreachable one. These bounds are absolute.
+  const REACHABLE_ALTITUDE_M = 250_000;
+  assert.ok(
+    ORBITAL_SHELL_FADE_START_M < ORBITAL_SHELL_FADE_END_M,
+    `band ${ORBITAL_SHELL_FADE_START_M}-${ORBITAL_SHELL_FADE_END_M} m is empty`,
+  );
+  assert.ok(
+    ORBITAL_SHELL_FADE_END_M <= REACHABLE_ALTITUDE_M,
+    `band ends at ${ORBITAL_SHELL_FADE_END_M} m, above the ${REACHABLE_ALTITUDE_M} m the eye can reach`,
+  );
+  // A real orbit - the default planet-view distance is three radii from the
+  // centre, 200 km above the surface - has the shell fully on.
+  assert.equal(orbitalShellFadeForAltitude(200_000), 1);
+  // And the ground is still the crust, not the shell.
+  assert.equal(orbitalShellFadeForAltitude(1_000), 0);
+  // The descent band the players actually see: half-faded somewhere between the
+  // two, with both faces drawing.
+  const half = orbitalShellFadeForAltitude(
+    (ORBITAL_SHELL_FADE_START_M + ORBITAL_SHELL_FADE_END_M) / 2,
+  );
+  assert.ok(half > 0.4 && half < 0.6, `halfway altitude gives ${half}`);
 });
 
 test('the shell sits just above the body and hides at zero fade', () => {
@@ -101,6 +132,78 @@ test('the shell shader leaves the texture built-in alone', () => {
   assert.doesNotMatch(material.fragmentShader, /\bfloat\s+texture\b/);
   assert.match(material.fragmentShader, /\bfloat\s+grain\b/);
   assert.match(material.fragmentShader, /uFarLandMask/);
+});
+
+test('a one-texel ridge is a fraction of land, not a dashed line of squares', () => {
+  // The S57 pose: a checkerboard of 12 m crests and 0 m troughs a texel apart,
+  // sea at 6 m, so every fragment centre is 6 m from the waterline and the old
+  // centre sample read 1 - 0 - 1 - 0 along the row (pale squares, then sea).
+  const SEA_M = 6;
+  const CREST_M = 12;
+  const TROUGH_M = 0;
+  const BAND_M = 6;
+  const row: number[] = [];
+  for (let fragment = 0; fragment < 8; fragment += 1) {
+    // Two taps fall on this fragment's texel and two on its neighbour, so each
+    // footprint holds one crest and one trough whatever the fragment sits on.
+    const aboveSeaAt = (x: number, y: number) =>
+      (fragment + Math.round(x) + Math.round(y)) % 2 === 0 ? CREST_M - SEA_M : TROUGH_M - SEA_M;
+    row.push(
+      orbitalShoreLandCoverage(
+        aboveSeaAt,
+        (fragment % 2 === 0 ? CREST_M : TROUGH_M) - SEA_M,
+        BAND_M,
+      ),
+    );
+  }
+  for (const coverage of row) {
+    assert.ok(
+      coverage > 0.1 && coverage < 0.9,
+      `a fragment came out ${coverage}: land or sea, not in between`,
+    );
+  }
+  assert.equal(new Set(row).size, 1, `the row still flips: ${row.join(', ')}`);
+  // The point sample that drew the line, for contrast: full land, full sea.
+  assert.deepEqual(
+    row.map((_, fragment) => ((fragment % 2 === 0 ? CREST_M : TROUGH_M) - SEA_M >= 0 ? 1 : 0)),
+    [1, 0, 1, 0, 1, 0, 1, 0],
+  );
+});
+
+test('a shore without a sub-pixel ridge keeps the band it had', () => {
+  // Every tap agrees, so the footprint has no say and the shore blends over the
+  // band the A/B measured: 4 m above the sea inside an 8 m band is mostly land,
+  // 4 m below is mostly sea, and clear of the band it is exactly land or sea.
+  const land = orbitalShoreLandCoverage(() => 4, 4, 8);
+  const sea = orbitalShoreLandCoverage(() => -4, -4, 8);
+  assert.ok(land > 0.75 && land < 1, `4 m up in an 8 m band gave ${land}`);
+  assert.ok(sea > 0 && sea < 0.25, `4 m down in an 8 m band gave ${sea}`);
+  assert.equal(
+    orbitalShoreLandCoverage(() => 20, 20, 8),
+    1,
+  );
+  assert.equal(
+    orbitalShoreLandCoverage(() => -20, -20, 8),
+    0,
+  );
+});
+
+test('the shell decides the waterline over the fragment footprint', () => {
+  const shell = createOrbitalShell(100_000, {
+    soilLow: new THREE.Color('#3a2a1d'),
+    soilHigh: new THREE.Color('#a08a6a'),
+    vegetation: new THREE.Color('#3f5a34'),
+    haze: new THREE.Color('#9fc4d8'),
+    seaDeep: new THREE.Color('#20404a'),
+    seaShallow: new THREE.Color('#6fa3a8'),
+  });
+  const fragment = (shell.mesh.material as THREE.ShaderMaterial).fragmentShader;
+  // The sea test has to go through the footprint helper, and that helper has to
+  // measure the pixel; a shader that dropped either would compile and look like
+  // the old one.
+  assert.match(fragment, /float land = farShoreLand\(seaUV, aboveSea, coastBand\);/);
+  assert.match(fragment, /float sea = uFarSeaFlag \* \(1\.0 - land\);/);
+  assert.match(fragment, /fwidth\(uv\)/);
 });
 
 test('clear weather draws no cloud veil, and the cover is clamped', () => {

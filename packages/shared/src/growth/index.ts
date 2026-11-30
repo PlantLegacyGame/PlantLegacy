@@ -15,6 +15,7 @@
  */
 
 export * from './constraints.ts';
+export * from './envelope.ts';
 export * from './geometry.ts';
 export * from './health.ts';
 export * from './nodeId.ts';

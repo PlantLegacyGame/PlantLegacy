@@ -10,21 +10,21 @@
     "values": {
         "tile_size": {
             "type": "number",
-            "value": 1.0,
+            "value": 5.0,
             "range": [0.5, 10],
-            "notes": "World units per tile"
+            "notes": "World units per tile. The soil is coarser than the ground on purpose: 5 m covers the whole 620 m play disc with the same cell count the old 1 m patch used for 256 m. A plant past the old patch edge used to read and deposit into the boundary tile (see docs/planet-scale.md); coverage is now the whole disc and detail near a plant is a later, finer layer."
         },
         "grid_width": {
             "type": "integer",
-            "value": 256,
+            "value": 248,
             "range": [16, 1024],
-            "notes": "Number of tiles along X"
+            "notes": "Number of tiles along X. 248 x 5 m = 1240 m, the play disc's full width, centred on the world box."
         },
         "grid_height": {
             "type": "integer",
-            "value": 256,
+            "value": 248,
             "range": [16, 1024],
-            "notes": "Number of tiles along Z"
+            "notes": "Number of tiles along Z. 248 x 5 m = 1240 m, the play disc's full width, centred on the world box."
         },
         "tile_light_base": {
             "type": "integer",
@@ -303,6 +303,36 @@
             "value": 500,
             "range": [100, 10000],
             "notes": "Maximum moisture level (allows for flooded/super-saturated conditions)"
+        },
+        "fine_chunk_cells": {
+            "type": "integer",
+            "value": 5,
+            "range": [2, 16],
+            "notes": "Fine tiles per side inside one coarse cell, near a plant. A chunk is one coarse cell (5 m), so 5 gives 1 m tiles; dormant ground stays on the coarse grid."
+        },
+        "fine_chunk_max": {
+            "type": "integer",
+            "value": 64,
+            "range": [0, 1024],
+            "notes": "Most fine chunks awake at once. Past the cap the coarse grid still answers, so this is a budget, not a limit on plants."
+        },
+        "wear_decay_per_s": {
+            "type": "number",
+            "value": 0.004,
+            "range": [0, 0.1],
+            "notes": "Wear lost per second by regrowth. A path that nobody crosses should fade, so this is deliberately slow but non-zero."
+        },
+        "wear_rain_decay_multiplier": {
+            "type": "number",
+            "value": 3.0,
+            "range": [1, 20],
+            "notes": "Extra wear decay while it is raining. Wet ground closes a path faster than dry ground."
+        },
+        "wear_runoff_max": {
+            "type": "number",
+            "value": 0.6,
+            "range": [0, 1],
+            "notes": "Share of a shower that a fully worn tile sheds instead of soaking up. This is the coupling between traffic and the water solver: the same rain soaks a verge and runs off a path."
         },
         "max_minerals": {
             "type": "integer",

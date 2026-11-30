@@ -8,7 +8,9 @@
       "!**/.tmp",
       "!**/.tmp-dev",
       "!config",
+      "!apps/client/src/config/generated",
       "!tools/abyssal-garden-reference",
+      "!.agents",
       "!**/*.md"
     ]
   },

@@ -87,6 +87,8 @@ export interface DevPanelConfig {
   };
   camera: {
     setPlanetView: (enabled: boolean) => void;
+    /** Which point the orbit is bound to: a double-click sets it, Space resets it. */
+    getCameraBinding: () => { kind: 'plant' | 'ground' | 'planet'; point: number[] };
     /** Dev-only: re-aim the orbit at the lit side after a time change. */
     framePlanetTowardSun: () => void;
     setDistance: (dist: number) => void;
@@ -626,6 +628,16 @@ export function createDevPanel(config: DevPanelConfig): DevPanelAPI {
         addSection(container, 'Actions', [
           createButtonGroup('Instant', [
             { label: 'Regenerate', action: () => pw.regeneratePlant(), primary: true },
+            {
+              // A plant cannot outlive a season on this server, so a multi-season
+              // ring history has to be handed to it. Sync after, or the panel
+              // shows the plant the server had before the seeding.
+              label: 'Seed 3 Rings',
+              action: () => {
+                send(8, { type: 'dev_seed_rings', seasons: 3 });
+                window.setTimeout(() => send(6, {}), 250);
+              },
+            },
             { label: 'Fill Energy', action: () => send(8, { type: 'dev_fill_energy' }) },
             { label: 'Fill Biomass', action: () => send(8, { type: 'dev_fill_biomass' }) },
             {
@@ -634,9 +646,13 @@ export function createDevPanel(config: DevPanelConfig): DevPanelAPI {
             },
             {
               label: 'Kill Plant',
-              action: () => {
-                if (confirm('Kill plant?')) send(8, { type: 'dev_kill_plant' });
-              },
+              action: () =>
+                askConfirm({
+                  message: 'Kill plant?',
+                  detail: 'The plant is removed and the death card opens.',
+                  confirmLabel: 'Kill plant',
+                  onConfirm: () => send(8, { type: 'dev_kill_plant' }),
+                }),
               danger: true,
             },
           ]),
@@ -649,10 +665,14 @@ export function createDevPanel(config: DevPanelConfig): DevPanelAPI {
             },
             {
               label: 'Grant Mutation',
-              action: () => {
-                const mutationId = prompt('Mutation id');
-                if (mutationId) send(8, { type: 'dev_grant_mutation', mutationId });
-              },
+              action: () =>
+                askConfirm({
+                  message: 'Grant a mutation',
+                  detail: 'Type the mutation id to add it to this plant.',
+                  confirmLabel: 'Grant',
+                  field: { placeholder: 'mutation id' },
+                  onConfirm: (mutationId) => send(8, { type: 'dev_grant_mutation', mutationId }),
+                }),
             },
             {
               label: 'Clear Mutations',
@@ -663,6 +683,13 @@ export function createDevPanel(config: DevPanelConfig): DevPanelAPI {
         addSection(container, 'Uproot & Damage (T06)', [
           createButtonGroup('Damage', [
             { label: 'Tool Hit', action: () => send(8, { type: 'dev_damage_plant' }) },
+            {
+              // A tool hit takes a whole part off, which leaves nothing to scar.
+              // This is the same hit at a fraction of the damage, so the lesion
+              // path (health below full, part still alive) has a way to be seen.
+              label: 'Wound',
+              action: () => send(8, { type: 'dev_damage_plant', amount: 0.35 }),
+            },
             { label: 'Force Uproot', action: () => send(8, { type: 'dev_uproot_plant' }) },
             {
               label: 'Herbivore Swarm',
@@ -1039,9 +1066,13 @@ export function createDevPanel(config: DevPanelConfig): DevPanelAPI {
             { label: 'Force Save', action: () => send(8, { type: 'dev_force_save' }) },
             {
               label: 'Clear All',
-              action: () => {
-                if (confirm('Clear ALL persistence?')) send(8, { type: 'dev_clear_persistence' });
-              },
+              action: () =>
+                askConfirm({
+                  message: 'Clear ALL persistence?',
+                  detail: 'Every saved plant, ring and log row is deleted.',
+                  confirmLabel: 'Clear all',
+                  onConfirm: () => send(8, { type: 'dev_clear_persistence' }),
+                }),
               danger: true,
             },
           ]),
@@ -1050,11 +1081,13 @@ export function createDevPanel(config: DevPanelConfig): DevPanelAPI {
           createButtonGroup('Calendar', [
             {
               label: 'End Season',
-              action: () => {
-                if (confirm('End the season now? Every plant in the world dies.')) {
-                  send(8, { type: 'dev_end_season' });
-                }
-              },
+              action: () =>
+                askConfirm({
+                  message: 'End the season now?',
+                  detail: 'Every plant in the world dies at this boundary.',
+                  confirmLabel: 'End season',
+                  onConfirm: () => send(8, { type: 'dev_end_season' }),
+                }),
               danger: true,
             },
           ]),
@@ -1446,6 +1479,124 @@ export function createDevPanel(config: DevPanelConfig): DevPanelAPI {
     return btnGroup;
   }
 
+  // ===== QUESTIONS ASKED IN THE GAME =====
+  /**
+   * A yes/no question asked inside the game, not by the browser.
+   *
+   * `confirm()` and `prompt()` stop the page: no frames, no socket reads and no
+   * input until the browser dialog is dismissed, which reads as the whole game
+   * hanging. This panel asks about destroying things - killing the plant, ending
+   * the season, clearing every save - so it froze at the worst possible moment.
+   * The card below is ordinary DOM inside the desktop-style panel: nothing
+   * blocks, the world keeps running behind it, Escape backs out and Enter
+   * accepts.
+   */
+  interface AskInput {
+    message: string;
+    detail?: string;
+    confirmLabel?: string;
+    /** A text answer instead of a plain yes/no. An empty answer cancels. */
+    field?: { placeholder: string; value?: string };
+    onConfirm: (value: string) => void;
+  }
+
+  let askEl: HTMLElement | null = null;
+  let askKeyHandler: ((event: KeyboardEvent) => void) | null = null;
+
+  function closeAsk(): void {
+    askEl?.remove();
+    askEl = null;
+    if (askKeyHandler) {
+      document.removeEventListener('keydown', askKeyHandler, true);
+      askKeyHandler = null;
+    }
+  }
+
+  function askConfirm(input: AskInput): void {
+    closeAsk();
+    const card = document.createElement('div');
+    card.className = 'dp-ask';
+    card.setAttribute('role', 'alertdialog');
+    card.setAttribute('aria-label', input.message);
+    card.style.cssText = `
+      position:absolute;left:10px;right:10px;bottom:10px;z-index:20;
+      display:flex;flex-direction:column;gap:8px;padding:12px;
+      background:var(--bark-900);border:1px solid var(--palette-ember-500);
+      border-radius:8px;box-shadow:0 12px 32px rgba(0,0,0,0.7);
+    `;
+    const message = document.createElement('div');
+    message.textContent = input.message;
+    message.style.cssText = 'font-size:11px;font-weight:600;color:var(--bone-100);line-height:1.5';
+    card.appendChild(message);
+    if (input.detail) {
+      const detail = document.createElement('div');
+      detail.textContent = input.detail;
+      detail.style.cssText = 'font-size:11px;color:var(--bark-200);line-height:1.5';
+      card.appendChild(detail);
+    }
+    let field: HTMLInputElement | null = null;
+    if (input.field) {
+      field = document.createElement('input');
+      field.type = 'text';
+      field.placeholder = input.field.placeholder;
+      field.value = input.field.value ?? '';
+      field.style.cssText =
+        'background:var(--bark-800);border:1px solid var(--bark-600);color:var(--bone-100);padding:6px 10px;border-radius:4px;font-family:inherit;font-size:11px';
+      card.appendChild(field);
+    }
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;gap:6px;justify-content:flex-end';
+    const makeButton = (label: string, primary: boolean): HTMLButtonElement => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = label;
+      button.style.cssText = `
+        background:${primary ? 'var(--palette-ember-700)' : 'var(--bark-800)'};
+        border:1px solid ${primary ? 'var(--palette-ember-500)' : 'var(--bark-600)'};
+        color:${primary ? 'var(--palette-ember-100)' : 'var(--bone-100)'};
+        padding:6px 12px;border-radius:4px;cursor:pointer;font-family:inherit;font-size:11px;
+      `;
+      return button;
+    };
+    const cancel = makeButton('Cancel', false);
+    const accept = makeButton(input.confirmLabel ?? 'Confirm', true);
+    row.append(cancel, accept);
+    card.appendChild(row);
+
+    const answer = (): void => {
+      const value = field ? field.value.trim() : '';
+      // An empty answer to a question that wanted text is a cancel, exactly as
+      // an empty `prompt()` was: nothing is sent on a blank id.
+      closeAsk();
+      if (field && value === '') return;
+      input.onConfirm(value);
+    };
+    cancel.addEventListener('click', closeAsk);
+    accept.addEventListener('click', answer);
+    if (field) field.addEventListener('keydown', (event) => event.stopPropagation());
+
+    askKeyHandler = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        closeAsk();
+        return;
+      }
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        answer();
+      }
+    };
+    document.addEventListener('keydown', askKeyHandler, true);
+
+    // The card is bottom-anchored inside the panel, so the panel must be the
+    // containing block its absolute position resolves against.
+    panel.appendChild(card);
+    askEl = card;
+    (field ?? accept).focus();
+  }
+
   // ===== RENDER & EVENTS =====
   function renderTabs(): void {
     tabsEl.innerHTML = '';
@@ -1560,6 +1711,9 @@ export function createDevPanel(config: DevPanelConfig): DevPanelAPI {
   };
 
   document.addEventListener('keydown', (e) => {
+    // An open question answers Escape itself and marks the key handled; the
+    // panel must not also read that press as "close the panel".
+    if (e.defaultPrevented) return;
     if (e.key === 'Escape' && visible) hide();
   });
 
@@ -1579,6 +1733,7 @@ export function createDevPanel(config: DevPanelConfig): DevPanelAPI {
 
   function hide(): void {
     visible = false;
+    closeAsk();
     panel.style.display = 'none';
     document.body.style.overflow = '';
   }
@@ -1644,9 +1799,18 @@ export function createDevPanel(config: DevPanelConfig): DevPanelAPI {
     });
   }
 
-  // Reset config to defaults
-  async function resetToDefaults(): Promise<void> {
-    if (!confirm('Reset all dev config to defaults?')) return;
+  // Reset config to defaults. Asked in the game: the browser dialog froze the
+  // page, and a config sweep is exactly when a frozen canvas reads as a crash.
+  function resetToDefaults(): Promise<void> {
+    askConfirm({
+      message: 'Reset all dev config to defaults?',
+      confirmLabel: 'Reset',
+      onConfirm: () => void postConfigReset(),
+    });
+    return Promise.resolve();
+  }
+
+  async function postConfigReset(): Promise<void> {
     try {
       const response = await fetch(config.devConfigUrl, {
         method: 'POST',

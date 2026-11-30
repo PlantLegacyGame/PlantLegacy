@@ -1351,7 +1351,7 @@
         0,
         100
       ],
-      "notes": "Biomass level below which unpaid mutation upkeep stops taking tissue. Mutation upkeep never sheds a mutation and never kills the plant: an unpaid bill holds the plant at this floor until it earns again. Dropping a mutation is always the player's decision."
+      "notes": "Biomass level below which unpaid mutation upkeep stops taking tissue. Mutation upkeep never sheds a mutation and never kills the plant: an unpaid bill holds the plant at this floor until it earns again. Dropping a mutation is always the player's decision. It never vetoes a purchase the player chose: a mutation level may take the body below this floor, as long as the bill leaves tissue behind (C11)."
     },
     "oversize_decay": {
       "type": "object",

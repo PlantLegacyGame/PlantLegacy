@@ -34,7 +34,6 @@ export interface CelestialElevation {
   // the exposure grade). A third curve describing the same hour was a number to
   // keep in sync by hand, so it is gone rather than wired to a new consumer.
   /** Peaks at the horizon and fades by mid-morning. */
-
 }
 
 /**
@@ -294,6 +293,12 @@ export interface CelestialLightingTargets {
    */
   planetView?: boolean;
   /**
+   * Where the body is centred in orbit view. A directional light aims from its
+   * position toward its target, so lighting a planet that sits a radius below the
+   * world origin needs that centre, not the origin.
+   */
+  planetCentre?: THREE.Vector3;
+  /**
    * Ambient intensity for this frame: the smoothed baseline plus the lightning
    * flash. Composed by `stepAmbientLighting`, never accumulated into the value
    * the next frame smooths from.
@@ -447,6 +452,12 @@ export function stepAmbientLighting(params: {
 export function applyCelestialLighting(targets: CelestialLightingTargets): void {
   const { config: cfg, sunLight, skyMaterial, bodies, elevation } = targets;
   const orbit = targets.sunOrbitalDistance;
+  // Orbit view moves the beam's aim onto the planet's centre; the ground's light
+  // is aimed at the world origin it stands on, so put that back when we leave.
+  if (!targets.planetView && sunLight.target.position.lengthSq() > 0) {
+    sunLight.target.position.set(0, 0, 0);
+    sunLight.target.updateMatrixWorld();
+  }
   const { sunDir, moonDir } = bodies;
   const { sunElev } = elevation;
   // A storm dims the ambient, the fog and the sky colours; without this it left
@@ -459,7 +470,21 @@ export function applyCelestialLighting(targets: CelestialLightingTargets): void 
     // the moon at night put the light on the anti-solar side, so the planet's
     // night hemisphere was lit while its sunlit hemisphere went dark - day and
     // night disagreed with where the sun and moon actually were in the sky.
-    sunLight.position.copy(sunDir).multiplyScalar(orbit);
+    // The beam is aimed at the body it lights, not at the world origin.
+    //
+    // The planet is centred at planetCentre - a whole radius below the origin -
+    // while the light's target sat at the origin: the source went to sunDir x
+    // orbit from the origin and the beam ran toward the origin, which put the
+    // source inside the body's own bulk and lit the geometric night hemisphere
+    // from underneath. From orbit the disc had no terminator anywhere.
+    const centre = targets.planetCentre;
+    if (centre) {
+      sunLight.position.copy(centre).addScaledVector(sunDir, orbit);
+      sunLight.target.position.copy(centre);
+      sunLight.target.updateMatrixWorld();
+    } else {
+      sunLight.position.copy(sunDir).multiplyScalar(orbit);
+    }
     const spaceColor = gradeSunColor(sunElev, cfg, scratchSunColor);
     sunLight.color.copy(spaceColor);
     sunLight.intensity = Math.max(0.05, cfg.sunIntensityDay * weatherLight);

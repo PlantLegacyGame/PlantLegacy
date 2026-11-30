@@ -28,6 +28,19 @@ export interface SurfaceNetGrid {
   counts: readonly [number, number, number];
   /** Negative inside the solid, positive outside, in metres. */
   sdf: (x: number, y: number, z: number) => number;
+  /**
+   * Cell indices whose quads this call may emit, inclusive, per axis.
+   *
+   * A chunk meshes a one-cell halo either side and hands its own range here: a
+   * quad belongs to the chunk that owns the cell on its edge's axis, so no quad
+   * is emitted twice and the neighbouring chunk computes the same halo vertices
+   * for the shared border. Omitted means the whole grid.
+   */
+  edgeRange?: Readonly<{
+    x?: readonly [number, number];
+    y?: readonly [number, number];
+    z?: readonly [number, number];
+  }>;
 }
 
 export interface SurfaceNetMesh {
@@ -169,9 +182,13 @@ export function surfaceNets(grid: SurfaceNetGrid): SurfaceNetMesh {
     quads += 1;
   };
 
+  const rangeX = grid.edgeRange?.x;
+  const rangeY = grid.edgeRange?.y;
+  const rangeZ = grid.edgeRange?.z;
   // An edge along x is surrounded by four cells in the y-z plane. The cycle
   // (y-1,z-1) -> (y,z-1) -> (y,z) -> (y-1,z) winds towards +x.
   for (let i = 0; i < cellsX; i += 1) {
+    if (rangeX && (i < rangeX[0] || i > rangeX[1])) continue;
     for (let j = 1; j < cellsY; j += 1) {
       for (let k = 1; k < cellsZ; k += 1) {
         const low = samples[sampleAt(i, j, k)];
@@ -192,6 +209,7 @@ export function surfaceNets(grid: SurfaceNetGrid): SurfaceNetMesh {
   // -y, so a solid sample under the edge (normal +y) needs it reversed.
   for (let i = 1; i < cellsX; i += 1) {
     for (let j = 0; j < cellsY; j += 1) {
+      if (rangeY && (j < rangeY[0] || j > rangeY[1])) continue;
       for (let k = 1; k < cellsZ; k += 1) {
         const low = samples[sampleAt(i, j, k)];
         const high = samples[sampleAt(i, j + 1, k)];
@@ -211,6 +229,7 @@ export function surfaceNets(grid: SurfaceNetGrid): SurfaceNetMesh {
   for (let i = 1; i < cellsX; i += 1) {
     for (let j = 1; j < cellsY; j += 1) {
       for (let k = 0; k < cellsZ; k += 1) {
+        if (rangeZ && (k < rangeZ[0] || k > rangeZ[1])) continue;
         const low = samples[sampleAt(i, j, k)];
         const high = samples[sampleAt(i, j, k + 1)];
         if (low < 0 === high < 0) continue;

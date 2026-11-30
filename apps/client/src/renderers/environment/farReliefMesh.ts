@@ -14,11 +14,22 @@ import * as THREE from 'three';
 import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 
 /**
- * Three's icosphere detail is a *linear* subdivision, not 4^detail: detail 64
- * is 20 x 65^2 = 84,500 faces, about 1.5 km per triangle on a 100 km body.
- * Detail 6 was only 980 faces - six-kilometre blobs, not a surface.
+ * Three's icosphere detail is a *linear* subdivision, not 4^detail: detail 96
+ * is 20 x 97^2 = 188,180 faces, about a kilometre per triangle on a 100 km
+ * body. Detail 6 was only 980 faces - six-kilometre blobs, not a surface.
+ *
+ * 64 (84,500 faces, 1.5 km per triangle) was what the ground under a
+ * kilometre-high eye was made of: a few flat facets carrying the whole near
+ * field, with the soil shader's metre-scale structure faded out past 90 m and
+ * nothing left but the kilometre-scale provinces to shade them. Measured in the
+ * client (2026-11-28): 64 builds in 322 ms, 96 in 460 ms, so the finer globe
+ * costs 138 ms once, at world construction, and 52k more vertices. **128 is what
+ * ships** (`FAR_RELIEF_DETAIL` below): 332,820 faces, roughly another 300 ms of
+ * start-up over 96, for a third less facet again. That is the trade this build
+ * makes; if a start-up stutter ever matters more than facets, the detail is the
+ * one lever and nothing else in the far field has to change.
  */
-export const FAR_RELIEF_DETAIL = 64;
+export const FAR_RELIEF_DETAIL = 128;
 
 export interface FarReliefOptions {
   radiusM: number;

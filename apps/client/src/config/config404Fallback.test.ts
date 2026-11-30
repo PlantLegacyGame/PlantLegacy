@@ -60,7 +60,7 @@ describe('a config loader that meets a 404', () => {
   it('draws render settings from its fallback', async () => {
     const config = await loadRenderConfig(ORIGIN);
     assert.equal(config.targetFps, 60);
-    assert.equal(config.cameraMaxDistance, 200);
+    assert.equal(config.cameraMaxDistance, 2000);
     assert.equal(config.planetRadiusM, 100000);
   });
 
@@ -125,7 +125,7 @@ describe('a config loader that meets a 404', () => {
   });
 
   it('keeps a 60 minute day', async () => {
-    assert.deepEqual(await loadDayNightConfig(ORIGIN), { cycleLengthS: 3600, dayFraction: 0.5 });
+    assert.deepEqual(await loadDayNightConfig(ORIGIN), { cycleLengthS: 3600, dayFraction: 0.66 });
   });
 
   it('keeps the resource tile ranges', async () => {
@@ -174,7 +174,7 @@ describe('a config loader that meets a 404', () => {
     const before = getPlantRendererConfig();
     const config = await loadPlantRendererConfig(ORIGIN);
     assert.deepEqual(config, before);
-    assert.equal(config.maxNodesPerPlant, 1000);
+    assert.equal(config.maxNodesPerPlant, 2000);
   });
 
   it('leaves the growth geometry at its shared defaults', async () => {

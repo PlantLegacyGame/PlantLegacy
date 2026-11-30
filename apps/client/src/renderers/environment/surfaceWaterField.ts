@@ -246,8 +246,12 @@ export function createSurfaceWaterField(
    * pools where they are instead of draining them at the player's heels.
    */
   const recentre = (anchorX: number, anchorZ: number): void => {
-    const nextOriginX = anchorX - extentM;
-    const nextOriginZ = anchorZ - extentM;
+    // The origin is snapped to the cell grid, so the world-to-cell mapping the
+    // copy below relies on is exact. Unsnapped, every recentre rounded each cell
+    // the same way and the water walked one cell per recentre - a steady crawl of
+    // every puddle in the direction the eye was moving.
+    const nextOriginX = Math.floor((anchorX - extentM) / cellSizeM) * cellSizeM;
+    const nextOriginZ = Math.floor((anchorZ - extentM) / cellSizeM) * cellSizeM;
     const previousX = originX;
     const previousZ = originZ;
     const hadPrevious = Number.isFinite(previousX) && Number.isFinite(previousZ);
@@ -361,9 +365,17 @@ export function createSurfaceWaterField(
     },
     update(dt, anchorX, anchorZ, falling) {
       if (!Number.isFinite(anchorX) || !Number.isFinite(anchorZ)) return;
+      // Measured from the field's centre, not from its lower-left corner.
+      //
+      // The origin is `anchor - extent`, so the distance from the anchor to the
+      // origin is `extent * sqrt(2)` for ever: the test was always true, and the
+      // field recentred on every update. Each recentre copied the water cell by
+      // cell through a fractional origin, so the whole surface slid with the
+      // camera - puddles that moved when the movement keys did. The anchor only
+      // has to stay inside the middle half of the field.
       if (
         !Number.isFinite(originX) ||
-        Math.hypot(anchorX - originX, anchorZ - originZ) > extentM * 0.5
+        Math.hypot(anchorX - (originX + extentM), anchorZ - (originZ + extentM)) > extentM * 0.5
       ) {
         recentre(anchorX, anchorZ);
       }

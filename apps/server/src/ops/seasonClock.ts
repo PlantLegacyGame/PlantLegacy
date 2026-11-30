@@ -125,11 +125,13 @@ export function seasonUpdatePayload(
   tick: number,
   tickRateHz: number,
   calamity = false,
+  threat?: SeasonUpdatePayload['threat'],
 ): SeasonUpdatePayload {
   return {
     season: clock.season,
     remainingSeconds: Math.max(0, Math.round(seasonRemainingSeconds(clock, tick, tickRateHz))),
     lengthTicks: clock.lengthTicks,
     calamity,
+    ...(threat ? { threat } : {}),
   };
 }

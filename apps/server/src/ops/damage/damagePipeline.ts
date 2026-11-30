@@ -103,6 +103,14 @@ export interface DamagePipelineOptions {
   lightningRadiusM: number;
   /** Seeded RNG in tests; `Math.random` in the game. */
   random?: () => number;
+  /**
+   * A stream keyed by the event that needs a number, when the game supplies one.
+   *
+   * `random` is one sequence, so a strike's position depends on how many drops,
+   * swarms and fragment rolls happened before it. Keying by source and tick makes
+   * the same weather tick produce the same bolt whatever else the world did.
+   */
+  randomFor?: (salt: string, ...parts: (string | number)[]) => () => number;
   /** Injectable clock so drop expiry can be tested without waiting. */
   now?: () => number;
   log?: {
@@ -128,6 +136,8 @@ const SATURATING_STATES: ReadonlySet<WeatherStateName> = new Set(['thunderstorm_
 export class DamagePipeline {
   private readonly options: DamagePipelineOptions;
   private readonly random: () => number;
+  /** Keyed stream factory, or one shared stream when the game supplies none. */
+  private readonly keyed: (salt: string, ...parts: (string | number)[]) => () => number;
   private readonly records = new Map<string, DamageRecord[]>();
   /** Unhealed structural damage per plant, in biomass points. */
   private readonly damageMemory = new Map<string, number>();
@@ -174,6 +184,7 @@ export class DamagePipeline {
   constructor(options: DamagePipelineOptions) {
     this.options = options;
     this.random = options.random ?? Math.random;
+    this.keyed = options.randomFor ?? (() => this.random);
     this.nextSwarmTick = Math.max(
       1,
       Math.round(options.damage.herbivoreSwarmIntervalS * options.tickRateHz),
@@ -679,6 +690,14 @@ export class DamagePipeline {
     });
   }
 
+  /** Lay wear on the ground under the dragged body, if it is over the grid. */
+  private wearUnderBody(plant: Plant, state: NonNullable<Plant['uproot']>, amount: number): void {
+    if (!(amount > 0)) return;
+    const root = plant.rootNodeId ? plant.nodes.get(plant.rootNodeId) : undefined;
+    if (!root) return;
+    this.options.resourceWorld.applyWear(root.x + state.offsetX, root.z + state.offsetZ, amount);
+  }
+
   private updateUprootedPlant(plant: Plant, dt: number, tick: number): void {
     const state = plant.uproot;
     if (!state) return;
@@ -703,9 +722,18 @@ export class DamagePipeline {
         const mutationMultiplier =
           this.options.plantWorld.getMutationEffects(plant).rerootSpeedMultiplier ?? 1;
         const speed = this.options.uproot.rerootCrawlSpeedMps * mutationMultiplier;
-        state.offsetX += state.crawlX * speed * dt;
-        state.offsetZ += state.crawlZ * speed * dt;
+        const stepX = state.crawlX * speed * dt;
+        const stepZ = state.crawlZ * speed * dt;
+        state.offsetX += stepX;
+        state.offsetZ += stepZ;
         state.phase = 'rerooting';
+        // A dragged plant scuffs the ground it crosses, which is the one traffic
+        // source that leaves a path instead of a point (ADR-091).
+        this.wearUnderBody(
+          plant,
+          state,
+          Math.hypot(stepX, stepZ) * this.options.uproot.wearPerMetreCrawled,
+        );
       }
     }
 
@@ -741,6 +769,9 @@ export class DamagePipeline {
       if (result.impactSpeed > 0) {
         const landingDamage = impactDamage(result.impactSpeed, this.options.tumbling);
         if (landingDamage > 0) this.applyDamage(plant.id, landingDamage, 'terrain', tick);
+        // The landing is where the body met the ground, so that is where the
+        // wear goes, whether or not it hurt.
+        this.wearUnderBody(plant, state, this.options.uproot.wearPerImpact);
         if (!this.options.plantWorld.getPlant(plant.id)) return;
       }
       if (result.settled && this.options.plantWorld.getPlant(plant.id)) {
@@ -934,8 +965,9 @@ export class DamagePipeline {
       if (!this.options.damage.herbivoreSwarmAutoEnabled) return;
       if (tick >= this.nextSwarmTick) {
         const spread = this.options.damage.herbivoreSwarmSpreadM;
-        const x = (this.random() * 2 - 1) * spread;
-        const z = (this.random() * 2 - 1) * spread;
+        const roll = this.keyed('swarm:place', tick);
+        const x = (roll() * 2 - 1) * spread;
+        const z = (roll() * 2 - 1) * spread;
         this.forceSwarm(x, z, tick);
       }
       return;
@@ -983,12 +1015,18 @@ export class DamagePipeline {
   private updateLightning(dt: number, tick: number, weather: WeatherStateName): void {
     if (weather !== 'thunderstorm_active') return;
     const perSecond = this.options.lightningFrequencyPerMinute / 60;
-    if (this.random() >= perSecond * dt) return;
+    if (this.keyed('lightning:check', tick)() >= perSecond * dt) return;
     // Strike near a real plant when one exists, so the bolt is a hazard rather
     // than scenery; with no plants in the world nothing is hit.
     const plants = this.options.plantWorld.getAllPlants();
     if (plants.length === 0) return;
-    const target = plants[Math.min(plants.length - 1, Math.floor(this.random() * plants.length))];
+    const target =
+      plants[
+        Math.min(
+          plants.length - 1,
+          Math.floor(this.keyed('lightning:target', tick)() * plants.length),
+        )
+      ];
     const root = target.rootNodeId ? target.nodes.get(target.rootNodeId) : undefined;
     if (!root) return;
     // Where inside the storm cell the bolt lands. It always used to land on the
@@ -998,11 +1036,12 @@ export class DamagePipeline {
     // it lands nearby, sometimes on the plant and sometimes in the field beside
     // it - and everything inside the radius of *where it landed* takes the hit.
     const strikeRadius = this.options.lightningRadiusM;
-    const strikeAngle = this.random() * Math.PI * 2;
+    const place = this.keyed('lightning:place', tick);
+    const strikeAngle = place() * Math.PI * 2;
     // Five damage radii of storm cell, squared so most bolts still fall near the
     // plant without the hit being a certainty: roughly two strikes in five land
     // close enough to hurt it, and the rest are weather in the field.
-    const strikeDistance = strikeRadius * (0.15 + 5 * this.random() ** 2);
+    const strikeDistance = strikeRadius * (0.15 + 5 * place() ** 2);
     const strikeX = root.x + Math.cos(strikeAngle) * strikeDistance;
     const strikeZ = root.z + Math.sin(strikeAngle) * strikeDistance;
     // Everything inside the radius of *where it landed* takes the hit, and the

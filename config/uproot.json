@@ -115,6 +115,18 @@
       "range": [0, 2],
       "notes": "How far the root plate is lifted clear of the soil when the plant comes up, so the roots are visible."
     },
+    "wear_per_metre_crawled": {
+      "type": "number",
+      "value": 0.02,
+      "range": [0, 1],
+      "notes": "Ground wear per metre of reroot crawl (ADR-091). A dragged plant scuffs the ground it crosses, which is the one traffic source that leaves a path rather than a point."
+    },
+    "wear_per_impact": {
+      "type": "number",
+      "value": 0.15,
+      "range": [0, 1],
+      "notes": "Ground wear where the body lands on each tumble impact, in the same 0..1 units as the soil's wear, so a few bounces read as a scuff and a long tumble as bare ground."
+    },
     "uproot_tilt_degrees": {
       "type": "number",
       "value": 72,

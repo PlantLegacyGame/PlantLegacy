@@ -6,6 +6,8 @@
  * array; the fallback is only for a client that cannot read the config at all.
  */
 
+import { fetchConfigDocument } from './configSource.ts';
+
 export interface EmoteDefinitionConfig {
   id: string;
   label: string;
@@ -57,7 +59,7 @@ export function normalizeEmoteDefinitions(raw: unknown): EmoteDefinitionConfig[]
 
 export async function loadEmotesConfig(serverOrigin: string): Promise<EmoteDefinitionConfig[]> {
   try {
-    const response = await fetch(`${serverOrigin}/config/emotes`, { cache: 'no-store' });
+    const response = await fetchConfigDocument(serverOrigin, '/config/emotes');
     if (response.ok) {
       const data = (await response.json()) as { emote_definitions?: unknown };
       const definitions = normalizeEmoteDefinitions(data.emote_definitions);

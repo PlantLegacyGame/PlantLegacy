@@ -7,6 +7,7 @@
  * installs the result with `configureMutationVisuals`.
  */
 import type { MutationVisualCaps, MutationVisualStyle } from '../renderers/plant/mutations.ts';
+import { fetchConfigDocument } from './configSource.ts';
 
 export interface MutationVisualsConfigFile {
   styles: MutationVisualStyle[];
@@ -94,7 +95,7 @@ export async function loadMutationVisualsConfig(
 ): Promise<MutationVisualsConfigFile> {
   const empty: MutationVisualsConfigFile = { styles: [], caps: {} };
   try {
-    const response = await fetch(`${serverOrigin}/config/mutation_visuals`, { cache: 'no-store' });
+    const response = await fetchConfigDocument(serverOrigin, '/config/mutation_visuals');
     if (!response.ok) return empty;
     const data = (await response.json()) as Record<string, unknown>;
     return parseMutationVisuals(data);

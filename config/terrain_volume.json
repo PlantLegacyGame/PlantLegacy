@@ -1,11 +1,11 @@
 {
   "_meta": {
     "system": "terrain_volume",
-    "version": "0.1.0",
+    "version": "0.2.0",
     "schema": "extended-1",
     "owner_task": "T56",
     "status": "active",
-    "notes": "T56 first slice: one authored region of real 3D terrain - a rock arch with an underside and an overhang, generated from a signed-distance field and meshed by surface nets. Covers the region only; planet-wide chunks, streaming, root tunneling and the Root Sight cavity are later slices. The T25 height field remains the surface truth underneath."
+    "notes": "T56: real 3D terrain from a signed-distance field, meshed by surface nets. Slice 1 is one authored region - a rock arch with an underside and an overhang. Slice 3 is the crust block under the player: the ground as a body with a top, walls and a floor, so an eye under the surface is inside earth rather than behind a sheet. Planet-wide chunks, streaming, root tunneling and the Root Sight cavity are later slices; the T25 height field remains the surface truth underneath."
   },
   "values": {
     "enabled": {
@@ -35,7 +35,7 @@
       "type": "number",
       "value": 1.2,
       "range": [0.2, 5],
-      "notes": "Air sampled round the solid on every side. Surface nets needs a closed ring of outside samples or the mesh ends open at the grid boundary."
+      "notes": "Air sampled round the solid on every side, shared by the arch and the crust block. Surface nets needs a closed ring of outside samples or the mesh ends open at the grid boundary."
     },
     "leg_depth_m": {
       "type": "number",
@@ -83,7 +83,36 @@
       "type": "number",
       "value": 0.45,
       "range": [0.1, 4],
-      "notes": "Vertical spacing of the rock's beds. Each vertex's bed fraction is the material the mesher carries into the renderer."
+      "notes": "Vertical spacing of the rock's beds. Each vertex's bed fraction is the material the mesher carries into the renderer, and the crust block reuses it."
+    },
+    "crust_enabled": {
+      "type": "boolean",
+      "value": true,
+      "notes": "Draw the crust block under the player: the ground as a body with a top, walls and a floor. Off leaves an eye under the surface with the skin and the earth slab again."
+    },
+    "crust_cell_m": {
+      "type": "number",
+      "value": 0.6,
+      "range": [0.1, 2],
+      "notes": "Grid step of the crust block's field. Half a metre keeps a 30 m block at about 3 700 terrain samples and 10 000 faces, built once; finer cells cost terrain samples, which is the whole build (see T56 section 2)."
+    },
+    "crust_extent_m": {
+      "type": "number",
+      "value": 30.0,
+      "range": [4, 120],
+      "notes": "Full width of the streamed crust footprint, centred on the eye. The body is cut into chunks a quarter of this wide and kept within half of it, so the earth under the player is real wherever the eye goes."
+    },
+    "crust_depth_m": {
+      "type": "number",
+      "value": 6.0,
+      "range": [0.5, 40],
+      "notes": "How far the block continues below the drawn surface. Six metres holds a burrowed eye and still builds in one go; the block's floor is a real surface, not a cut."
+    },
+    "crust_skin_m": {
+      "type": "number",
+      "value": 0.35,
+      "range": [0.0, 2],
+      "notes": "How far the block's top sits under the drawn sheet, so the opaque surface stays in front from above. The builder never goes shallower than half a cell plus a centimetre, or surface nets could poke the block's top through the grass."
     }
   }
 }

@@ -324,14 +324,29 @@ const WATER_FRAGMENT_SHADER = /* glsl */ `
       // to run out of reach. The play-area dome has no bed of its own, so it
       // still reads the local ground grid underneath it.
       waterColumn = uOceanVertexDepth > 0.5 ? max(0.0, vWaterDepth) : uOceanDepthM;
-      if (uOceanVertexDepth < 0.5 && uGroundHeightAvailable > 0.5) {
+      // The bed is tested **per fragment** on whichever ocean surface has one,
+      // including the planet sea. Its sphere can only carry one column per
+      // vertex and the vertices are 1.2 km apart, so a baked column is a flat
+      // answer across a whole facet: the play area - a square 1.2 km across - was
+      // covered by thin water whatever the ground said, which is the pale
+      // rectangle that survived the dry floor. The bed texture is ten-metre
+      // texels, so here the waterline is the ground's own.
+      if (uGroundHeightAvailable > 0.5) {
         vec2 seaUV = (vWaterWorld.xz - uGroundHeightOrigin) / uGroundHeightSize;
         if (seaUV.x >= 0.0 && seaUV.x <= 1.0 && seaUV.y >= 0.0 && seaUV.y <= 1.0) {
           float bedY =
             uGroundHeightRange.x + texture2D(uGroundHeight, seaUV).r * uGroundHeightRange.y;
-          waterColumn = max(0.0, vWaterWorld.y - bedY);
+          // The coarser of the two wins: the rest of the body has no bed texture
+          // and keeps its vertex column, and where both speak the shallower
+          // answer is the one that cannot flood ground.
+          waterColumn = min(waterColumn, max(0.0, vWaterWorld.y - bedY));
         }
       }
+      // A column of nothing is not water. The edge fade turns a shallow column
+      // into transparent pixels, not into no pixels, and at 96 % opacity a sheet
+      // of zero-depth sea still reads as a pale one - which is what stayed on
+      // screen as a rectangle over dry ground after every bed test said dry.
+      if (waterColumn <= 0.0) discard;
     } else {
       // A cell with no water in it has nothing to draw. Discarding here rather
       // than moving the geometry leaves the sheet level and keeps its triangles

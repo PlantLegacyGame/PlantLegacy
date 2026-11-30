@@ -58,6 +58,24 @@ export function hash01(id: string, salt: string): number {
 }
 
 /**
+ * A random stream keyed by what asked for the number, not by when it was asked.
+ *
+ * `mulberry32` is deterministic only if every caller draws in the same order, so
+ * a new consumer upstream, or a map that iterates in a different order, shifts
+ * every later value in the world. Drawing from a hash of the seed plus the parts
+ * that identify the event makes the value a function of the event instead: the
+ * same seed, plant and tick give the same roll whatever happened first.
+ */
+export function rngFor(seed: number, ...parts: readonly (string | number)[]): () => number {
+  return mulberry32(hash32(`${seed >>> 0}:${parts.join(':')}`));
+}
+
+/** One keyed value in [0, 1), without keeping the generator. */
+export function randomFor(seed: number, ...parts: readonly (string | number)[]): number {
+  return rngFor(seed, ...parts)();
+}
+
+/**
  * Mulberry32 PRNG: fast, good quality, seedable.
  * Returns a function that produces deterministic [0, 1) floats.
  */

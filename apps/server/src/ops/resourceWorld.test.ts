@@ -13,12 +13,34 @@ if (!configs.ok) throw new Error('config load failed');
 
 const resourcesConfig = loadResourcesConfig(configs.configs);
 
+/**
+ * A 1 m, 256-tile fixture over -128..128.
+ *
+ * Pinned rather than read from `config/resources.json`: these suites are about
+ * the addressing and coverage maths, and a shipped resolution change (2026-11-28:
+ * 5 m over the whole 620 m disc) must not rewrite what they measure. The shipped
+ * values are exercised by `makeDiscWorld` below.
+ */
 function makeWorld(): ResourceWorld {
-  return new ResourceWorld(resourcesConfig, {
-    minX: -128,
-    maxX: 128,
-    minZ: -128,
-    maxZ: 128,
+  return new ResourceWorld(
+    { ...resourcesConfig, tileSize: 1, gridWidth: 256, gridHeight: 256 },
+    {
+      minX: -128,
+      maxX: 128,
+      minZ: -128,
+      maxZ: 128,
+    },
+  );
+}
+
+/** The same bounds `main.ts` gives the live grid: the full 620 m play disc. */
+function makeDiscWorld(overrides: Partial<typeof resourcesConfig> = {}): ResourceWorld {
+  const config = { ...resourcesConfig, ...overrides };
+  return new ResourceWorld(config, {
+    minX: -620,
+    maxX: 620,
+    minZ: -620,
+    maxZ: 620,
   });
 }
 
@@ -231,9 +253,9 @@ describe('ResourceWorld', () => {
   it('getTileResourcesAt returns null outside grid', () => {
     const world = makeWorld();
     assert.strictEqual(world.getTileResourcesAt(-1, 0), null);
-    assert.strictEqual(world.getTileResourcesAt(resourcesConfig.gridWidth, 0), null);
+    assert.strictEqual(world.getTileResourcesAt(world.getWidth(), 0), null);
     assert.strictEqual(world.getTileResourcesAt(0, -1), null);
-    assert.strictEqual(world.getTileResourcesAt(0, resourcesConfig.gridHeight), null);
+    assert.strictEqual(world.getTileResourcesAt(0, world.getHeight()), null);
   });
 
   it('maps world coordinates to the containing tile', () => {
@@ -502,5 +524,331 @@ describe('setTileResources', () => {
     assert.equal(world.setTileResources(-1, 0, { moisture: 0.5 }), false);
     assert.equal(world.setTileResources(0, world.getHeight(), { moisture: 0.5 }), false);
     assert.equal(world.setTileResources(999999, -999999, { moisture: 0.5 }), false);
+  });
+});
+
+/**
+ * Coverage and conservation (2026-11-28).
+ *
+ * The grid used to be 256 m across while the play disc was 1240 m, so most of the
+ * playable surface read and deposited into a boundary tile. These tests pin the
+ * two properties that make the soil a soil: every point a plant can stand on owns
+ * a tile, and the stores that can be moved are accounted for when they are lost.
+ */
+describe('soil coverage', () => {
+  it('spans the whole play disc at the configured cell size', () => {
+    const world = makeDiscWorld();
+    assert.equal(world.getWidth(), 248);
+    assert.equal(world.getTileSize(), 5);
+    assert.equal(world.getWidth() * world.getTileSize(), 1240, 'the disc is 2 x 620 m wide');
+    // A point 610 m out is an interior tile, not the clamped last one.
+    for (const x of [-610, 0, 610]) {
+      const coords = world.getTileCoordinates(x, 0);
+      assert.ok(
+        coords.tileX > 0 && coords.tileX < world.getWidth() - 1,
+        `x=${x} resolved to the edge tile ${coords.tileX}`,
+      );
+    }
+  });
+
+  it('a plant at the disc rim owns its own tile, not the boundary one', () => {
+    const world = makeDiscWorld();
+    const rim = world.getTileCoordinates(600, 0);
+    const centre = world.getTileCoordinates(0, 0);
+    assert.notDeepEqual(rim, centre);
+
+    world.setTileResources(rim.tileX, rim.tileZ, { minerals: 1 });
+    world.setTileResources(centre.tileX, centre.tileZ, { minerals: 1 });
+    world.depositMinerals(600, 0, 10);
+
+    assert.equal(world.getTileResourcesAt(rim.tileX, rim.tileZ)?.minerals, 11);
+    assert.equal(
+      world.getTileResourcesAt(centre.tileX, centre.tileZ)?.minerals,
+      1,
+      'a death at the rim must not pay the centre tile',
+    );
+  });
+});
+
+describe('conservation', () => {
+  it('counts the mineral overflow the clamp discards', () => {
+    const world = makeDiscWorld();
+    const tile = world.getTileCoordinates(0, 0);
+    const held = world.getTileResourcesAt(tile.tileX, tile.tileZ)?.minerals ?? 0;
+    const headroom = resourcesConfig.maxMinerals - held;
+    const before = world.getTileTotals();
+
+    world.depositMinerals(0, 0, headroom + 25);
+
+    const after = world.getTileTotals();
+    assert.equal(after.minerals - before.minerals, headroom, 'the tile fills to its cap');
+    assert.equal(
+      after.mineralsDiscarded - before.mineralsDiscarded,
+      25,
+      'what did not fit is counted, not silently dropped',
+    );
+  });
+
+  it('moves groundwater between cells without creating or losing water', () => {
+    // Only the flow pass is live: rain, evaporation, percolation, capillary rise
+    // and root uptake are the passes that legitimately add or remove water, and
+    // this test is about the solver, not about them.
+    const world = makeDiscWorld({
+      rainGainPerS: 0,
+      evaporationPerS: 0,
+      groundwaterPercolationRate: 0,
+      groundwaterCapillaryRisePerS: 0,
+      groundwaterFlowPerS: 1,
+    });
+    // One full cell on a slope: the table is higher than its neighbours'.
+    world.setSurfaceHeightProvider((x) => (x > 0 ? 0 : 6));
+    const cell = world.getTileCoordinates(0, 0);
+    world.setTileResources(cell.tileX, cell.tileZ, { groundwater: 400 });
+
+    const before = world.getTileTotals();
+    for (let step = 0; step < 40; step += 1) world.step(0.25, new Map(), 0, 1, 0.5);
+    const after = world.getTileTotals();
+
+    assert.ok(after.groundwater > 0, 'the water must have moved somewhere');
+    assert.ok(
+      Math.abs(after.groundwater + after.moisture - (before.groundwater + before.moisture)) <
+        before.groundwater * 1e-9,
+      `soil water must be conserved across flow: ${before.groundwater} -> ${after.groundwater} (moisture ${before.moisture} -> ${after.moisture})`,
+    );
+  });
+});
+
+/**
+ * Wear (2026-11-28): the ground remembers being crossed, and that memory is read
+ * by the water solver rather than only drawn.
+ */
+describe('ground wear', () => {
+  it('sheds a shower instead of soaking it', () => {
+    const tune = { rainGainPerS: 20, evaporationPerS: 0, wearRunoffMax: 1 };
+    const bare = makeDiscWorld(tune);
+    const worn = makeDiscWorld(tune);
+
+    for (const world of [bare, worn]) {
+      const tile = world.getTileCoordinates(0, 0);
+      world.setTileResources(tile.tileX, tile.tileZ, { moisture: 0 });
+    }
+    worn.applyWear(0, 0, 1);
+
+    bare.step(0.25, new Map(), 20, 1, 0.5);
+    worn.step(0.25, new Map(), 20, 1, 0.5);
+
+    const bareMoisture = bare.getTileResources(0, 0).moisture;
+    const wornMoisture = worn.getTileResources(0, 0).moisture;
+    assert.ok(bareMoisture > 0, 'the control tile must have taken water');
+    assert.ok(
+      wornMoisture < bareMoisture,
+      `a worn tile must accept less rain: bare ${bareMoisture}, worn ${wornMoisture}`,
+    );
+  });
+
+  it('caps at bare ground and fades on its own', () => {
+    const world = makeDiscWorld({
+      wearDecayPerS: 0.01,
+      wearRainDecayMultiplier: 1,
+      rainGainPerS: 0,
+      evaporationPerS: 0,
+    });
+    assert.equal(world.getTileResources(0, 0).wear ?? 0, 0);
+    world.applyWear(0, 0, 0.7);
+    world.applyWear(0, 0, 0.7);
+    assert.equal(world.getTileResources(0, 0).wear, 1, 'wear is a fraction, not a counter');
+
+    world.step(0.25, new Map(), 0, 1, 0.5);
+    const after = world.getTileResources(0, 0).wear ?? 0;
+    assert.ok(after > 0 && after < 1, `one soil step must take some wear, got ${after}`);
+  });
+
+  it('reports wear with the tile and only where something crossed', () => {
+    const world = makeDiscWorld();
+    const untouched = world.getTileResources(0, 0);
+    assert.equal(untouched.wear ?? 0, 0);
+    world.applyWear(0, 0, 0.25);
+    assert.equal(world.getTileResources(0, 0).wear, 0.25);
+  });
+});
+
+/**
+ * The fine layer under a plant (ADR-090). It is driven by `step`: the chunks
+ * sleep for the coarse pass and wake again on the plants that were stepped.
+ */
+describe('fine soil under a stepped plant', () => {
+  const still = { rainGainPerS: 0, evaporationPerS: 0 } as const;
+
+  it('wakes the chunk under a plant and conserves the totals', () => {
+    const world = makeDiscWorld(still);
+    const before = world.getTileTotals();
+    const plant = makePlant('p', [makeNode('r', 'root', 1, 1)]);
+
+    world.step(0.25, new Map([['p', plant]]), 0, 1, 0.5);
+
+    assert.ok(world.getFineSoilStats().awake >= 1, 'a chunk is awake under the plant');
+    const after = world.getTileTotals();
+    assert.equal(after.moisture, before.moisture, 'awake stores are still counted');
+    assert.equal(after.minerals, before.minerals);
+  });
+
+  it('reports the cell, not the tile, so a plant standing in water is not told it is dry', () => {
+    const world = makeDiscWorld(still);
+    const plant = makePlant('p', [makeNode('r', 'root', 1, 1)]);
+    world.setTileResources(0, 0, { moisture: 60 });
+    world.step(0.25, new Map([['p', plant]]), 0, 1, 0.5);
+    assert.ok(world.getFineSoilStats().awake > 0, 'the chunk is awake over the water');
+
+    // A fine tile holds a twenty-fifth of the cell. A point read that returned it
+    // would miss every threshold calibrated to a cell (reroot 18, detachment 22),
+    // so the read is the cell and the split only orders the draining.
+    const read = world.getTileResources(1, 1).moisture;
+    assert.ok(read > 50, `a cell read is the cell, not its share: ${read}`);
+  });
+
+  it('lets a root drain the whole cell while the chunk is awake', () => {
+    const world = makeDiscWorld(still);
+    const plant = makePlant('p', [makeNode('r', 'root', 1, 1)]);
+    world.setTileResources(0, 0, { moisture: 10 });
+    world.step(0.25, new Map([['p', plant]]), 0, 1, 0.5);
+
+    // Before the chunk spread the take, this returned one tile's share (0.4 of a
+    // cell holding 10): the plant starved in water.
+    const taken = world.takeFromTile(1, 1, 10, 0);
+    assert.ok(taken.water > 5, `the root reaches its cell, not one tile: ${taken.water}`);
+  });
+
+  it('returns the cell when the plant steps out of the chunk', () => {
+    const world = makeDiscWorld(still);
+    const before = world.getTileTotals();
+    const here = makePlant('p', [makeNode('r', 'root', 1, 1)]);
+    world.step(0.25, new Map([['p', here]]), 0, 1, 0.5);
+
+    const away = makePlant('p', [makeNode('r', 'root', 200, 200)]);
+    world.step(0.25, new Map([['p', away]]), 0, 1, 0.5);
+
+    assert.equal(world.getFineSoilStats().awake, 1, 'only the new chunk stays awake');
+    assert.equal(world.getFineSoilStats().sleeps, 1);
+    const after = world.getTileTotals();
+    assert.equal(after.moisture, before.moisture);
+    assert.equal(after.minerals, before.minerals);
+  });
+});
+
+/**
+ * An awake chunk has emptied its coarse cell, so any path that publishes or
+ * reads the cell back has to add the fine store or the ground under the player's
+ * own plant comes out dry.
+ */
+describe('reading round an awake chunk', () => {
+  const still = { rainGainPerS: 0, evaporationPerS: 0 } as const;
+
+  function awakeWorld() {
+    const world = makeDiscWorld(still);
+    const plant = makePlant('p', [makeNode('r', 'root', 1, 1)]);
+    world.step(0.25, new Map([['p', plant]]), 0, 1, 0.5);
+    return world;
+  }
+
+  it('publishes the chunk store in the full grid, not the emptied cell', () => {
+    const world = awakeWorld();
+    const cell = world.getTileCoordinates(1, 1);
+    const tile = world
+      .getAllTiles()
+      .find((entry) => entry.tileX === cell.tileX && entry.tileZ === cell.tileZ);
+    const read = world.getTileResources(1, 1);
+
+    assert.ok(tile);
+    assert.ok(tile.moisture > 0, 'the emptied cell must not publish as dry');
+    assert.equal(tile.moisture, read.moisture, 'the full grid and a point read agree');
+    assert.equal(tile.minerals, read.minerals);
+  });
+
+  it('makes a tile write visible while its chunk is awake', () => {
+    const world = awakeWorld();
+    const cell = world.getTileCoordinates(1, 1);
+
+    world.setTileResources(cell.tileX, cell.tileZ, { moisture: 7, minerals: 3 });
+
+    assert.equal(world.getTileResources(1, 1).moisture, 7);
+    assert.equal(world.getTileResources(1, 1).minerals, 3);
+    assert.equal(world.getFineSoilStats().awake, 0, 'the write put the store back in the cell');
+  });
+});
+
+describe('the water table under an awake chunk', () => {
+  it('stays a column property when the chunk finer than it is awake', () => {
+    const world = makeDiscWorld({ rainGainPerS: 0, evaporationPerS: 0 });
+    world.setTileResources(0, 0, { groundwater: world.getGroundwaterCapacity() / 2 });
+    const before = world.getWaterTableHeightAt(1, 1);
+
+    const plant = makePlant('p', [makeNode('r', 'root', 1, 1)]);
+    world.step(0.25, new Map([['p', plant]]), 0, 1, 0.5);
+
+    assert.ok(world.getFineSoilStats().awake > 0, 'the chunk is awake over the well');
+    assert.equal(
+      world.getWaterTableHeightAt(1, 1),
+      before,
+      'a fine tile holding 1/25 of the water must not read as a dry well',
+    );
+  });
+});
+
+describe('a deposit under an awake chunk', () => {
+  it('lands on the fine tile and counts the overflow when the chunk sleeps', () => {
+    const world = makeDiscWorld({ rainGainPerS: 0, evaporationPerS: 0 });
+    world.setTileResources(0, 0, { minerals: 400 });
+    const plant = makePlant('p', [makeNode('r', 'root', 1, 1)]);
+    world.step(0.25, new Map([['p', plant]]), 0, 1, 0.5);
+    assert.ok(world.getFineSoilStats().awake > 0);
+
+    // A death-sized deposit while the chunk is awake goes to the fine tile, not
+    // to the emptied cell.
+    world.depositMinerals(1, 1, 5000);
+    assert.ok(world.getTileTotals().mineralsDiscarded === 0, 'nothing refused yet');
+
+    world.step(0.25, new Map([['p', plant]]), 0, 1, 0.5);
+
+    const totals = world.getTileTotals();
+    assert.ok(
+      totals.mineralsDiscarded > 4000,
+      `the cell cap refused most of a 5000 deposit, and it is counted (got ${totals.mineralsDiscarded})`,
+    );
+  });
+});
+
+/**
+ * Near a pole two lattice tiles sample one coarse cell (6,447 of 55,057 cells on
+ * the shipped 100 km sphere). The chunk is keyed by the cell, so both tiles must
+ * publish the same store and a root on either must reach it.
+ */
+describe('a pole cell that covers two lattice tiles', () => {
+  it('publishes the same store through both tiles', () => {
+    const bounds = { minX: -620, maxX: 620, minZ: -620, maxZ: 620 };
+    const world = new ResourceWorld(resourcesConfig, bounds, 100_000);
+    const tilesByCell = (world as unknown as { tilesByCell: number[][] }).tilesByCell;
+    const pair = tilesByCell.find((tiles) => tiles.length === 2);
+    assert.ok(pair, 'the sphere has cells covering two lattice tiles');
+    const [a, b] = pair;
+    const width = world.getWidth();
+    const ax = a % width;
+    const az = Math.floor(a / width);
+    const bx = b % width;
+    const bz = Math.floor(b / width);
+
+    world.setTileResources(ax, az, { moisture: 40 });
+    const size = world.getTileSize();
+    const plant = makePlant('p', [
+      makeNode('r', 'root', bounds.minX + (ax + 0.5) * size, bounds.minZ + (az + 0.5) * size),
+    ]);
+    world.step(0.25, new Map([['p', plant]]), 0, 1, 0.5);
+    assert.ok(world.getFineSoilStats().awake > 0, 'the chunk woke on the first tile');
+
+    const first = world.getTileResourcesAt(ax, az);
+    const second = world.getTileResourcesAt(bx, bz);
+    assert.ok(first && second);
+    assert.ok(first.moisture > 0, 'the woken cell is not published empty');
+    assert.equal(second.moisture, first.moisture, 'the sibling tile reports the same cell');
+    assert.equal(second.minerals, first.minerals);
   });
 });

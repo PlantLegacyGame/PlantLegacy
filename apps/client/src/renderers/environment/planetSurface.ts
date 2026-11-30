@@ -142,6 +142,8 @@ export const PLAY_DISK_RADIUS_M = 620;
 export const HORIZON_RING_OUTER_M = 20_000;
 
 export const PLAY_DISK_CELL_M = 2;
+/** Slack on a ground mesh's bounding sphere so terrain edits never rescan it. */
+const TERRAIN_EDIT_BOUNDS_MARGIN_M = 64;
 
 export interface PlayDiskOptions {
   radiusM: number;
@@ -150,6 +152,12 @@ export interface PlayDiskOptions {
   playRadiusM?: number;
   cellSizeM?: number;
   skinM?: number;
+  /**
+   * Metres the surface has been lowered at a pole-local point. The base field is
+   * the ground before anything was done to it; terrain edits (craters first) are
+   * subtracted here, so the disc is the server's soil rather than a snapshot.
+   */
+  heightOffsetAt?: (x: number, z: number) => number;
 }
 
 /**
@@ -168,7 +176,7 @@ export function createPlayDisk(options: PlayDiskOptions): THREE.Mesh {
   const segments = Math.max(64, Math.ceil((Math.PI * 2 * outer) / cell));
   const skinM = options.skinM ?? TERRAIN_SKIN_M;
   const heightAt = (x: number, z: number): number =>
-    patchLocalSurfaceY(radius, x, z, options.field, skinM);
+    patchLocalSurfaceY(radius, x, z, options.field, skinM) - (options.heightOffsetAt?.(x, z) ?? 0);
 
   const positions: number[] = [];
   const normals: number[] = [];
@@ -240,6 +248,41 @@ export function createPlayDisk(options: PlayDiskOptions): THREE.Mesh {
     indices.push(topNext, bottom + next, bottom + segment);
   }
 
+  // Curvature ambient occlusion, baked from the grid that is already here.
+  //
+  // A hollow should not get the same sky fill as a crown: the ambient term is
+  // the only light that reaches the bottom of a dip, so without this a pit and
+  // the flat beside it are lit identically and the terrain reads as a painted
+  // surface with a normal map, not as ground with depth. LOWLIGHT bakes this
+  // into the alpha of its height pass; here the mesh's own neighbours are
+  // enough - no extra field samples, no texture, one float per vertex.
+  //
+  // Stored as an offset from neutral (0 = no occlusion) so a geometry that
+  // does not carry the attribute - the transition rings, the globe - reads 1.0
+  // instead of 0.0, which would blacken them.
+  const aoOffsets = new Float32Array(positions.length / 3);
+  const heightOf = (ring: number, segment: number): number => {
+    const r = Math.min(rings, Math.max(1, ring));
+    const s = ((segment % segments) + segments) % segments;
+    return positions[(1 + (r - 1) * segments + s) * 3 + 1];
+  };
+  for (let ring = 1; ring <= rings; ring += 1) {
+    for (let segment = 0; segment < segments; segment += 1) {
+      const index = 1 + (ring - 1) * segments + segment;
+      const height = positions[index * 3 + 1];
+      const mean =
+        (heightOf(ring - 1, segment) +
+          heightOf(ring + 1, segment) +
+          heightOf(ring, segment - 1) +
+          heightOf(ring, segment + 1)) *
+        0.25;
+      // Two and a half metres of hollow saturates it: the relief is gentle, so
+      // a smaller scale would shade every ripple and a larger one nothing.
+      const concavity = Math.max(0, (mean - height) / 2.5);
+      aoOffsets[index] = -Math.min(0.45, concavity * 0.45);
+    }
+  }
+
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
@@ -248,8 +291,13 @@ export function createPlayDisk(options: PlayDiskOptions): THREE.Mesh {
     'aSurfaceCut',
     new THREE.BufferAttribute(new Float32Array(positions.length / 3).fill(1), 1),
   );
+  geometry.setAttribute('aSoilAo', new THREE.BufferAttribute(aoOffsets, 1));
   geometry.setIndex(indices);
   geometry.computeBoundingSphere();
+  // Terrain edits only lower the ground. A margin on the base sphere still
+  // contains the moved surface, and avoids a 600k-vertex rescan inside one
+  // update slice.
+  if (geometry.boundingSphere) geometry.boundingSphere.radius += TERRAIN_EDIT_BOUNDS_MARGIN_M;
 
   const mesh = new THREE.Mesh(geometry, options.material);
   mesh.name = 'planet-play-disk';
@@ -260,7 +308,289 @@ export function createPlayDisk(options: PlayDiskOptions): THREE.Mesh {
   mesh.userData.playDiskCellM = cell;
   mesh.userData.playDiskRings = rings;
   mesh.userData.playDiskSegments = segments;
+  // Enough to move the disc again without the caller keeping a second copy of
+  // the options; the material travels on the mesh itself. The base heights and
+  // normals are cached so an edit only has to subtract its drop from values that
+  // were already computed: rebuilding meant 3M terrain-field samples and a 1.5 s
+  // frame.
+  mesh.userData.playDiskOptions = {
+    radiusM: radius,
+    field: options.field,
+    playRadiusM: outer,
+    cellSizeM: cell,
+    skinM,
+  } satisfies Omit<PlayDiskOptions, 'material' | 'heightOffsetAt'>;
+  const vertexCount = positions.length / 3;
+  const baseHeights = new Float32Array(vertexCount);
+  for (let i = 0; i < vertexCount; i += 1) baseHeights[i] = positions[i * 3 + 1] as number;
+  mesh.userData.playDiskBaseHeights = baseHeights;
+  mesh.userData.playDiskBaseNormals = Float32Array.from(normals);
+  mesh.userData.playDiskStepM = step;
+  mesh.userData.playDiskRingSpacingM = outer / rings;
   return mesh;
+}
+
+/**
+ * Lower the existing play disc by a new surface offset, in place.
+ *
+ * The geometry is not regenerated: its base heights and normals are cached on
+ * the mesh, so every vertex only subtracts the drop at its own x/z. Land that
+ * was not edited keeps exactly the normals and baked AO it had, and the rim
+ * wall moves with its own top ring because it shares x/z with it.
+ *
+ * The cost is one drop lookup per vertex plus four for the sheet normals - tens
+ * of milliseconds - against the 1.5 s a full resample cost.
+ */
+/** A surface edit that can be advanced in frame-sized slices. */
+export interface SurfaceUpdateStep {
+  /** Advance for at most `budgetMs`; true once the whole surface is written. */
+  step(budgetMs?: number): boolean;
+}
+
+/** Vertices between two budget checks; small enough that one check is ~1 ms. */
+const SURFACE_UPDATE_CHUNK = 1_024;
+
+/**
+ * Split the disc's in-place edit into chunks so no single frame takes it all.
+ *
+ * Heights have to finish before normals (they read their neighbours), and AO
+ * reads the finished heights too, so the job runs in three passes. Each pass
+ * uploads only the vertex range it just wrote, which keeps the buffer upload off
+ * the critical frame as well: a whole-attribute upload of 600k vertices was the
+ * other half of the hitch.
+ */
+export function createPlayDiskSurfaceUpdate(
+  disk: THREE.Mesh,
+  heightOffsetAt: (x: number, z: number) => number,
+): SurfaceUpdateStep | null {
+  const userData = disk.userData;
+  const baseHeights = userData.playDiskBaseHeights as Float32Array | undefined;
+  const baseNormals = userData.playDiskBaseNormals as Float32Array | undefined;
+  const rings = userData.playDiskRings as number | undefined;
+  const segments = userData.playDiskSegments as number | undefined;
+  if (!baseHeights || !baseNormals || !rings || !segments) return null;
+  const geometry = disk.geometry;
+  const position = geometry.getAttribute('position') as THREE.BufferAttribute;
+  const normal = geometry.getAttribute('normal') as THREE.BufferAttribute;
+  const soilAo = geometry.getAttribute('aSoilAo') as THREE.BufferAttribute | undefined;
+  const step = (userData.playDiskStepM as number | undefined) ?? 0.5;
+  const sheetCount = 1 + rings * segments;
+  const count = Math.min(position.count, baseHeights.length);
+  const drop = new Float32Array(count);
+  const spacingM = (userData.playDiskRingSpacingM as number | undefined) ?? 2;
+  const heightOf = (ring: number, segment: number): number => {
+    const r = Math.min(rings, Math.max(1, ring));
+    const s = ((segment % segments) + segments) % segments;
+    return position.getY(1 + (r - 1) * segments + s);
+  };
+  /** Upload only the elements just written, not the whole attribute. */
+  const upload = (attribute: THREE.BufferAttribute, start: number, elements: number): void => {
+    if (elements <= 0) return;
+    attribute.addUpdateRange(start, elements);
+    attribute.needsUpdate = true;
+  };
+
+  type Phase = 'heights' | 'normals' | 'ao' | 'done';
+  let phase: Phase = 'heights';
+  let cursor = 0;
+
+  return {
+    step(budgetMs = Number.POSITIVE_INFINITY): boolean {
+      const started = performance.now();
+      const overBudget = (): boolean => performance.now() - started >= budgetMs;
+      for (;;) {
+        if (phase === 'heights') {
+          // Every sheet vertex and every rim-wall vertex moves by its drop.
+          const start = cursor;
+          while (cursor < count) {
+            const d = heightOffsetAt(position.getX(cursor), position.getZ(cursor));
+            drop[cursor] = d;
+            position.setY(cursor, (baseHeights[cursor] as number) - d);
+            cursor += 1;
+            if ((cursor - start) % SURFACE_UPDATE_CHUNK === 0 && overBudget()) break;
+          }
+          upload(position, start * 3, (cursor - start) * 3);
+          if (cursor < count) return false;
+          phase = 'normals';
+          cursor = 1;
+          continue;
+        }
+
+        if (phase === 'normals') {
+          // Only the vertices the edit touched are resampled, from their own
+          // ring/segment neighbours. Untouched ground keeps the analytic normal
+          // it was drawn with, so nothing outside the rim changes shade.
+          const start = cursor;
+          const end = Math.min(sheetCount, count);
+          while (cursor < end) {
+            const i = cursor;
+            if (drop[i] !== 0) {
+              const ring = Math.floor((i - 1) / segments) + 1;
+              const segment = (i - 1) % segments;
+              const slopeX = (heightOf(ring, segment - 1) - heightOf(ring, segment + 1)) / spacingM;
+              const slopeZ = (heightOf(ring - 1, segment) - heightOf(ring + 1, segment)) / spacingM;
+              const inverse = 1 / Math.hypot(slopeX, 1, slopeZ);
+              normal.setXYZ(i, slopeX * inverse, inverse, slopeZ * inverse);
+            }
+            cursor += 1;
+            if ((cursor - start) % SURFACE_UPDATE_CHUNK === 0 && overBudget()) break;
+          }
+          upload(normal, start * 3, (cursor - start) * 3);
+          if (cursor < end) return false;
+          // The centre vertex has no ring of its own: one finite difference of
+          // the drop against the cached base normal.
+          if (count > 0 && drop[0] !== 0) {
+            const ny = baseNormals[1] as number;
+            if (ny > 1e-6) {
+              const x = position.getX(0);
+              const z = position.getZ(0);
+              const dx =
+                (baseNormals[0] as number) / ny -
+                (heightOffsetAt(x - step, z) - heightOffsetAt(x + step, z));
+              const dz =
+                (baseNormals[2] as number) / ny -
+                (heightOffsetAt(x, z - step) - heightOffsetAt(x, z + step));
+              const inverse = 1 / Math.hypot(dx, 1, dz);
+              normal.setXYZ(0, dx * inverse, inverse, dz * inverse);
+            }
+            upload(normal, 0, 3);
+          }
+          phase = soilAo ? 'ao' : 'done';
+          cursor = 1;
+          continue;
+        }
+
+        if (phase === 'ao' && soilAo) {
+          // Baked AO is concavity against the same four neighbours; recomputing
+          // it for the moved vertices darkens the new hollow and leaves the rest
+          // identical.
+          const heightAt = (ring: number, segment: number): number => {
+            const r = Math.min(rings, Math.max(1, ring));
+            const s = ((segment % segments) + segments) % segments;
+            return position.getY(1 + (r - 1) * segments + s);
+          };
+          const start = cursor;
+          const end = Math.min(sheetCount, count);
+          while (cursor < end) {
+            const index = cursor;
+            if (drop[index] !== 0) {
+              const ring = Math.floor((index - 1) / segments) + 1;
+              const segment = (index - 1) % segments;
+              const height = position.getY(index);
+              const mean =
+                (heightAt(ring - 1, segment) +
+                  heightAt(ring + 1, segment) +
+                  heightAt(ring, segment - 1) +
+                  heightAt(ring, segment + 1)) *
+                0.25;
+              const concavity = Math.max(0, (mean - height) / 2.5);
+              soilAo.setX(index, -Math.min(0.45, concavity * 0.45));
+            }
+            cursor += 1;
+            if ((cursor - start) % SURFACE_UPDATE_CHUNK === 0 && overBudget()) break;
+          }
+          upload(soilAo, start, cursor - start);
+          if (cursor < end) return false;
+          phase = 'done';
+          continue;
+        }
+
+        // The base sphere carries an edit margin, so no full rescan here.
+        phase = 'done';
+        return true;
+      }
+    },
+  };
+}
+
+/** Apply the whole disc edit at once (tests, and callers that can afford it). */
+export function updatePlayDiskSurface(
+  disk: THREE.Mesh,
+  heightOffsetAt: (x: number, z: number) => number,
+): boolean {
+  const job = createPlayDiskSurfaceUpdate(disk, heightOffsetAt);
+  if (!job) return false;
+  return job.step();
+}
+
+/**
+ * Lower an existing surface ring by a new offset, in place.
+ *
+ * The transition ring's first row is the play disc's rim, so an edit that drops
+ * the rim has to drop the ring with it or the seam is a cliff. Regenerating the
+ * ring resampled the whole 20 km relief for 150 ms; moving its cached heights
+ * costs a lookup per vertex, and only the surface rows touched by the edit need
+ * new normals.
+ */
+export function createSurfaceRingUpdate(
+  ring: THREE.Mesh,
+  heightOffsetAt: (x: number, z: number) => number,
+): SurfaceUpdateStep | null {
+  const userData = ring.userData;
+  const baseHeights = userData.surfaceRingBaseHeights as Float32Array | undefined;
+  const baseNormals = userData.surfaceRingBaseNormals as Float32Array | undefined;
+  const surfaceCount = userData.surfaceRingSurfaceCount as number | undefined;
+  if (!baseHeights || !baseNormals || !surfaceCount) return null;
+  const geometry = ring.geometry;
+  const position = geometry.getAttribute('position') as THREE.BufferAttribute;
+  const normal = geometry.getAttribute('normal') as THREE.BufferAttribute;
+  const step = (userData.surfaceRingStepM as number | undefined) ?? 0.5;
+  const count = Math.min(position.count, baseHeights.length);
+  let cursor = 0;
+  const upload = (attribute: THREE.BufferAttribute, start: number, elements: number): void => {
+    if (elements <= 0) return;
+    attribute.addUpdateRange(start, elements);
+    attribute.needsUpdate = true;
+  };
+
+  return {
+    step(budgetMs = Number.POSITIVE_INFINITY): boolean {
+      const started = performance.now();
+      const start = cursor;
+      while (cursor < count) {
+        const i = cursor;
+        const x = position.getX(i);
+        const z = position.getZ(i);
+        const d = heightOffsetAt(x, z);
+        position.setY(i, (baseHeights[i] as number) - d);
+
+        // Same cached-base trick as the play disc: n.x/n.y is the base slope
+        // across `step`, so only the offset's difference has to be added.
+        if (i < surfaceCount) {
+          const ny = baseNormals[i * 3 + 1] as number;
+          if (ny > 1e-6) {
+            const dx =
+              (baseNormals[i * 3] as number) / ny -
+              (heightOffsetAt(x - step, z) - heightOffsetAt(x + step, z));
+            const dz =
+              (baseNormals[i * 3 + 2] as number) / ny -
+              (heightOffsetAt(x, z - step) - heightOffsetAt(x, z + step));
+            const inverse = 1 / Math.hypot(dx, 1, dz);
+            normal.setXYZ(i, dx * inverse, inverse, dz * inverse);
+          }
+        }
+
+        cursor += 1;
+        if ((cursor - start) % SURFACE_UPDATE_CHUNK === 0) {
+          if (performance.now() - started >= budgetMs) break;
+        }
+      }
+      upload(position, start * 3, (cursor - start) * 3);
+      upload(normal, start * 3, (cursor - start) * 3);
+      if (cursor < count) return false;
+      return true;
+    },
+  };
+}
+
+/** Apply the whole ring edit at once (tests, and callers that can afford it). */
+export function updateSurfaceRingOffset(
+  ring: THREE.Mesh,
+  heightOffsetAt: (x: number, z: number) => number,
+): boolean {
+  const job = createSurfaceRingUpdate(ring, heightOffsetAt);
+  if (!job) return false;
+  return job.step();
 }
 
 /**
@@ -381,10 +711,26 @@ export function createSurfaceRing(options: SurfaceRingOptions): THREE.Mesh {
     'aFarRelief',
     new THREE.BufferAttribute(new Float32Array(positions.length / 3), 1),
   );
+  // This ring is the only surface that fades out with altitude: the soil shader
+  // discards its fragments in a hash pattern instead of hiding the mesh, so the
+  // handover to the globe at four kilometres is a fade and not a pop.
+  geometry.setAttribute(
+    'aRing',
+    new THREE.BufferAttribute(new Float32Array(positions.length / 3).fill(1), 1),
+  );
   geometry.computeBoundingSphere();
+  if (geometry.boundingSphere) geometry.boundingSphere.radius += TERRAIN_EDIT_BOUNDS_MARGIN_M;
+
+  const vertexCount = positions.length / 3;
+  const baseHeights = new Float32Array(vertexCount);
+  for (let i = 0; i < vertexCount; i += 1) baseHeights[i] = positions[i * 3 + 1] as number;
 
   const mesh = new THREE.Mesh(geometry, options.material);
   mesh.name = options.name ?? 'planet-surface-ring';
+  mesh.userData.surfaceRingBaseHeights = baseHeights;
+  mesh.userData.surfaceRingBaseNormals = Float32Array.from(normals);
+  mesh.userData.surfaceRingSurfaceCount = surfaceCount;
+  mesh.userData.surfaceRingStepM = step;
   mesh.receiveShadow = true;
   mesh.castShadow = false;
   return mesh;
@@ -458,6 +804,40 @@ export function farFieldRelief(x: number, z: number, field: TerrainFieldParams):
  * hills outside it. One function, so the ground, the water solved on it and
  * everything placed on it agree about where the surface is.
  */
+/**
+ * Height the play area's ground never falls below, metres.
+ *
+ * The authored ground around the island dips under the configured sea level
+ * (`sea_level_m` 6) within a couple of kilometres of the pole: a shallow ring of
+ * basin that no one authored as a lake. The planet-wide sea and the local ocean
+ * dome both read this ground for their bed, so they flooded that ring - and
+ * because the ring is bounded by the square the authored patches own, the flood
+ * had straight edges: the blue rectangle with the island in the middle, seen at
+ * 1.2 km. The floor is two metres above sea level so the whole play area is dry
+ * land and the sea starts where the ground genuinely falls away.
+ */
+export const PLAY_DRY_FLOOR_M = 8;
+/** Arc distance the floor holds over, metres. */
+export const PLAY_DRY_FLOOR_HOLD_M = 2_400;
+/** Metres of arc past the hold over which the floor fades back to the ground. */
+export const PLAY_DRY_FLOOR_FADE_M = 3_600;
+
+/**
+ * Lift authored ground up to the play area's dry floor near the pole.
+ *
+ * Faded out over `PLAY_DRY_FLOOR_FADE_M` so the open sea beyond it is the ground
+ * it always was. Shared by the terrain field and by the sea's bed, so the water
+ * and the ground it stands on cannot disagree about where the floor is.
+ */
+export function withPlayDryFloor(x: number, z: number, relief: number): number {
+  const outer = PLAY_DRY_FLOOR_HOLD_M + PLAY_DRY_FLOOR_FADE_M;
+  const r = Math.hypot(x, z);
+  if (r >= outer || relief >= PLAY_DRY_FLOOR_M) return relief;
+  const t = Math.max(0, Math.min(1, (r - PLAY_DRY_FLOOR_HOLD_M) / PLAY_DRY_FLOOR_FADE_M));
+  const hold = 1 - t * t * (3 - 2 * t);
+  return relief + (PLAY_DRY_FLOOR_M - relief) * hold;
+}
+
 export function terrainRelief(x: number, z: number, field: TerrainFieldParams): number {
   const near = terrainHeightAt(field, x, z);
   if (!(field.amplitudeM > 0)) return near;

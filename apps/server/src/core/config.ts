@@ -77,6 +77,20 @@ function defaultConfigDir(): string {
 }
 
 /**
+ * Loopback is the one thing a production allowlist may not consist of. A
+ * wildcard entry is not a URL (and is never loopback), so a parse failure counts
+ * as a real origin.
+ */
+function isLoopbackOrigin(origin: string): boolean {
+  try {
+    const url = new URL(origin);
+    return url.hostname === 'localhost' || url.hostname === '127.0.0.1' || url.hostname === '[::1]';
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Loads every config file, validates it, and merges the `ops` tunables with
  * environment overrides. Throws if any config is invalid — a server that cannot
  * read its own tunables must not start (T00 acceptance).
@@ -143,13 +157,22 @@ export async function loadRuntimeConfig(
       env.READINESS_REQUIRES_DB,
       readBoolean(configs, 'ops', 'readiness_requires_db'),
     ),
-    trustProxy: readBoolean(configs, 'ops', 'trust_proxy'),
+    trustProxy: parseBoolean(env.TRUST_PROXY, readBoolean(configs, 'ops', 'trust_proxy')),
     dbPoolMax: readNumber(configs, 'ops', 'db_pool_max'),
     dbConnectTimeoutMs: readNumber(configs, 'ops', 'db_connect_timeout_ms'),
     dbIdleTimeoutMs: readNumber(configs, 'ops', 'db_idle_timeout_ms'),
     databaseUrl: env.DATABASE_URL && env.DATABASE_URL.length > 0 ? env.DATABASE_URL : null,
     shutdownGraceMs: readNumber(configs, 'ops', 'shutdown_grace_ms'),
   };
+
+  // A production boot whose allowlist is only loopback refuses every browser,
+  // and from the game that looks like "the server is down". Fail at start,
+  // where the operator can read the list instead of hunting a 403 later.
+  if (nodeEnv === 'production' && runtime.corsOrigins.every(isLoopbackOrigin)) {
+    throw new Error(
+      'NODE_ENV=production needs at least one non-loopback origin in CORS_ORIGINS (or ops.cors_origins): every browser origin would be refused.',
+    );
+  }
 
   return { runtime, configs, configFileCount: result.files.length };
 }

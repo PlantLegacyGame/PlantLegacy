@@ -7,7 +7,9 @@
 import type { Plant } from '@plant-legacy/shared/growth';
 import { addPressure, decayPressure, type Pressure, pressureMultiplier } from './pressure.ts';
 import {
+  MULTIPLIER_EFFECT_KEYS,
   MUTATION_CATEGORIES,
+  type MultiplierEffectKey,
   type MutationCategory,
   type MutationDefinition,
   type MutationEnvironment,
@@ -174,6 +176,42 @@ export function mutationAffectedMass(
   return { count, biomass };
 }
 
+/**
+ * The node/biomass multiplier one mutation pays on this body, capped by config.
+ *
+ * Kept separate so the total and every row use the same number: the row used to
+ * report the definition's base, which made a large plant's total larger than the
+ * sum of the rows the panel showed.
+ */
+export function mutationUpkeepScale(
+  plant: Plant,
+  definition: MutationDefinition,
+  config: MutationsConfig,
+): number {
+  const affected = mutationAffectedMass(plant, definition);
+  return Math.min(
+    config.upkeepMaxMultiplier,
+    1 + config.upkeepNodeScale * affected.count + config.upkeepBiomassScale * affected.biomass,
+  );
+}
+
+/** One mutation's actual bill, with every multiplier the maintenance total uses. */
+export function mutationBilledUpkeep(
+  plant: Plant,
+  definition: MutationDefinition,
+  config: MutationsConfig,
+  level: number,
+): { energyPerSecond: number; biomassPerSecond: number } {
+  const scale = mutationUpkeepScale(plant, definition, config);
+  // A level is a bigger commitment: the running bill climbs with every level.
+  const levelScale = 1 + config.levelUp.upkeepPerLevel * (Math.max(1, level) - 1);
+  return {
+    energyPerSecond:
+      definition.maintenance.energyPerSecond * config.maintenanceScale * scale * levelScale,
+    biomassPerSecond: definition.maintenance.biomassPerSecond * scale * levelScale,
+  };
+}
+
 export function mutationMaintenance(
   plant: Plant,
   config: MutationsConfig,
@@ -183,15 +221,9 @@ export function mutationMaintenance(
   for (const held of plant.mutations ?? []) {
     const definition = config.definitions.find((entry) => entry.id === held.id);
     if (!definition) continue;
-    const affected = mutationAffectedMass(plant, definition);
-    const scale = Math.min(
-      config.upkeepMaxMultiplier,
-      1 + config.upkeepNodeScale * affected.count + config.upkeepBiomassScale * affected.biomass,
-    );
-    // A level is a bigger commitment: the running bill climbs with every level.
-    const levelScale = 1 + config.levelUp.upkeepPerLevel * (mutationLevel(held) - 1);
-    energy += definition.maintenance.energyPerSecond * config.maintenanceScale * scale * levelScale;
-    biomass += definition.maintenance.biomassPerSecond * scale * levelScale;
+    const billed = mutationBilledUpkeep(plant, definition, config, mutationLevel(held));
+    energy += billed.energyPerSecond;
+    biomass += billed.biomassPerSecond;
   }
   return { energyPerSecond: energy, biomassPerSecond: biomass };
 }
@@ -312,6 +344,37 @@ export function mutationEffects(plant: Plant, config: MutationsConfig): Resolved
     effects.rootSizeMultiplier = Math.min(maxSize, Math.max(1, effects.rootSizeMultiplier));
   }
   return effects;
+}
+
+/**
+ * Short, effect-key-derived words a mutation row can show.
+ *
+ * This is presentation only: a tag exists because the definition really has
+ * that effect, not because the mutation's name is on a hand-written list. The
+ * client labels the ids; the server never invents an effect to make a tag.
+ */
+export function mutationEffectTags(definition: MutationDefinition): string[] {
+  const effects = definition.effects;
+  const tags: string[] = [];
+  const add = (tag: string): void => {
+    if (!tags.includes(tag)) tags.push(tag);
+  };
+  if (effects.photosynthesisMultiplier !== undefined) add('photosynthesis');
+  if (effects.energyUpkeepMultiplier !== undefined) add('metabolism');
+  if (effects.growthCostMultiplier !== undefined) add('growth_cost');
+  if (effects.growthSpeedMultiplier !== undefined) add('growth_speed');
+  if (effects.rerootSpeedMultiplier !== undefined) add('reroot');
+  if (effects.sizeMultiplier !== undefined) add('size');
+  if (effects.rootSizeMultiplier !== undefined) add('root_size');
+  if (effects.waterCapacityMultiplier !== undefined) add('water_storage');
+  if (effects.mineralCapacityMultiplier !== undefined) add('mineral_storage');
+  if (effects.petalCount !== undefined) add('bloom');
+  if (effects.leafScaleMultiplier !== undefined) add('leaf_size');
+  if (effects.seedScaleMultiplier !== undefined) add('seed_size');
+  if ((effects.unlockNodeTypes?.length ?? 0) > 0) add('new_growth');
+  if (effects.verticalBias !== undefined || effects.droopingBias !== undefined) add('shape');
+  if (effects.storedResourceSharing !== undefined) add('resource_sharing');
+  return tags;
 }
 
 /** The strongest visual signature the plant carries (0 when none). */
@@ -482,6 +545,22 @@ export interface LevelUpCheck {
   cost: MutationLevelCost;
 }
 
+/**
+ * Tissue a level-up can actually be paid with.
+ *
+ * The payment drains the body before the seed and only reaches the seed when
+ * there is nothing else, so a body whose mass sits mostly in its seed cannot
+ * cover a bill the counter alone says it can (C11). Answering with the same
+ * quantity the spend takes is what keeps the check and the payment a pair.
+ */
+function spendableBiomass(plant: Plant): number {
+  let tissue = 0;
+  for (const node of plant.nodes.values()) {
+    if (!node.isSeed) tissue += Math.max(0, node.biomass);
+  }
+  return tissue > 0 ? tissue : Math.max(0, plant.totalBiomass);
+}
+
 /** Whether the plant can raise this mutation right now. */
 export function checkLevelUp(
   plant: Plant,
@@ -497,7 +576,14 @@ export function checkLevelUp(
   if (!held) return { ok: false, reason: 'mutation_not_held', ...base };
   if (level >= rules.maxLevel) return { ok: false, reason: 'max_level', ...base };
   if (plant.totalEnergy < cost.energy) return { ok: false, reason: 'insufficient_energy', ...base };
-  if (plant.totalBiomass - cost.biomass < config.upkeepBiomassFloor) {
+  // `upkeepBiomassFloor` is protection from a bill the plant never chose: unpaid
+  // upkeep stops taking tissue there and never kills (E6). A level-up is a
+  // purchase, and shedding a mutation already spends the body below that floor,
+  // so applying it here vetoed the one thing the config promises - that a
+  // seedling can afford its first level - until the body grew past the floor
+  // (C11). The only rule a purchase needs is that it cannot spend the plant's
+  // last tissue.
+  if (spendableBiomass(plant) <= cost.biomass) {
     return { ok: false, reason: 'insufficient_biomass', ...base };
   }
   return { ok: true, ...base };
@@ -544,5 +630,74 @@ export function applyLevelUp(
     cardId,
     level: held.level,
     cost: check.cost,
+  };
+}
+
+/**
+ * One card's before/after, computed without touching the plant or the deal.
+ *
+ * The effect is the plant-wide multiplier the simulation reads. The upkeep is
+ * this mutation's billed row at the target level, including `upkeep_per_level`;
+ * `energyUpkeepMultiplier` is a whole-plant respiration multiplier and is not
+ * part of that row, so the card shows both values rather than conflating them.
+ */
+export interface MutationCardPreview {
+  key: MultiplierEffectKey;
+  before: number;
+  after: number;
+  /** True when a size cap leaves the effect unchanged. */
+  capped: boolean;
+  upkeepBeforeEnergyPerSecond: number;
+  upkeepAfterEnergyPerSecond: number;
+  upkeepBeforeBiomassPerSecond: number;
+  upkeepAfterBiomassPerSecond: number;
+}
+
+export function previewMutationCard(
+  plant: Plant,
+  config: MutationsConfig,
+  mutationId: string,
+  cardId: string,
+  level: number,
+): MutationCardPreview | null {
+  const definition = config.definitions.find((entry) => entry.id === mutationId);
+  const held = (plant.mutations ?? []).find((mutation) => mutation.id === mutationId);
+  const step = config.levelUp.cardSteps[cardId as MultiplierEffectKey];
+  if (!definition || !held || step === undefined || !(step > 0)) return null;
+  const key = cardId as MultiplierEffectKey;
+  if (!MULTIPLIER_EFFECT_KEYS.includes(key)) return null;
+
+  const beforeEffects = mutationEffects(plant, config);
+  const projectedPlant: Plant = {
+    ...plant,
+    mutations: (plant.mutations ?? []).map((mutation) =>
+      mutation.id === mutationId
+        ? {
+            ...mutation,
+            level: Math.max(1, level) + 1,
+            cards: [...(mutation.cards ?? []), cardId],
+          }
+        : mutation,
+    ),
+  };
+  const afterEffects = mutationEffects(projectedPlant, config);
+  const before = beforeEffects[key];
+  const after = afterEffects[key];
+  if (typeof before !== 'number' || typeof after !== 'number') return null;
+
+  const beforeBill = mutationBilledUpkeep(plant, definition, config, level);
+  const afterBill = mutationBilledUpkeep(plant, definition, config, level + 1);
+  const sizeCapped =
+    (key === 'sizeMultiplier' || key === 'rootSizeMultiplier') && Math.abs(after - before) < 1e-9;
+
+  return {
+    key,
+    before,
+    after,
+    capped: sizeCapped,
+    upkeepBeforeEnergyPerSecond: beforeBill.energyPerSecond,
+    upkeepAfterEnergyPerSecond: afterBill.energyPerSecond,
+    upkeepBeforeBiomassPerSecond: beforeBill.biomassPerSecond,
+    upkeepAfterBiomassPerSecond: afterBill.biomassPerSecond,
   };
 }

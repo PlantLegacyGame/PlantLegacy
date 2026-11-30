@@ -8,8 +8,14 @@
  */
 
 import { type LedgerEntry, ledgerEntryText } from '@plant-legacy/shared/economy';
+import type { ConditionAxis, ConditionState, UpkeepBand } from '@plant-legacy/shared/legibility';
 import { ownerCaption } from '../render/rivalTagLabel.ts';
 import { itemIconSvg } from './itemIcons.ts';
+import {
+  conditionSummary,
+  inspectMutationRow,
+  type MutationCardPreviewLines,
+} from './legibility.ts';
 import { mutationShedControl } from './mutationState.js';
 import { ownerPresence } from './ownerPresence.ts';
 import type { PlantPhase } from './PlantStatusHud.js';
@@ -51,6 +57,10 @@ export interface InspectMutationView {
   levelCostBiomass?: number;
   /** Why the next level is refused right now, when it is. */
   levelBlocked?: string;
+  /** T60: effect-key-derived labels, already capped by trait_tag_limit. */
+  traitTags?: string[];
+  /** T60: band read from the server's billed energy per second. */
+  upkeepBand?: UpkeepBand;
 }
 
 /** A card the server dealt for the mutation the player chose to raise. */
@@ -58,11 +68,13 @@ export interface MutationCardView {
   id: string;
   label: string;
   step: number;
+  previewLines?: MutationCardPreviewLines;
 }
 
 export interface MutationLevelOfferView {
   mutationId: string;
   level: number;
+  targetLevel?: number;
   cards: MutationCardView[];
 }
 
@@ -109,6 +121,8 @@ export interface InspectOtherView {
 export interface PlayerPanelsView {
   stats: PlantStatsSummary;
   phase: PlantPhase;
+  /** T60: display-only condition and its named causes. */
+  condition?: { state: ConditionState; causes: ConditionAxis[] };
   /** T12 seed identity, when the server sent it on WELCOME. */
   archetype?: { id: string; name: string };
   /** Where the seed was planted, as the player-faced geographic label. */
@@ -255,6 +269,19 @@ const STYLE = `
     transition: transform 160ms ease-out, background-color 200ms ease; }
   .pl-health__fill[data-tone='warn'] { background: linear-gradient(90deg, #8a6a1e, #f0c05b); }
   .pl-health__fill[data-tone='critical'] { background: linear-gradient(90deg, #7a2a18, #ff8c5f); }
+  /* T60: the qualitative state, not a second bar. The word is the signal; the
+     colour only echoes it for a player scanning the panel. */
+  .pl-condition {
+    display: flex; align-items: baseline; gap: 6px; padding: 5px 9px;
+    border-radius: 8px; border: 1px solid rgba(126, 154, 74, 0.22);
+    background: rgba(54, 66, 34, 0.28); color: var(--ink-muted, #c9c2ad);
+    line-height: 1.35;
+  }
+  .pl-condition[hidden] { display: none; }
+  .pl-condition[data-state='holding'], .pl-condition[data-state='strained'] {
+    color: var(--gold-400, #f0c05b);
+  }
+  .pl-condition[data-state='wilting'] { color: var(--ember-400, #ff8c5f); }
 
   .pl-section { display: grid; gap: 4px; }
   /* Inspect shows one plant at a time: the player's own body, or a rival's parts
@@ -313,8 +340,15 @@ const STYLE = `
     text-overflow: ellipsis; white-space: nowrap; }
   .pl-mutation__kind { color: var(--ink-dim, #9a937a); font-size: 0.6rem; text-transform: uppercase;
     letter-spacing: 0.06em; }
-  .pl-mutation__numbers { color: var(--ink-dim, #9a937a); font-size: 0.66rem;
-    text-align: right; font-variant-numeric: tabular-nums; }
+  .pl-mutation__numbers { grid-column: 1 / -1; color: var(--ink-dim, #9a937a); font-size: 0.66rem;
+    text-align: left; font-variant-numeric: tabular-nums; opacity: 0.72; }
+  .pl-mutation__band { color: var(--sprout-300, #c8e86c); font-size: 0.62rem;
+    text-align: right; }
+  .pl-mutation__traits { grid-column: 1 / -1; color: var(--leaf-200, #dfee8e);
+    font-size: 0.64rem; line-height: 1.35; }
+  .pl-mutation__traits:empty { display: none; }
+  .pl-mutation__blocked { grid-column: 1 / -1; color: var(--gold-400, #f0c05b);
+    font-size: 0.62rem; line-height: 1.35; }
   .pl-mutation__bar { grid-column: 1 / -1; height: 3px; margin-top: 2px; border-radius: 2px;
     overflow: hidden; background: rgba(12, 16, 9, 0.72); }
   .pl-mutation__bar > i { display: block; height: 100%; transform-origin: left center;
@@ -343,8 +377,11 @@ const STYLE = `
     border-radius: 6px; border: 1px solid rgba(200, 255, 128, 0.35);
     background: rgba(24, 32, 16, 0.92); color: inherit; cursor: pointer; font: inherit; }
   .pl-card:hover { border-color: rgba(200, 255, 128, 0.7); }
+  .pl-card:disabled { opacity: 0.55; cursor: default; }
   .pl-card b { display: block; color: #dff3a0; font-weight: 600; }
   .pl-card span { display: block; font-size: 0.62rem; color: var(--ink-dim, #9a937a); }
+  .pl-card span.pl-card__effect { color: #cfe6a0; }
+  .pl-card span.pl-card__upkeep { margin-top: 2px; }
 
   /* The empty message is not a column: it used to wrap inside the 64px label cell. */
   .pl-pressure > .pl-empty { grid-column: 1 / -1; }
@@ -528,6 +565,7 @@ export function createPlayerPanels(options: PlayerPanelsOptions = {}): PlayerPan
         <div class="pl-health__track"><div class="pl-health__fill" id="pl-health-fill"></div></div>
         <div class="pl-health__row"><span id="pl-phase" class="pl-panel__sub"></span><span id="pl-reroot" class="pl-panel__sub"></span></div>
       </section>
+      <div id="pl-condition" class="pl-condition" aria-live="polite" hidden></div>
       <section class="pl-section pl-section--own"><h3 class="pl-section__title">Body</h3><div id="pl-stat-body"></div></section>
       <section class="pl-section pl-section--own"><h3 class="pl-section__title">Mutations</h3><div id="pl-mutation-summary" class="pl-panel__sub"></div><div id="pl-mutations"></div><div id="pl-pressure" class="pl-pressure"></div></section>
       <section class="pl-section pl-section--own"><h3 class="pl-section__title">Growth nodes</h3><div id="pl-nodes" class="pl-node-list"></div></section>
@@ -736,6 +774,18 @@ export function createPlayerPanels(options: PlayerPanelsOptions = {}): PlayerPan
       fill.style.transform = `scaleX(${Math.max(0, Math.min(1, fraction)).toFixed(4)})`;
       fill.dataset.tone = health === 'healthy' ? 'ok' : health === 'stressed' ? 'warn' : 'critical';
     }
+    const condition = must<HTMLElement>(inspect, '#pl-condition');
+    if (view.condition) {
+      condition.hidden = false;
+      condition.dataset.state = view.condition.state;
+      const words = conditionSummary(view.condition.state, view.condition.causes);
+      // The region is polite; replacing an identical text node would announce it
+      // again on every 200 ms refresh, so only write when the reading changes.
+      if (condition.textContent !== words) condition.textContent = words;
+    } else {
+      condition.hidden = true;
+      condition.textContent = '';
+    }
     text('#pl-inspect-sub', view.phase === 'rooted' ? 'Rooted' : view.phase);
     text('#pl-phase', view.phase === 'rooted' ? '' : `State: ${view.phase}`);
     text(
@@ -801,31 +851,33 @@ export function createPlayerPanels(options: PlayerPanelsOptions = {}): PlayerPan
         mutationBox.innerHTML = '<div class="pl-empty">None</div>';
       } else {
         for (const mutation of view.mutations) {
+          const level = mutation.level ?? 1;
+          const maxLevel = mutation.maxLevel ?? 1;
+          const projected = inspectMutationRow(mutation, mutationTotal);
           const row = document.createElement('div');
           row.className = 'pl-mutation';
           row.innerHTML =
             '<span class="pl-mutation__head"><b></b><span class="pl-mutation__kind"></span></span>' +
+            '<span class="pl-mutation__band"></span>' +
+            '<span class="pl-mutation__traits"></span>' +
             '<span class="pl-mutation__numbers"></span>' +
             '<span class="pl-mutation__bar"><i></i></span>';
-          (row.querySelector('.pl-mutation__head b') as HTMLElement).textContent = mutation.name;
-          (row.querySelector('.pl-mutation__kind') as HTMLElement).textContent =
-            mutation.kind ?? '';
+          (row.querySelector('.pl-mutation__head b') as HTMLElement).textContent = projected.name;
+          (row.querySelector('.pl-mutation__kind') as HTMLElement).textContent = projected.kindLine;
+          (row.querySelector('.pl-mutation__band') as HTMLElement).textContent = projected.bandLine;
+          (row.querySelector('.pl-mutation__traits') as HTMLElement).textContent =
+            projected.traitLine;
           (row.querySelector('.pl-mutation__numbers') as HTMLElement).textContent =
-            `${(mutation.biomassPerSecond ?? 0).toFixed(3)} B/s \u00B7 ${(mutation.energyPerSecond ?? 0).toFixed(3)} E/s`;
+            projected.rawLine;
+          row.title = projected.rawLine;
           const bar = row.querySelector<HTMLElement>('.pl-mutation__bar > i');
           if (bar) {
-            const share =
-              mutationTotal > 0
-                ? ((mutation.energyPerSecond ?? 0) + (mutation.biomassPerSecond ?? 0)) /
-                  mutationTotal
-                : 0;
-            bar.style.transform = `scaleX(${Math.max(0, Math.min(1, share)).toFixed(3)})`;
+            const share = Math.max(0, Math.min(1, projected.upkeepShare));
+            bar.style.transform = `scaleX(${share.toFixed(3)})`;
           }
 
           // Levels: the player spends stored energy and biomass to raise a
           // mutation, and picks the card themselves when the deal opens.
-          const level = mutation.level ?? 1;
-          const maxLevel = mutation.maxLevel ?? 1;
           if (maxLevel > 1) {
             const levelRow = document.createElement('div');
             levelRow.className = 'pl-mutation__level';
@@ -855,6 +907,12 @@ export function createPlayerPanels(options: PlayerPanelsOptions = {}): PlayerPan
             }
             row.appendChild(levelRow);
           }
+          if (projected.blockedLine && level < maxLevel) {
+            const blocked = document.createElement('div');
+            blocked.className = 'pl-mutation__blocked';
+            blocked.textContent = projected.blockedLine;
+            row.appendChild(blocked);
+          }
 
           // Shedding is the only way to stop paying a mutation's upkeep (E6), and
           // this list is the only place it can be asked for.
@@ -882,7 +940,9 @@ export function createPlayerPanels(options: PlayerPanelsOptions = {}): PlayerPan
         deal.className = 'pl-card-deal';
         const heading = document.createElement('h4');
         const target = view.mutations.find((mutation) => mutation.id === offer.mutationId);
-        heading.textContent = `Choose a card for ${target?.name ?? offer.mutationId}`;
+        const targetLevel = offer.targetLevel ?? offer.level + 1;
+        const maxLevel = target?.maxLevel ?? targetLevel;
+        heading.textContent = `Choose a card for ${target?.name ?? offer.mutationId} \u00B7 level ${targetLevel}/${maxLevel}`;
         deal.appendChild(heading);
         for (const card of offer.cards) {
           const button = document.createElement('button');
@@ -890,12 +950,24 @@ export function createPlayerPanels(options: PlayerPanelsOptions = {}): PlayerPan
           button.className = 'pl-card';
           const title = document.createElement('b');
           title.textContent = card.label;
-          const detail = document.createElement('span');
-          detail.textContent =
-            card.id === 'energyUpkeepMultiplier'
-              ? `\u00D7${card.step.toFixed(2)} upkeep`
-              : `\u00D7${card.step.toFixed(2)} ${card.id.replace(/([A-Z])/g, ' $1').toLowerCase()}`;
-          button.append(title, detail);
+          if (card.previewLines) {
+            const effect = document.createElement('span');
+            effect.className = 'pl-card__effect';
+            effect.textContent = card.previewLines.effectLine;
+            const upkeep = document.createElement('span');
+            upkeep.className = 'pl-card__upkeep';
+            upkeep.textContent = card.previewLines.upkeepLine;
+            button.append(title, effect, upkeep);
+            button.disabled = card.previewLines.disabled;
+            if (card.previewLines.title) button.title = card.previewLines.title;
+          } else {
+            const detail = document.createElement('span');
+            detail.textContent =
+              card.id === 'energyUpkeepMultiplier'
+                ? `\u00D7${card.step.toFixed(2)} upkeep`
+                : `\u00D7${card.step.toFixed(2)} ${card.id.replace(/([A-Z])/g, ' $1').toLowerCase()}`;
+            button.append(title, detail);
+          }
           button.addEventListener('click', () =>
             options.onLevelMutation?.(offer.mutationId, card.id),
           );

@@ -198,16 +198,25 @@ export const CLOUD_DRIFT = { x: 0.00234, y: 0.000937 };
 export const GAME_SECONDS_PER_REAL_SECOND = 86_400 / 3_600;
 
 /**
- * How much finer the ground shadow's field is than the cloud's own.
+ * How much finer the ground shadow's field is than the cloud's own - now not at
+ * all: the shadow reads the deck's own cells.
  *
- * The cloud's cells are about two kilometres, wider than any frame a player
- * stands in, so at that scale the shadow could only dim the frame evenly. The
- * shadow samples at three times the frequency so several fit in one view. It
- * keeps the cloud's own drift: ground speed is drift times the deck radius and
- * does not depend on the cell count, so the finer field moves at exactly the
- * cloud's speed by construction.
+ * It used to sample at three times the frequency so that several shadows fitted
+ * in one ground-level view. That bought variety at the cost of the one thing a
+ * shadow is: the shade on the soil belonged to a different, finer, three-octave
+ * field than the clouds overhead, so the dark patch under a player was not under
+ * any cloud they could see - and magnified over a few hundred metres of soil,
+ * three octaves of quintic value noise with no domain warp read as a repeated
+ * lattice, the tiling the eye picks up as "the same shadow again".
+ *
+ * At 1 the shade is the same cloud the deck and the dome draw, sampled along the
+ * sun's ray (`CLOUD_MASK_LITE_GLSL` is still the cheaper read). The trade is
+ * honest: the deck's cells are kilometres wide, so a frame a few hundred metres
+ * across can sit inside one cloud's shadow and dim evenly, which is what being
+ * under one cloud looks like. The drift needs no correction either way - ground
+ * speed is drift times the deck radius and does not depend on the cell count.
  */
-export const CLOUD_SHADOW_CELL_SCALE = 3;
+export const CLOUD_SHADOW_CELL_SCALE = 1;
 
 /**
  * The field's drift as ground speed at the deck, in metres per **real** second.

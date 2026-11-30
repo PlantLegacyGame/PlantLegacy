@@ -67,6 +67,12 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
   // 0 in clear air, 1 in a full storm: overcast thickens and darkens the cloud
   // layer instead of the sky only changing colour.
   uniform float uStorm;
+  // The one cloud coverage the whole system reads: the same number the deck
+  // shell, the orbital veil, the soil's cloud shadow and the rain gate use.
+  // The dome must not derive its own - it did, from the storm number alone, and
+  // the renderer's law is mostly the light multiplier and a rain term: at a clear
+  // sky the two disagreed by 0.3, which is a dome full of cloud over an empty deck.
+  uniform float uCloudCoverage;
   // How much of the air column is still overhead: 1 at the soil, 0 in space.
   // The sky IS that column glowing, so it dims to space as the eye climbs into
   // thinner air; the fog on the ground reads the same number.
@@ -80,9 +86,24 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
   // below is the fallback for when that body is not on screen - behind the far
   // plane, or not yet placed - so the sky always has a moon in it.
   uniform float uMoonBodyDrawn;
+  // Dev: the sun the moon's face is lit by, and whether to use it instead of the
+  // real one. The moon's orbit keeps it gibbous whenever it is up, so the
+  // terminator path cannot be looked at without moving the light that draws it.
+  uniform vec3 uMoonPhaseSun;
+  uniform float uMoonPhaseOverride;
   // 0 below the cloud deck, 1 above it. The deck is a layer in the air, not a
   // picture on the sky, so it is not between the eye and the sky once crossed.
   uniform float uCloudAbove;
+  /**
+   * How far the eye is above the deck, 0..1, for the hand-over to the shell.
+   *
+   * The dome stops painting cloud where its ray misses the deck - there is no
+   * cloud in that sky - but it cannot cut on the deck's own top: the shell only
+   * appears at 3 km, and a hard cut at 2.4 km left a cloudless band for the eye
+   * climbing through it. The cut fades over the band instead, so one picture is
+   * always on.
+   */
+  uniform float uDeckAbove;
   // Where the eye is relative to the body's centre, and the radius of the deck
   // shell. The view ray is intersected with that shell, and the direction from
   // the centre to the hit is the coordinate the deck samples its field at - so
@@ -127,10 +148,20 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
       hash31(cell + 9.1),
       hash31(cell + 17.3)
     ) - 0.5;
-    float point = 1.0 - smoothstep(0.05, 0.14, length(local - jitter * 0.55));
+    // A star used to be a fixed 0.05 cells wide, which at 140 cells per radian
+    // is a third of a pixel: as the camera turns, each one lands on and off
+    // pixel centres and the whole sky twinkles at the frame rate instead of
+    // shining. The core now has a one-pixel floor measured from the derivative
+    // of the lattice - smooth across cell edges, unlike a derivative of the
+    // fract - and the light it gains in area is taken back in brightness, so a
+    // star too small to resolve is steady rather than a blob.
+    float cellPixels = max(length(fwidth(starSpace)), 1e-5);
+    float core = max(0.05, cellPixels * 0.8);
+    float point = 1.0 - smoothstep(core, core * 2.8, length(local - jitter * 0.55));
+    float starEnergy = (0.05 * 0.05) / (core * core);
     float twinkle = 0.65 + 0.35 * sin(hash31(cell + 3.0) * 80.0);
     vec3 starTint = mix(vec3(0.62, 0.75, 1.0), vec3(1.0, 0.9, 0.72), hash31(cell + 5.3));
-    return starTint * present * point * twinkle * 1.6;
+    return starTint * present * point * starEnergy * twinkle * 1.6;
   }
 
   float valueNoise2(vec2 p) {
@@ -142,6 +173,71 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
     float c = hash21(i + vec2(0.0, 1.0));
     float d = hash21(i + vec2(1.0, 1.0));
     return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+  }
+
+  // One mare: a broad, slightly irregular dark basin on the disc's own face.
+  // The wobble turns and squashes it, so seven basins do not read as seven
+  // circles, and the coastline wanders with the angle instead of sitting on a
+  // rim.
+  float mareMask(vec2 uv, vec2 centre, float radius, float wob) {
+    vec2 d = uv - centre;
+    float cs = cos(wob * 6.2831);
+    float sn = sin(wob * 6.2831);
+    d = vec2(d.x * cs + d.y * sn, d.y * cs - d.x * sn);
+    d.x *= 1.0 + 0.30 * wob;
+    // The pixel exactly at a basin's centre is d = 0, and atan(0, 0) is
+    // undefined: the angle would be NaN, the coastline NaN, and the disc's
+    // albedo with it. Nudging the centre off zero keeps the winding finite for
+    // the one pixel that lands there.
+    vec2 safeD = d + vec2(1e-5, 1e-5);
+    float angle = atan(safeD.y, safeD.x);
+    float edge = 1.0 + 0.16 * sin(angle * 3.0 + wob * 9.0);
+    return 1.0 - smoothstep(0.45, 1.0, length(d) / (radius * edge));
+  }
+
+  // One crater as a pair: a bright rim in x and a shadowed floor in y.
+  vec2 craterFace(vec2 uv, vec2 centre, float radius) {
+    float d = length(uv - centre) / radius;
+    float rim = smoothstep(0.70, 0.90, d) * (1.0 - smoothstep(0.90, 1.10, d));
+    float floorShade = 1.0 - smoothstep(0.0, 0.78, d);
+    return vec2(rim, floorShade);
+  }
+
+  /**
+   * The air's own colour for a direction, with no cloud, star or body in it.
+   *
+   * Both halves of the sky are this one function, so they cannot disagree on the
+   * line between them. The upper half adds clouds and stars on top; the lower
+   * half is the same air with a longer path through it. h is clamped at the
+   * horizon rather than mirrored, so at dir.y = 0 the answer is the horizon's
+   * own colour - including the sunset tint and the sun-side lobe, which the old
+   * below-horizon branch had none of. That missing tint is why a straight slice
+   * showed through the clouds at dusk (two 8-bit steps meeting), and why the
+   * half under the horizon was a flat pale plate instead of sky.
+   */
+  vec3 airSky(vec3 d, float nightF, float airF, vec3 spaceCol) {
+    float h = clamp(d.y, 0.0, 1.0);
+    float grad = pow(1.0 - h, 3.2);
+    vec3 s = mix(uZenithColor, uHorizonColor, grad);
+    s = mix(s, uHorizonColor, (1.0 - smoothstep(0.0, 0.14, h)) * 0.28);
+    float sunPath = 1.0 / max(uSunDir.y + 0.06, 0.05);
+    vec3 sunTrans = exp(-sunPath * vec3(0.010, 0.022, 0.052));
+    sunTrans /= max(max(sunTrans.r, sunTrans.g), sunTrans.b);
+    s *= mix(vec3(1.0), sunTrans, clamp(uSunWarmth, 0.0, 1.0) * airF * grad);
+    vec3 sunDir3 = normalize(uSunDir);
+    float wide = max(0.0, dot(normalize(d), sunDir3));
+    float lowBand = pow(1.0 - smoothstep(0.0, 0.42, h), 2.0);
+    s += uSunColor * wide * lowBand * 0.05 * airF * (0.4 + 0.6 * uSunWarmth);
+    // The golden-hour term, which used to live after the split and so existed on
+    // one side of the horizon only.
+    if (uSunWarmth > 0.01 && uSunDir.y > -0.25) {
+      float lobe = pow(wide, 6.0) * 0.11;
+      float band = pow(1.0 - smoothstep(0.0, 0.34, h), 3.0) * 0.07;
+      s += uSunColor * (lobe + band) * uSunWarmth * airF;
+    }
+    float spaceMask = smoothstep(0.02, 0.52, h) * nightF;
+    s = mix(s, vec3(0.0), spaceMask * 0.97);
+    return mix(spaceCol, s, airF);
   }
 
   void main() {
@@ -211,27 +307,44 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
     // Declared before the hemisphere split: the below-horizon branch needs the
     // same night factor to decide how many stars survive under the body.
     float night = 1.0 - smoothstep(-0.15, 0.20, uSunDir.y);
+    // Stars have their own, steeper gate.
+    //
+    // They used the cloud's night factor, which is still about 0.6 when the sun is
+    // two degrees up - so a bright peach dawn sky had the whole field showing. A
+    // star is not a cloud: it is visible exactly when the sky is dark, and the sky
+    // stops being dark within a couple of degrees of sunrise. This reaches zero by
+    // the time the disc is 3 degrees up, and comes back on the way down.
+    float starNight = 1.0 - smoothstep(-0.10, 0.05, uSunDir.y);
     vec3 sky;
-    if (dir.y < 0.0) {
+    // The split sits a couple of degrees under the geometric horizon so the
+    // cloud layer, which lives in the upper branch, is drawn a little past the
+    // line and can fade across it instead of ending on it.
+    if (dir.y < -0.10) {
       // Below the horizon is the planet: its air, then the ground it lies on.
       // How much air is left decides which one the eye sees, and keyed to
       // 1 - air it was the wrong way round - a climb to 10 km painted three
       // quarters of the ground's place black before any body covered it, which
       // is the "bottom half is random colours" seen from a cloud deck.
       float below = clamp(-dir.y, 0.0, 1.0);
-      vec3 ground = uHorizonColor * (1.0 - 0.45 * below);
       // No ground share in vacuum. The share used to come from the air column
       // alone, and in orbit it still painted the lower half of the sky a flat
       // slate - the polygon that covered the frame at 400 km. Space gets the
       // stars and the body's own geometry, nothing else.
       float groundShare = uInSpace > 0.5 ? 0.0 : airShare;
-      sky = mix(space, ground, groundShare);
+      // The same air the sky above is made of, at the value it has on the line,
+      // thickening as the eye looks further down: a longer path through the same
+      // stuff. This branch used to paint a flat uHorizonColor wash with no
+      // gradient and no sunset tint, which is the plain colour that sat under
+      // the pretty sky whenever the eye was high.
+      sky = airSky(dir, night, airShare, space) * mix(1.0, 0.62, below * groundShare);
       // From altitude the lower half of the frame is still sky before a body
       // covers it. The old early return made it opaque ground at every height,
       // so half the stars vanished the moment the eye left the soil. Only the
       // share that has actually become air hides them; the planet mesh (drawn
       // in front of the dome) hides the rest.
-      float lowStarSky = max(night, 1.0 - smoothstep(0.02, 0.35, air));
+      // Thin air is the one place stars survive daylight, because there is nothing
+      // left up there to scatter the sun into them - but even then only a hint.
+      float lowStarSky = max(starNight, (1.0 - smoothstep(0.02, 0.35, air)) * 0.6);
       sky += starField(dir) * lowStarSky * (1.0 - groundShare);
       // This branch used to return here, before the solar and lunar discs. In
       // planet view the eye looks *down* at the body, so every ray that can see
@@ -272,9 +385,19 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
     // than the air away from it, and that difference is what says where the light
     // is when the disc itself is behind you or out of frame. Scattering only - it
     // fades out in vacuum and it never touches the below-horizon branch.
-    vec3 sunFlat = normalize(vec3(uSunDir.x, 0.0, uSunDir.z) + vec3(1e-4));
-    vec3 rayFlat = normalize(vec3(dir.x, 0.0, dir.z) + vec3(1e-4));
-    float towardSun = max(0.0, dot(rayFlat, sunFlat));
+    // The lit side is three-dimensional, because the air is.
+    //
+    // Both vectors used to be flattened onto the viewer's horizon - the sun's
+    // bearing and the ray's - so the warm crescent sat at the eye's azimuth
+    // rather than where the sun actually lights the sky. Turning the camera
+    // swung it around; from altitude it ringed the whole horizon equally, which
+    // is the opposite of a lit face and a dark one. The angle between the ray
+    // and the sun is the scattering angle, and it needs no plane: with the sun
+    // low, the sky toward it is warm and the sky opposite is not, from any
+    // direction the eye turns. The height term below still keeps the warmth at
+    // the horizon instead of spreading it up the dome.
+    vec3 sunDir3 = normalize(uSunDir);
+    float towardSun = max(0.0, dot(normalize(dir), sunDir3));
     float lowBand = pow(1.0 - smoothstep(0.0, 0.42, h), 2.0);
     sky += uSunColor * towardSun * lowBand * 0.05 * airShare * (0.4 + 0.6 * uSunWarmth);
 
@@ -302,14 +425,14 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
     // collapsed near the celestial poles and stretched into large sideways
     // discs, while a direction-space lattice keeps every star round and stable
     // as the camera turns. Star points are deliberately sub-pixel-small.
-    float starSky = max(night, 1.0 - smoothstep(0.02, 0.35, air));
+    float starSky = max(starNight, (1.0 - smoothstep(0.02, 0.35, air)) * 0.6);
     if (starSky > 0.01) sky += starField(dir) * starSky;
 
     // Light, procedural cloud bands projected on a virtual plane. The plane
     // drifts with time and the bands are layered at two scales, so it reads as
     // moving air rather than a still pattern; a storm raises the coverage and
     // lowers the ceiling into an overcast instead of only tinting the sky.
-    if (dir.y > 0.0) {
+    if (dir.y > -0.10) {
       float storm = clamp(uStorm, 0.0, 1.0);
       // The deck's own sample coordinate: where this view ray crosses the deck
       // shell, as a direction from the body's centre. It used to be a plane
@@ -321,25 +444,36 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
       float rayB = dot(uCloudEye, dir);
       float rayC = dot(uCloudEye, uCloudEye) - uCloudDeckRadius * uCloudDeckRadius;
       float rayDisc = rayB * rayB - rayC;
+      bool deckHit = false;
       if (rayDisc > 0.0) {
         float rayT = -rayB - sqrt(rayDisc);
-        if (rayT > 0.0) cloudDir = normalize(uCloudEye + dir * rayT);
+        if (rayT > 0.0) {
+          cloudDir = normalize(uCloudEye + dir * rayT);
+          deckHit = true;
+        }
       }
+      // Above the deck the cloud is a sheet under the eye, and a ray that misses
+      // it is looking at empty sky. The dome painted cloud there anyway, which is
+      // why a climb to a few kilometres still showed sky full of cloud above the
+      // layer the eye was above - cloud where there was no deck to make it.
+      float deckGate = (rayC > 0.0 && !deckHit) ? (1.0 - clamp(uDeckAbove, 0.0, 1.0)) : 1.0;
       vec2 drift = vec2(uCloudTime * ${CLOUD_DRIFT.x}, uCloudTime * ${CLOUD_DRIFT.y});
       // The very mask the deck shell draws, from the same function: same field,
       // same scale, same drift, same threshold. The sky used to paint cumulus on
       // a threshold of its own and add a cirrus layer the shell did not have, so
       // the sky could be full of cloud while the deck over that same ground was
       // empty - clouds overhead from below, clear water from above it.
-      float deckCoverage = 0.5 + 0.45 * storm;
+      float deckCoverage = clamp(uCloudCoverage, 0.0, 1.0);
       float deckThreshold = mix(0.86, 0.46, deckCoverage);
-      float density = cloudFieldCoverage(
+      float density = deckGate * cloudFieldCoverage(
         cloudDir,
         drift,
         ${(CLOUD_FIELD_SCALE * 2.2).toFixed(1)},
         deckThreshold
       );
-      float cloudFade = smoothstep(0.0, mix(0.30, 0.12, storm), dir.y);
+      // Starts under the line, not on it: a cloud whose geometry crosses the
+      // horizon thins out across a couple of degrees instead of being cut.
+      float cloudFade = smoothstep(-0.10, mix(0.30, 0.12, storm), dir.y);
 
       // Clouds are lit, not tinted. The sunward side of a puff catches the
       // light while its shadow side keeps the sky's fill, and the thin lit edge
@@ -444,9 +578,11 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
     if (sunAbove > 0.002) {
       vec3 sunC = normalize(uSunDir);
       float sunAngle = acos(clamp(dot(dir, sunC), -1.0, 1.0));
-      // Readable, not true-scale. At its real half a degree the sun is a tenth of
-      // the width of the HUD text and still reads as a smudge; two degrees is the
-      // size that says "sun" at a glance while staying a body with an edge.
+      // Readable, not true-scale. The real sun is about half a degree across; this
+      // one is 0.034 rad in RADIUS, which is a 3.9-degree disc - roughly eight
+      // times its true angular size. True scale is a tenth of the width of the HUD
+      // text and reads as a smudge, so the disc is drawn large enough to be a body
+      // with a limb and small enough not to look like a second moon.
       const float SUN_RADIUS = 0.034;
       float across = clamp(sunAngle / SUN_RADIUS, 0.0, 1.0);
       // One screen pixel of edge, whatever the sun's size on screen: the disc
@@ -476,9 +612,19 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
       float aureole = exp(-sunAngle * 5.0) * 0.055;
       float wash = exp(-sunAngle * 1.6) * 0.020;
       vec3 bloomTint = mix(uSunColor, uHorizonColor * 1.15, 0.35 + 0.35 * uSunWarmth);
-      sky += bloomTint * (aureole + wash) * airGlow * (0.6 + 0.4 * intensity) * sunAbove;
-      sky += discColor * disc * limb * (2.4 + 0.8 * intensity) * sunAbove;
-      sky += uSunColor * (glare * (0.55 + 0.45 * intensity) + corona) * sunAbove;
+      // Per pixel, not by the sun's centre.
+      //
+      // sunAbove is one number for the whole disc - it fades everything together
+      // as the sun's middle crosses -0.12..0.05. Near sunset that left the limb
+      // below dir.y = 0 painted onto the ground branch's colour at full
+      // brightness and stopping dead on a straight line. This fades each pixel as
+      // it crosses the horizon, which is what air does to a setting sun and what
+      // makes the disc sit in the ground's haze instead of being pasted over it.
+      // Unity in space, where there is no horizon to cross.
+      float limbFade = uInSpace > 0.5 ? 1.0 : smoothstep(-0.02, 0.005, dir.y);
+      sky += bloomTint * (aureole + wash) * airGlow * (0.6 + 0.4 * intensity) * sunAbove * limbFade;
+      sky += discColor * disc * limb * (2.4 + 0.8 * intensity) * sunAbove * limbFade;
+      sky += uSunColor * (glare * (0.55 + 0.45 * intensity) + corona) * sunAbove * limbFade;
     }
 
     // The lunar disc.
@@ -507,16 +653,26 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
       float moonAngle = acos(clamp(dot(dir, moonC), -1.0, 1.0));
       const float MOON_RADIUS = 0.027;
       float moonAcross = clamp(moonAngle / MOON_RADIUS, 0.0, 1.0);
-      float moonDisc = 1.0 - smoothstep(0.93, 1.0, moonAcross);
+      // One screen pixel of edge, the same rule the sun follows. A fixed fraction
+      // of the radius is only smooth at one on-screen size, and this was 7% of the
+      // disc - at a two-degree moon that is most of the limb, so the body had a
+      // broad soft ring where the sun has a crisp one, on top of the facets.
+      float moonEdge = max(fwidth(moonAngle) * 1.5, 1e-4);
+      float moonDisc = 1.0 - smoothstep(MOON_RADIUS - moonEdge, MOON_RADIUS + moonEdge, moonAngle);
       // A moon is a body, not a weather light: the night multiplier dims its
       // halo but must not make it vanish under a clear sky at moonrise, which is
       // what "I only see a sun" was. It still builds with its own elevation.
       float moonLevel = clamp(uMoonIntensity, 0.0, 1.0);
-      float moonShow = 0.62 + 0.38 * moonLevel;
+      // This was 0.62 + 0.38 * moonLevel: a floor of nearly two thirds, so a moon
+      // at moonrise was almost as bright as one overhead and the whole night read
+      // as one flat moon. A rising moon should be a body you notice arriving.
+      float moonShow = 0.30 + 0.70 * moonLevel;
       // Where the sun is, from the moon's point of view. A moon has a phase: it
       // is a lit sphere, not a painted circle, and the phase follows from the
       // angle between the two bodies - full opposite the sun, new in front of it.
-      vec3 sunC = normalize(uSunDir);
+      // The phase light: the real sun, unless a dev has stood a test sun beside
+      // the moon to make a crescent that the orbit never produces.
+      vec3 sunC = normalize(uMoonPhaseOverride > 0.5 ? uMoonPhaseSun : uSunDir);
       float sunMoon = dot(sunC, moonC);
       float moonPhase = clamp((1.0 - sunMoon) * 0.5, 0.0, 1.0);
       if (moonDisc > 0.002) {
@@ -529,10 +685,41 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
         vec2 sunInPlane = vec2(dot(sunC, right), dot(sunC, faceUp));
         vec2 moonUv = vec2(dot(dir, right), dot(dir, faceUp)) / MOON_RADIUS;
         float radius2 = dot(moonUv, moonUv);
-        float basins = valueNoise2(moonUv * 2.1 + 17.0);
-        float craters =
-          valueNoise2(moonUv * 6.5 - 4.0) * 0.55 + valueNoise2(moonUv * 17.0) * 0.45;
-        float albedo = 0.58 + 0.30 * craters + 0.24 * smoothstep(0.42, 0.86, basins);
+        // The face is authored, not sampled noise.
+        //
+        // Two octaves of value noise read as a mottle: at the thirty pixels the
+        // moon covers on screen there was no landmark to see, so the disc was grey
+        // and blank with a limb and nothing else. A moon is recognised by its
+        // maria - the broad dark basins - and by the bright rims of its craters,
+        // and both are large enough to survive that size. Seven maria and eight
+        // craters, laid out roughly as the near side is, in the disc's own frame
+        // so they stay put on the body while the sky turns.
+        float maria = 0.0;
+        maria = max(maria, mareMask(moonUv, vec2(-0.35, 0.42), 0.36, 0.30));
+        maria = max(maria, mareMask(moonUv, vec2(-0.02, 0.28), 0.24, 0.10));
+        maria = max(maria, mareMask(moonUv, vec2(0.20, 0.10), 0.27, 0.60));
+        maria = max(maria, mareMask(moonUv, vec2(0.55, 0.20), 0.19, 0.20));
+        maria = max(maria, mareMask(moonUv, vec2(-0.62, -0.05), 0.40, 0.80));
+        maria = max(maria, mareMask(moonUv, vec2(-0.10, -0.45), 0.26, 0.45));
+        maria = max(maria, mareMask(moonUv, vec2(0.35, -0.42), 0.20, 0.70));
+
+        vec2 crater = vec2(0.0);
+        crater = max(crater, craterFace(moonUv, vec2(0.02, -0.62), 0.11));
+        crater = max(crater, craterFace(moonUv, vec2(-0.22, 0.02), 0.10));
+        crater = max(crater, craterFace(moonUv, vec2(-0.54, 0.30), 0.07));
+        crater = max(crater, craterFace(moonUv, vec2(0.10, 0.56), 0.09));
+        crater = max(crater, craterFace(moonUv, vec2(-0.06, -0.12), 0.08));
+        crater = max(crater, craterFace(moonUv, vec2(-0.80, -0.22), 0.07));
+        crater = max(crater, craterFace(moonUv, vec2(-0.30, -0.78), 0.09));
+        crater = max(crater, craterFace(moonUv, vec2(0.58, -0.10), 0.06));
+
+        // Grain under the landmarks, so the highlands are rock and not paper.
+        float grain = valueNoise2(moonUv * 14.0 + 3.0);
+        // Near side: highlands near 0.9, maria at 0.44, rims brighter and floors
+        // darker. The top of the range plus the limb term stays under the point
+        // where the tonemap clips, which is what threw the maria away before.
+        float albedo = 0.90 + 0.12 * grain - 0.46 * maria;
+        albedo += 0.18 * crater.x - 0.22 * crater.y;
         float dustLimb = 0.55 + 0.45 * sqrt(max(0.0, 1.0 - radius2));
         float highlands = smoothstep(0.55, 1.0, sqrt(min(1.0, radius2))) * 0.28;
         // A moon is grey rock, not blue light: the night colour is a tint on it,
@@ -541,14 +728,22 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
         // Gain is kept under the point where the surface clips: at 2.6 the lit
         // face saturated to flat white and the albedo, the limb and the warm
         // terminator underneath it were all thrown away by the clamp.
-        vec3 moonSurface = moonRock * (albedo * dustLimb + highlands) * 1.7;
+        // Gain under the clip point. At 1.7 the lit face peaked near 2.4, and the
+        // tonemap plus bloom flattened everything above 1.0 into white - which is
+        // exactly what the moon looked like on screen: a featureless hole. At 1.0
+        // the same surface peaks near 1.45, so the limb, the maria and the warm
+        // terminator all survive the curve instead of being cut off by it.
+        vec3 moonSurface = moonRock * (albedo * dustLimb + highlands) * 1.0;
         // The sphere's own normal at this texel, in the disc's frame: the third
         // axis points at the observer, so the sunward test is a dot product and
         // the terminator falls out of the geometry instead of being drawn on.
         float normalZ = sqrt(max(0.0, 1.0 - radius2));
         float illumination =
           moonUv.x * sunInPlane.x + moonUv.y * sunInPlane.y - normalZ * sunMoon;
-        float litMask = smoothstep(-0.05, 0.05, illumination);
+        // A soft terminator: the lighting function on a sphere is continuous, and
+        // a five-hundredths threshold drew it as a knife edge once the face had
+        // contrast to show.
+        float litMask = smoothstep(-0.16, 0.06, illumination);
         // Sunlight grazing the terminator has crossed the longest path of the
         // moon's own dust, so the last few degrees before the shadow read warm.
         float grazing =
@@ -562,8 +757,10 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
       }
       // A crescent lights less air than a full disc, so its halo thins with the
       // phase instead of betraying the shape it paints.
+      // The tight ring is halved: the bloom pass picks it up and spreads it back
+      // over the disc, which is the other half of why the face came out white.
       float moonGlow =
-        (exp(-moonAngle * 60.0) * 0.20 + exp(-moonAngle * 11.0) * 0.055) *
+        (exp(-moonAngle * 60.0) * 0.12 + exp(-moonAngle * 11.0) * 0.055) *
         (0.35 + 0.65 * moonPhase);
       sky += uMoonColor * moonGlow * moonShow;
     }
@@ -593,9 +790,28 @@ export function createSkyDome(
   moonDir: THREE.Vector3,
 ): SkyDome {
   const radius = Math.max(300, config.terrainRadius * 1.5);
-  // 64 x 32: at orbit the whole sky is this sphere's interior, and a coarser
-  // mesh drew the below-horizon boundary as long straight segments.
-  const geometry = new THREE.SphereGeometry(radius, 64, 32);
+  // 256 x 128, because the sun and the moon are drawn *on* this mesh and a facet
+  // is the smallest thing their outlines can resolve to.
+  //
+  // At 64 x 32 a facet edges 2PI/64 = 0.098 rad, and the sun's disc is 0.034 rad
+  // in radius - a diameter of 0.068, smaller than one facet. Interpolated across
+  // a single quad, `dot(dir, sunC)` is a bilinear patch, so the disc's iso-contour
+  // came out as straight segments meeting at facet corners: a sun cut into pieces
+  // at any elevation, and worst where it straddled an edge, because `fwidth`
+  // jumps there and the anti-aliased limb was smeared by three times its radius.
+  // The comment that used to justify 64 x 32 was about the below-horizon boundary
+  // reading as long straight segments - the same trade-off, seen from the ground.
+  //
+  // 256 x 128 fixed the sun (a facet is 0.0245 rad against a 0.068 rad disc,
+  // nearly three across) but left the moon as the smaller body: its disc is 0.054
+  // rad across, only 2.2 facets, so it was still drawn as a polygon. 384 x 192
+  // puts a facet at 0.0164 rad, three and a bit across the moon and four across
+  // the sun, which is where an outline stops reading as segments.
+  //
+  // The cost is one mesh: 74k vertices and 147k triangles, against a fragment
+  // shader whose per-pixel work is unchanged - this buys resolution for the
+  // interpolated direction, not more shading.
+  const geometry = new THREE.SphereGeometry(radius, 384, 192);
 
   const zenithColor = new THREE.Color(config.skyZenithDay);
   const horizonColor = new THREE.Color(config.skyHorizonDay);
@@ -621,13 +837,17 @@ export function createSkyDome(
       uEyeInPit: { value: 0 },
       uCloudTime: { value: 0 },
       uStorm: { value: 0 },
+      uCloudCoverage: { value: 0.2 },
       // Set every frame from the eye's altitude above the terrain.
       uAirDensity: { value: 1 },
       // 1 in orbit: see the uniform's note. Set from the planet-view state.
       uInSpace: { value: 0 },
       uMoonBodyDrawn: { value: 0 },
+      uMoonPhaseSun: { value: new THREE.Vector3(1, 0, 0) },
+      uMoonPhaseOverride: { value: 0 },
 
       uCloudAbove: { value: 0 },
+      uDeckAbove: { value: 0 },
       uCloudEye: { value: new THREE.Vector3(0, 0, 0) },
       uCloudDeckRadius: { value: 1 },
       uLimbY: { value: 0 },

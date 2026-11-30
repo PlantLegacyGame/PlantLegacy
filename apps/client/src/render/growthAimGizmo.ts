@@ -101,6 +101,8 @@ export interface GrowthAimParts {
   bud: THREE.Mesh;
   /** The explicit move-joint handle at the mouth. */
   originPuck: THREE.Mesh;
+  /** T60: the legal direction band around the mouth. */
+  envelope: THREE.Group;
   /** The arrowhead that makes the aim direction readable from any orbit. */
   directionCone: THREE.Mesh;
   /** A hoop lying on the soil where the shoot crosses it. */
@@ -314,6 +316,7 @@ export interface AimPartVisibility {
   trail: boolean;
   landing: boolean;
   drop: boolean;
+  envelope: boolean;
 }
 
 /**
@@ -355,6 +358,8 @@ export function aimPartVisibility(input: {
     // bud under the ground is exactly the case where "how far down" is the whole
     // question, so hiding the post there hid the answer.
     drop: true,
+    // T60: the gene envelope is the space around the aim, not a second aim.
+    envelope: true,
   };
 }
 
@@ -495,6 +500,12 @@ export function createGrowthAimGizmo(ctx: AppContext, hooks: GrowthAimGizmoHooks
     );
     directionCone.renderOrder = 1003;
 
+    // T60: a translucent legal-direction band, rebuilt when the selected type
+    // changes. It sits under the shoot so it never competes with the aim itself.
+    const envelope = new THREE.Group();
+    envelope.name = 'growth-envelope';
+    envelope.renderOrder = 995;
+
     // The mouth the part leaves from. A translucent fill makes the base ring read
     // as a hole in the part rather than a hoop floating near it.
     const mouthDisc = new THREE.Mesh(
@@ -552,6 +563,7 @@ export function createGrowthAimGizmo(ctx: AppContext, hooks: GrowthAimGizmoHooks
       ghost,
       bud,
       originPuck,
+      envelope,
       directionCone,
       tipRing,
       pierce,
@@ -582,6 +594,7 @@ export function createGrowthAimGizmo(ctx: AppContext, hooks: GrowthAimGizmoHooks
       ghost,
       bud,
       originPuck,
+      envelope,
       directionCone,
       pierce,
       tipRing,
@@ -651,6 +664,17 @@ export function createGrowthAimGizmo(ctx: AppContext, hooks: GrowthAimGizmoHooks
       tipClearOfGround: hooks.isTipClearOfGround(),
       crossesSoil: hooks.crossesSoil(),
     });
+    // The envelope fill is one colour with the aim; only its boundary rings take
+    // the held ink, so the envelope can say "at the edge" without becoming a
+    // second verdict on the aim.
+    current.envelope.visible = visibility.envelope;
+    const envelopeEdgeInk = hooks.isAimHeldByGene?.() ? AIM_ARROW_HELD_INK : AIM_ARROW_INK;
+    for (const child of current.envelope.children) {
+      if (!(child instanceof THREE.Mesh)) continue;
+      const material = child.material as THREE.MeshBasicMaterial;
+      const color = child.userData.envelopeEdge ? envelopeEdgeInk : AIM_ARROW_INK;
+      if (material.color.getHex() !== color) material.color.setHex(color);
+    }
     current.ring.visible = visibility.ring;
     current.mouthDisc.visible = visibility.mouthDisc;
     current.ghost.visible = visibility.ghost;

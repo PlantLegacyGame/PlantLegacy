@@ -1,3 +1,4 @@
+import type { SeasonRing } from '../ops/plantSeasonRings.ts';
 import type { DevAction } from './devAction.ts';
 
 /** What the caller has to act on: a live plant, a player row, or neither. */
@@ -33,6 +34,8 @@ export interface PlantCommandPorts {
    */
   grantItem(itemId: string, count: number): Promise<number>;
   endSeason(): { season: string | number };
+  /** Replaces the plant's season rings with `rings`, returning how many it took. */
+  seedSeasonRings(rings: SeasonRing[]): number;
   /** Tops the plant up enough to grow; false when it no longer exists. */
   prepareRootGrowth(): boolean;
   /** Lowest root (or the crown when there is none), and whether roots exist. */
@@ -52,6 +55,39 @@ export interface PlantCommandPorts {
 
 function finite(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+/**
+ * A plausible ring history, for looking at the growth rings without waiting out
+ * seasons.
+ *
+ * It exists because a plant cannot live two seasons on this server: the calamity
+ * at a boundary takes every plant still standing, so a plant only ever carries
+ * more than one ring when it inherits them (an heirloom seed) or when a dev seeds
+ * them. Growth tapers as the plant matures, and the middle season is a bad one, so
+ * the drawing has something to show: wider bands where it grew, a darker one where
+ * it lost tissue.
+ */
+export function demoSeasonRings(count: number): SeasonRing[] {
+  const rings: SeasonRing[] = [];
+  for (let i = 0; i < count; i += 1) {
+    const growths = Math.max(2, 18 - i * 4);
+    const damaged = i === Math.floor(count / 2);
+    rings.push({
+      season: i + 1,
+      startedTick: i * 2000,
+      lastTick: i * 2000 + 1800,
+      growths,
+      growthsByType: { root: growths, branch: Math.max(0, growths - 4) },
+      damageEvents: damaged ? 2 : 0,
+      biomassLost: damaged ? 14 : 0,
+      nodesLost: damaged ? 1 : 0,
+      uproots: 0,
+      reroots: 0,
+      tierChanges: 0,
+    });
+  }
+  return rings;
 }
 
 function noPlant(ports: PlantCommandPorts, action: DevAction): true {
@@ -212,6 +248,13 @@ export function handlePlantCommand(
         (added) => ports.respond(action.type, { ok: added > 0, itemId, added }),
         () => ports.respond(action.type, { ok: false, error: 'grant_failed', itemId }),
       );
+      return true;
+    }
+    case 'dev_seed_rings': {
+      if (!ctx.hasPlant) return noPlant(ports, action);
+      const seasons = Math.min(12, Math.max(1, Math.round(finite(action.seasons) ?? 3)));
+      const seeded = ports.seedSeasonRings(demoSeasonRings(seasons));
+      ports.respond(action.type, { ok: true, seasons: seeded });
       return true;
     }
     case 'dev_end_season': {

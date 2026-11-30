@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   mouthRadiusFor,
+  ROOT_BUBBLE_RADIUS_FLOOR_M,
   ROOT_CAVITY_CROWN_CLEARANCE,
   ROOT_CAVITY_MARGIN_RATIO,
   type RootCavityBubble,
   rimModeFor,
+  rootBubbleFor,
   rootCavityShape,
 } from './shape.ts';
 
@@ -90,6 +92,29 @@ describe('the cavity is sized by the roots that dug it', () => {
     // a 2 m one (16 cm allowed); the same hillside, two mouth sizes.
     assert.equal(rimModeFor([20, 20.15], 1), 'slope');
     assert.equal(rimModeFor([20, 20.15], 2), 'flat');
+  });
+
+  it('digs where a part is drawn, at the radius it has grown to (A28)', () => {
+    const drawn = { x: 1.5, y: 16.2, z: -0.5 };
+    const bubbleAt = (radius: number, growthProgress: number) =>
+      rootBubbleFor({ id: 'root-1', radius, growthProgress }, drawn);
+
+    // The bubble is the drawn point, not the node's target: a root heading for
+    // (0, 12, 0) while 20% of it is in the soil still digs at 20%.
+    assert.deepEqual(bubbleAt(0.4, 0.2), { id: 'root-1', ...drawn, radius: 0.4 * 0.25 });
+
+    // A part that has just started already opens soil, and the floor sits on the
+    // result: applying it to the radius first gave 5 mm.
+    assert.equal(bubbleAt(0.4, 0).radius, 0.1);
+    assert.equal(bubbleAt(0.01, 0).radius, ROOT_BUBBLE_RADIUS_FLOOR_M);
+
+    // Growth raises it in step, and a finished part is its own radius.
+    assert.equal(bubbleAt(0.8, 0.5).radius, 0.4);
+    assert.equal(bubbleAt(0.8, 1).radius, 0.8);
+
+    // A stale progress outside 0..1 cannot inflate or invert it.
+    assert.equal(bubbleAt(0.8, 4).radius, 0.8);
+    assert.equal(bubbleAt(0.8, -2).radius, 0.2);
   });
 
   it('calls level ground flat and a hillside a slope', () => {

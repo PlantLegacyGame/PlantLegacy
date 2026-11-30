@@ -28,6 +28,7 @@ import {
   tissueMassQuota,
 } from '@plant-legacy/shared/growth';
 import { newId } from '@plant-legacy/shared/ids';
+import { rngFor } from '@plant-legacy/shared/math';
 import { isCleanRepair, repairPlantGraph } from '@plant-legacy/shared/plantGraphRepair';
 import { validatePlantGraph } from '@plant-legacy/shared/plantGraphValidator';
 import { eventBus, GAME_EVENTS } from './eventBus.ts';
@@ -54,9 +55,13 @@ import {
   checkLevelUp,
   decayPlantPressure,
   dominantSignature,
+  type MutationCardPreview,
+  mutationBilledUpkeep,
   mutationEffects,
+  mutationEffectTags,
   mutationLevel,
   mutationMaintenance,
+  previewMutationCard,
   type ResolvedMutationEffects,
   recordInvestment,
   rollMutation,
@@ -155,6 +160,8 @@ export class PlantWorld {
   private resourceProvider: ((x: number, z: number) => TileResources) | null = null;
   private resourceSink: ResourceSink | null = null;
   private growthResistanceProvider: ((x: number, y: number, z: number) => number) | null = null;
+  /** Does this point have soil for a root? Wired to the terrain's crust depth. */
+  private rootDepthProvider: ((x: number, y: number, z: number) => boolean) | null = null;
   /**
    * Photosynthesis for one plant over a span of seconds.
    *
@@ -166,9 +173,15 @@ export class PlantWorld {
   private photosynthesisHook: ((plant: Plant, seconds: number) => void) | null = null;
 
   private activeTickRateHz: number;
-  /** Elapsed wall time banked for a tier that runs below the active rate. */
-  private nearAccumulatorMs = 0;
-  private dormantAccumulatorMs = 0;
+  /**
+   * The world seed every keyed random stream draws from.
+   *
+   * Null means no seed was assigned, and each stream falls back to the injected
+   * generator, which is how the unit tests drive a roll by hand.
+   */
+  private worldSeed: number | null = null;
+  /** Dev stress plants, numbered so each is placed the same way on every run. */
+  private devStressPlantCount = 0;
 
   private tierMachine: PlantTierStateMachine;
 
@@ -287,6 +300,11 @@ export class PlantWorld {
       maxLight: 100,
       maxMoisture: 100,
       maxMinerals: 100,
+      wearDecayPerS: 0.004,
+      wearRainDecayMultiplier: 3,
+      wearRunoffMax: 0.6,
+      fineChunkCells: 5,
+      fineChunkMax: 64,
     };
     this.worldBounds = worldBounds;
     this.activeTickRateHz = tierConfig?.activeTickRateHz ?? 20;
@@ -354,6 +372,16 @@ export class PlantWorld {
   }
 
   /**
+   * Wire the crust's depth into growth. The terrain already refuses to record a
+   * tunnel below `maxDepthAt`, and without this a root would still be placed
+   * there: the plant paid energy, owned a node, and the world drew a root in
+   * empty space. Pass null to remove the gate (tests and worlds with no soil).
+   */
+  setRootDepthProvider(provider: ((x: number, y: number, z: number) => boolean) | null): void {
+    this.rootDepthProvider = provider;
+  }
+
+  /**
    * Wire the world's tile store so uptake debits the tile as well as crediting
    * the plant. Without it, absorption is free and resources are infinite.
    */
@@ -364,6 +392,35 @@ export class PlantWorld {
   /** Wire photosynthesis so near and dormant tiers are fed by the sun too. */
   setPhotosynthesis(hook: (plant: Plant, seconds: number) => void): void {
     this.photosynthesisHook = hook;
+  }
+
+  /**
+   * Move a plant down with the ground it stands on (D2).
+   *
+   * A season-end crater lowers the cells under a plant, and stored nodes do not
+   * follow the surface on their own: the plant hovered over its own pit. This is
+   * a rigid translation of every part - roots keep their depths, the shape is
+   * unchanged - not an uproot, because the event already bills the plant through
+   * the damage pipeline and tearing it out too would charge twice for one piece
+   * of ground.
+   *
+   * The node spatial index is keyed on position, so each node is removed before
+   * it moves and re-added after; leaving the old keys would make root proximity
+   * queries see parts where they no longer are. Returns the distance moved, or 0
+   * for a plant that is missing, dead or asked to move nowhere.
+   */
+  settleOntoGround(plantId: string, dropM: number): number {
+    const plant = this.plants.get(plantId);
+    if (!plant || plant.dead || !(dropM > 0) || !Number.isFinite(dropM)) return 0;
+    for (const node of plant.nodes.values()) {
+      this.nodeSpatialIndex.remove(node);
+      node.y -= dropM;
+      if (typeof node.parentAttachY === 'number') node.parentAttachY -= dropM;
+      this.nodeSpatialIndex.add(node);
+    }
+    // Bumped so the next sync carries the moved skeleton, not a cached one.
+    plant.growthSeq += 1;
+    return dropM;
   }
 
   /**
@@ -454,6 +511,28 @@ export class PlantWorld {
 
   setMutationRandom(random: () => number): void {
     this.mutationRandom = random;
+  }
+
+  /**
+   * Seed the world's random streams.
+   *
+   * A roll then depends on the seed and on the thing that needed the number (the
+   * plant, the tick, the source), not on how many rolls came before it, so a
+   * change in iteration order cannot move a result.
+   */
+  setWorldSeed(seed: number): void {
+    this.worldSeed = Number.isFinite(seed) ? Math.trunc(seed) >>> 0 : 0;
+  }
+
+  /** The seed this world was given, or 0 when it has none. */
+  getWorldSeed(): number {
+    return this.worldSeed ?? 0;
+  }
+
+  /** One mutation roll's stream, keyed by the thing that needs the number. */
+  private mutationStream(plantId: string, tick: number, source: string): () => number {
+    if (this.worldSeed === null) return this.mutationRandom;
+    return rngFor(this.worldSeed, 'mutation', source, plantId, tick);
   }
 
   /** Stat multipliers every held mutation contributes (1 when none). */
@@ -730,6 +809,7 @@ export class PlantWorld {
       visualTarget: MutationDefinition['visualTarget'];
       energyPerSecond: number;
       biomassPerSecond: number;
+      effectTags: string[];
       level: number;
       maxLevel: number;
       /** Cost of the next level; the client shows it before asking. */
@@ -748,7 +828,13 @@ export class PlantWorld {
     levelOffer: {
       mutationId: string;
       level: number;
-      cards: Array<{ id: string; label: string; step: number }>;
+      targetLevel: number;
+      cards: Array<{
+        id: string;
+        label: string;
+        step: number;
+        preview?: MutationCardPreview;
+      }>;
     } | null;
   } | null {
     const plant = this.plants.get(plantId);
@@ -764,6 +850,7 @@ export class PlantWorld {
       visualTarget: MutationDefinition['visualTarget'];
       energyPerSecond: number;
       biomassPerSecond: number;
+      effectTags: string[];
       level: number;
       maxLevel: number;
       levelCostEnergy: number;
@@ -775,7 +862,9 @@ export class PlantWorld {
       if (!definition) continue;
       const check = checkLevelUp(plant, config, definition.id, this.capacityFor(plant).energy);
       const level = mutationLevel(held);
-      const levelScale = 1 + config.levelUp.upkeepPerLevel * (level - 1);
+      // Report the bill this body actually pays, including the node/biomass
+      // scale and the upkeep ceiling. The total below is the sum of these rows.
+      const billed = mutationBilledUpkeep(plant, definition, config, level);
       mutations.push({
         id: definition.id,
         name: definition.name,
@@ -783,11 +872,9 @@ export class PlantWorld {
         visualSignature: definition.visualSignature,
         visualParams: [...definition.visualParams] as [number, number, number],
         visualTarget: definition.visualTarget,
-        // Report the billed upkeep, not the raw config number: the client shows
-        // this beside the total, and total already includes maintenance_scale.
-        energyPerSecond:
-          definition.maintenance.energyPerSecond * config.maintenanceScale * levelScale,
-        biomassPerSecond: definition.maintenance.biomassPerSecond * levelScale,
+        energyPerSecond: billed.energyPerSecond,
+        biomassPerSecond: billed.biomassPerSecond,
+        effectTags: mutationEffectTags(definition),
         level,
         maxLevel: config.levelUp.maxLevel,
         levelCostEnergy: check.cost.energy,
@@ -810,7 +897,17 @@ export class PlantWorld {
         (cooldownUntil - currentTick) / Math.max(1, this.activeTickRateHz),
       ),
       levelOffer: pending
-        ? { mutationId: pending.mutationId, level: pending.level, cards: pending.offers }
+        ? {
+            mutationId: pending.mutationId,
+            level: pending.level,
+            targetLevel: pending.level + 1,
+            cards: pending.offers.map((card) => ({
+              ...card,
+              preview:
+                previewMutationCard(plant, config, pending.mutationId, card.id, pending.level) ??
+                undefined,
+            })),
+          }
         : null,
     };
   }
@@ -1139,7 +1236,11 @@ export class PlantWorld {
       this.mutationLevelOffers.delete(plantId);
       return { ok: false, reason: check.reason };
     }
-    const cards = buildLevelOffers(config, mutationId, this.mutationRandom);
+    const cards = buildLevelOffers(
+      config,
+      mutationId,
+      this.mutationStream(plantId, check.level, `level:${mutationId}`),
+    );
     if (!cards || cards.length === 0) {
       this.mutationLevelOffers.delete(plantId);
       return { ok: false, reason: 'no_cards' };
@@ -1183,6 +1284,11 @@ export class PlantWorld {
       offers = dealt.cards ?? [];
     }
 
+    if (offers.some((offer) => offer.id === cardId)) {
+      const preview = previewMutationCard(plant, config, mutationId, cardId, check.level);
+      if (preview?.capped) return { ok: false, reason: 'effect_capped' };
+    }
+
     const result = applyLevelUpRule(
       plant,
       config,
@@ -1195,11 +1301,16 @@ export class PlantWorld {
     if (!result.ok) return { ok: false, reason: result.reason };
 
     // The cost is paid in flesh as well as energy: biomass leaves the body, not
-    // just the counter, and never below the upkeep floor.
+    // just the counter. `checkLevelUp` has already guaranteed the bill leaves
+    // tissue behind, and a chosen purchase may cross the upkeep floor - capping
+    // it there charged nothing at all to a body under the floor (C11).
     const biomassCost = result.cost?.biomass ?? 0;
     if (biomassCost > 0) {
-      const affordable = Math.max(0, plant.totalBiomass - config.upkeepBiomassFloor);
-      const spent = this.shedTissueMass(plant, Math.min(affordable, biomassCost), 'proportional');
+      const spent = this.shedTissueMass(
+        plant,
+        Math.min(biomassCost, plant.totalBiomass),
+        'proportional',
+      );
       if (spent > 0) plant.totalBiomass = Math.max(0, plant.totalBiomass - spent);
     }
     this.applyMutationSignature(plant);
@@ -1272,7 +1383,7 @@ export class PlantWorld {
       nodeType: 'growth',
       biomass: 0,
       environment,
-      random: this.mutationRandom,
+      random: this.mutationStream(plant.id, currentTick, 'growth'),
     });
     if (!acquired) return;
     this.applyMutationSignature(plant);
@@ -1457,8 +1568,12 @@ export class PlantWorld {
       this.nearTickRateHz,
       this.dormantTickRateHz,
     );
-    this.nearAccumulatorMs = 0;
-    this.dormantAccumulatorMs = 0;
+  }
+
+  /** Active ticks between two steps of a slower tier (at least one). */
+  private tierEveryTicks(tierRateHz: number): number {
+    if (!(this.activeTickRateHz > 0) || !(tierRateHz > 0)) return 1;
+    return Math.max(1, Math.round(this.activeTickRateHz / tierRateHz));
   }
 
   getPlantsByOwner(ownerId: string): Plant[] {
@@ -1605,6 +1720,15 @@ export class PlantWorld {
 
     for (const t of transitions) {
       this.pendingTierTransitions.push(t);
+      // A plant that has just gone offline may be a snapshot that came back with
+      // its parts intact and its accumulator zeroed. Recover it on the way into
+      // dormant, not on the next dormant step: with the tier gated on ticks that
+      // can be half a minute later, and until then the plant reports no biomass
+      // to the HUD and pays no upkeep.
+      if (t.newTier === 'dormant') {
+        const plant = this.plants.get(t.plantId);
+        if (plant) this.reconcileStructuralMass(plant);
+      }
       eventBus.publishSync(GAME_EVENTS.PLANT_TIER_CHANGE, {
         plantId: t.plantId,
         oldTier: t.oldTier,
@@ -1617,25 +1741,25 @@ export class PlantWorld {
     this.processTier('active', dt, currentTick);
     const activeMs = performance.now() - activeStart;
 
-    // Slower tiers are scheduled, not rescaled. Multiplying dt by the rate ratio
-    // every tick (the old behaviour) ran near plants at 4x upkeep and 4x growth,
-    // and would have run dormant plants 600x. Banking elapsed time and stepping
-    // the tier once per interval keeps every rate at exactly what config says.
-    const nearIntervalMs = 1000 / this.nearTickRateHz;
+    // Slower tiers are scheduled, not rescaled, and they are scheduled in ticks.
+    // Multiplying dt by the rate ratio every tick (the old behaviour) ran near
+    // plants at 4x upkeep and 4x growth, and would have run dormant plants 600x.
+    // Banking wall-clock milliseconds instead made the schedule depend on how
+    // long a tick took, so two servers with the same seed and inputs could step a
+    // tier a different number of times under different load - and `tickClock`
+    // deliberately drops ticks beyond `max_frame_time_ms`. A tier now steps on a
+    // tick multiple and is handed exactly that many ticks of seconds.
+    const nearEveryTicks = this.tierEveryTicks(this.nearTickRateHz);
     const nearStart = performance.now();
-    this.nearAccumulatorMs += dt * 1000;
-    if (this.nearAccumulatorMs >= nearIntervalMs) {
-      this.processTier('near', this.nearAccumulatorMs / 1000, currentTick);
-      this.nearAccumulatorMs = 0;
+    if (currentTick % nearEveryTicks === 0) {
+      this.processTier('near', nearEveryTicks / this.activeTickRateHz, currentTick);
     }
     const nearMs = performance.now() - nearStart;
 
-    const dormantIntervalMs = 1000 / this.dormantTickRateHz;
+    const dormantEveryTicks = this.tierEveryTicks(this.dormantTickRateHz);
     const dormantStart = performance.now();
-    this.dormantAccumulatorMs += dt * 1000;
-    if (this.dormantAccumulatorMs >= dormantIntervalMs) {
-      this.processTier('dormant', this.dormantAccumulatorMs / 1000, currentTick);
-      this.dormantAccumulatorMs = 0;
+    if (currentTick % dormantEveryTicks === 0) {
+      this.processTier('dormant', dormantEveryTicks / this.activeTickRateHz, currentTick);
     }
     const dormantMs = performance.now() - dormantStart;
 
@@ -2429,6 +2553,17 @@ export class PlantWorld {
       return { success: false, reason: 'out_of_bounds' };
     }
 
+    // A root cannot occupy soil that is not there (D2). The target point is
+    // what matters, not the parent: a lateral root near the crust floor is
+    // legal even when the part it leaves is already deep.
+    if (
+      targetLayer === 'root' &&
+      this.rootDepthProvider &&
+      !this.rootDepthProvider(newX, newY, newZ)
+    ) {
+      return { success: false, reason: 'below_crust' };
+    }
+
     // Validate the drawn direction against realistic growth rules (lenient)
     const directionValidation = validateGrowthDirection(parentNode, targetType, dir, this.config);
     if (!directionValidation.ok) {
@@ -2678,6 +2813,15 @@ export class PlantWorld {
     const placement = placeSegment(seedNode, normDir, radicleSpeed, 1);
     const attach = placement.start;
     const { x: targetX, y: targetY, z: targetZ } = placement.end;
+    // `tryGrow` gated a placement it computed from the node definition; this
+    // function computes its own from the radicle's segment length. They agree
+    // today, but the point that is actually stored is the one that must be
+    // above the floor: a seed on the crust had to be able to slip below it by a
+    // rounding step in the second placement, or by the two lengths diverging
+    // when a mutation scales roots. Ask again about the point used here.
+    if (this.rootDepthProvider && !this.rootDepthProvider(targetX, targetY, targetZ)) {
+      return { success: false, reason: 'below_crust' };
+    }
     const growthTimeSeconds =
       radicleDef.growth_time_seconds ?? this.config.defaultGrowthTimeSeconds;
     const radicleId = nodeName(plant.id, seedNode, 'radicle', (id) => plant.nodes.has(id));
@@ -2781,9 +2925,12 @@ export class PlantWorld {
     // Dev stress plants belong to the same world as everything else; a literal
     // here used to write these plants to a different world id than the server.
     const worldId = this.plants.values().next().value?.worldId ?? 'world_0';
-    const ownerId = `dev_stress_${Math.random().toString(36).slice(2, 8)}`;
-    const x = (Math.random() - 0.5) * (this.worldBounds.maxX - this.worldBounds.minX) * 0.8;
-    const z = (Math.random() - 0.5) * (this.worldBounds.maxZ - this.worldBounds.minZ) * 0.8;
+    // Keyed by the plant's place in the run rather than by the clock, so a dev
+    // stress run places its plants the same way every time it is replayed.
+    const roll = rngFor(this.getWorldSeed(), 'dev_stress', this.devStressPlantCount++);
+    const ownerId = `dev_stress_${Math.floor(roll() * 2 ** 32).toString(36)}`;
+    const x = (roll() - 0.5) * (this.worldBounds.maxX - this.worldBounds.minX) * 0.8;
+    const z = (roll() - 0.5) * (this.worldBounds.maxZ - this.worldBounds.minZ) * 0.8;
     const plant = this.createPlant(ownerId, worldId, x, z);
     return plant.id;
   }
@@ -2961,6 +3108,11 @@ export class PlantWorld {
     if (plant.growthSeq === undefined || plant.growthSeq === null) {
       plant.growthSeq = 0;
     }
+    // Recover the mass accumulator from the parts that survived the save. A
+    // snapshot can come back with living nodes and a zeroed total, and the
+    // dormant tier may not step for another half minute; until it did, the plant
+    // reported no biomass and paid no upkeep.
+    this.reconcileStructuralMass(plant);
     if (!Array.isArray(plant.mutations)) {
       plant.mutations = [];
     }

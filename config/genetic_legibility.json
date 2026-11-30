@@ -1,0 +1,131 @@
+{
+  "_meta": {
+    "system": "genetic_legibility",
+    "version": "1.1.0",
+    "schema": "extended-1",
+    "owner_task": "T60",
+    "status": "active",
+    "notes": "Qualitative condition thresholds, upkeep bands, envelope width bands and mutation-decision receipt/preview limits. Presentation only: no mutation, growth or inheritance rule reads these values."
+  },
+  "values": {
+    "water_stress_fraction": {
+      "type": "number",
+      "value": 0.25,
+      "range": [0, 1],
+      "notes": "Stored-water fraction at which the water axis enters the low latch."
+    },
+    "water_recover_fraction": {
+      "type": "number",
+      "value": 0.35,
+      "range": [0, 1],
+      "notes": "Stored-water fraction at which the water latch clears. Must be above water_stress_fraction."
+    },
+    "mineral_stress_fraction": {
+      "type": "number",
+      "value": 0.2,
+      "range": [0, 1],
+      "notes": "Stored-mineral fraction at which the mineral axis enters the low latch."
+    },
+    "mineral_recover_fraction": {
+      "type": "number",
+      "value": 0.3,
+      "range": [0, 1],
+      "notes": "Stored-mineral fraction at which the mineral latch clears. Must be above mineral_stress_fraction."
+    },
+    "light_stress": {
+      "type": "number",
+      "value": 30,
+      "range": [0, 100],
+      "notes": "Tile light at which the light axis enters the low latch."
+    },
+    "light_recover": {
+      "type": "number",
+      "value": 40,
+      "range": [0, 100],
+      "notes": "Tile light at which the light latch clears. Must be above light_stress."
+    },
+    "health_wilt_fraction": {
+      "type": "number",
+      "value": 0.35,
+      "range": [0, 1],
+      "notes": "Structural health fraction at which the health wilt latch enters."
+    },
+    "health_recover_fraction": {
+      "type": "number",
+      "value": 0.45,
+      "range": [0, 1],
+      "notes": "Structural health fraction at which the wilt latch clears. Must be above health_wilt_fraction."
+    },
+    "cause_limit": {
+      "type": "integer",
+      "value": 2,
+      "range": [1, 4],
+      "notes": "Maximum named causes shown for one condition state."
+    },
+    "trait_tag_limit": {
+      "type": "integer",
+      "value": 3,
+      "range": [1, 6],
+      "notes": "Maximum effect tags shown on one mutation row."
+    },
+    "upkeep_light_max_energy_per_s": {
+      "type": "number",
+      "value": 0.05,
+      "range": [0, 1],
+      "notes": "Billed energy per second at or below which a mutation reads as light upkeep. This is the scaled bill, not the definition's base."
+    },
+    "upkeep_heavy_min_energy_per_s": {
+      "type": "number",
+      "value": 0.15,
+      "range": [0, 2],
+      "notes": "Billed energy per second at or above which a mutation reads as heavy upkeep. Must be above upkeep_light_max_energy_per_s."
+    },
+    "envelope_narrow_max_span_deg": {
+      "type": "number",
+      "value": 45,
+      "range": [0, 180],
+      "notes": "At or below this allowed arc span the growth envelope reads as narrow."
+    },
+    "envelope_wide_min_span_deg": {
+      "type": "number",
+      "value": 100,
+      "range": [0, 180],
+      "notes": "At or above this allowed arc span the growth envelope reads as wide. Must be above envelope_narrow_max_span_deg."
+    },
+    "acquisition_receipt_enabled": {
+      "type": "boolean",
+      "value": true,
+      "notes": "Show a quiet receipt when MUTATION_STATE adds a mutation to the current plant."
+    },
+    "acquisition_receipt_ms": {
+      "type": "integer",
+      "value": 4500,
+      "range": [1000, 10000],
+      "notes": "How long the acquisition receipt toast stays on screen."
+    },
+    "acquisition_receipt_trait_limit": {
+      "type": "integer",
+      "value": 3,
+      "range": [0, 6],
+      "notes": "Maximum effect-tag labels in an acquisition receipt. Zero omits the trait clause."
+    },
+    "acquisition_receipt_upkeep_decimals": {
+      "type": "integer",
+      "value": 2,
+      "range": [0, 3],
+      "notes": "Decimal places for the E/s and B/s values in an acquisition receipt."
+    },
+    "card_preview_decimals": {
+      "type": "integer",
+      "value": 2,
+      "range": [0, 3],
+      "notes": "Decimal places for a level-up card's before/after multiplier."
+    },
+    "card_preview_upkeep_decimals": {
+      "type": "integer",
+      "value": 3,
+      "range": [0, 3],
+      "notes": "Decimal places for a level-up card's before/after E/s and B/s row bill."
+    }
+  }
+}

@@ -72,13 +72,26 @@ fn vs_main(input: VertexInput) -> VertexOutput {
   let fall = normalize(vec3f(lean, -1.0, lean * 0.35));
   let speedShare = clamp(velocity / max(rain.maxVelocity, 0.001), 0.0, 1.0);
 
+  // The eye distance is measured before the quad is sized, because both caps
+  // below are angular: what a drop covers on screen is what decides its size.
+  let toEye = frame.cameraPos.xyz - pos;
+  let eyeDistance = length(toEye);
+
   // Short enough to read as a drop: a quarter of the old length at the top of the
   // speed range, and still varied per drop.
   var streakLength = rain.streakLength * (0.35 + 0.5 * speedShare) * (0.5 + 0.9 * seed);
+  // A drop keeps its angular size, by the same law the three.js drops are sized
+  // with: no longer than 6% of its distance from the eye and no wider than 1% of
+  // it. Without this ceiling the aspect floor below (7% of the streak) turned a
+  // configured 25 m streak into a 1.75 m wide quad, so a night shower was a
+  // field of metre-wide black rectangles falling down the screen instead of
+  // water. Capping by distance keeps every drop the same size to the eye.
+  streakLength = min(streakLength, eyeDistance * 0.06);
   // A droplet keeps an aspect: the head has to be a few pixels wide or the quad
   // is a subpixel hairline that reads as a white tick. The configured width is
-  // the floor, 7% of the streak the working width.
+  // the floor, 7% of the now-capped streak the working width.
   var width = max(rain.streakWidth * (0.7 + 1.1 * seed), streakLength * 0.07);
+  width = min(width, eyeDistance * 0.010);
 
   // A triangle list has no four-vertex quad: drawing four vertices per instance
   // gave one triangle per drop, which is why rain read as white ticks. Six
@@ -93,8 +106,6 @@ fn vs_main(input: VertexInput) -> VertexOutput {
   let local = localOffset[quadCorners[input.vertexIndex]];
 
   // Face the camera in width, follow the world fall axis in length.
-  let toEye = frame.cameraPos.xyz - pos;
-  let eyeDistance = length(toEye);
   // A drop a hand's width from the eye covers most of the screen, and every one
   // of those is a full-screen blended quad: shrink them away before they cost
   // the fill. Water that close is a blur, not a streak.

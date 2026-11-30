@@ -12,12 +12,15 @@
 
 /** The `MUTATION_STATE` fields the client reads. */
 export interface MutationStateView {
+  plantId?: string;
   mutations: Array<{
     id?: string;
     name: string;
     kind?: string;
     energyPerSecond: number;
     biomassPerSecond: number;
+    /** T60: effect-key-derived tags, never a new effect. */
+    effectTags?: string[];
     level?: number;
     maxLevel?: number;
     levelCostEnergy?: number;
@@ -30,7 +33,22 @@ export interface MutationStateView {
   levelOffer?: {
     mutationId: string;
     level: number;
-    cards: Array<{ id: string; label: string; step: number }>;
+    targetLevel?: number;
+    cards: Array<{
+      id: string;
+      label: string;
+      step: number;
+      preview?: {
+        key: string;
+        before: number;
+        after: number;
+        capped: boolean;
+        upkeepBeforeEnergyPerSecond: number;
+        upkeepAfterEnergyPerSecond: number;
+        upkeepBeforeBiomassPerSecond: number;
+        upkeepAfterBiomassPerSecond: number;
+      };
+    }>;
   } | null;
 }
 

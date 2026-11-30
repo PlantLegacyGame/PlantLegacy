@@ -8,6 +8,7 @@ import {
   nodeAttachmentPoint,
   plantHealth,
 } from '@plant-legacy/shared/growth';
+import { worldFingerprint } from '../sim/worldFingerprint.ts';
 import { buildGrowthOptions } from './growth/options.ts';
 import { canGrow } from './growth/rules.ts';
 import { loadGrowthConfig } from './growth.ts';
@@ -94,6 +95,11 @@ function makeTestResourcesConfig(): ReturnType<typeof loadResourcesConfig> {
       max_light: { type: 'integer', value: 100, range: [50, 200] },
       max_moisture: { type: 'integer', value: 100, range: [50, 200] },
       max_minerals: { type: 'integer', value: 100, range: [50, 200] },
+      wear_decay_per_s: { type: 'number', value: 0.004, range: [0, 0.1] },
+      wear_rain_decay_multiplier: { type: 'number', value: 3, range: [1, 20] },
+      wear_runoff_max: { type: 'number', value: 0.6, range: [0, 1] },
+      fine_chunk_cells: { type: 'integer', value: 5, range: [2, 16] },
+      fine_chunk_max: { type: 'integer', value: 64, range: [0, 1024] },
     },
   };
   configs.set('resources', baseConfig);
@@ -1011,6 +1017,127 @@ describe('PlantWorld', () => {
     assert.equal(cotyledon.energyCost, 6);
   });
 
+  it('settles a plant down with the ground it stands on, keeping its shape (D2)', () => {
+    const world = makeTestPlantWorld();
+    world.setResourceProvider(() => ({ light: 50, moisture: 50, minerals: 50 }));
+    const plant = world.createPlant('p1', 'w1', 0, 0);
+    const seedId = plant.rootNodeId ?? '';
+    const grown = world.tryGrow(
+      {
+        plantId: plant.id,
+        nodeId: seedId,
+        direction: { x: 0, y: -1, z: 0 },
+        nodeType: 'radicle',
+        tick: 1,
+      },
+      1,
+    );
+    assert.equal(grown.success, true, grown.reason);
+
+    const before = Array.from(plant.nodes.values()).map((node) => ({
+      id: node.id,
+      x: node.x,
+      y: node.y,
+      z: node.z,
+      attachY: node.parentAttachY,
+    }));
+    const seqBefore = plant.growthSeq;
+
+    assert.equal(world.settleOntoGround(plant.id, 12), 12);
+    assert.ok(plant.growthSeq > seqBefore, 'the move must reach the next sync');
+    for (const node of plant.nodes.values()) {
+      const was = before.find((entry) => entry.id === node.id);
+      assert.ok(was, `node ${node.id} was not there before the settle`);
+      assert.ok(Math.abs(node.y - (was.y - 12)) < 1e-9, 'node y did not follow the ground');
+      assert.equal(node.x, was.x, 'a settle does not move a plant sideways');
+      assert.equal(node.z, was.z);
+      if (typeof was.attachY === 'number') {
+        assert.ok(Math.abs((node.parentAttachY ?? 0) - (was.attachY - 12)) < 1e-9);
+      }
+    }
+
+    // Nothing to settle: no plant, no distance.
+    assert.equal(world.settleOntoGround('missing', 12), 0);
+    assert.equal(world.settleOntoGround(plant.id, 0), 0);
+  });
+
+  it('asks the floor about the radicle twice, including the point germination places (D2)', () => {
+    const probe = makeTestPlantWorld();
+    probe.setResourceProvider(() => ({ light: 50, moisture: 50, minerals: 50 }));
+    const probePlant = probe.createPlant('p1', 'w1', 0, 0);
+    const intent = (plantId: string, nodeId: string) => ({
+      plantId,
+      nodeId,
+      direction: { x: 0, y: -1, z: 0 },
+      nodeType: 'radicle' as const,
+      tick: 1,
+    });
+    const probed = probe.tryGrow(intent(probePlant.id, probePlant.rootNodeId ?? ''), 1);
+    assert.equal(probed.success, true, probed.reason);
+    const floorY = probed.newNode?.y ?? 0;
+
+    // A seed whose radicle tip sits exactly on the floor may germinate.
+    const atFloor = makeTestPlantWorld();
+    atFloor.setResourceProvider(() => ({ light: 50, moisture: 50, minerals: 50 }));
+    const asked: number[] = [];
+    atFloor.setRootDepthProvider((_x, y) => {
+      asked.push(y);
+      return y >= floorY - 1e-9;
+    });
+    const plant = atFloor.createPlant('p1', 'w1', 0, 0);
+    const grown = atFloor.tryGrow(intent(plant.id, plant.rootNodeId ?? ''), 1);
+    assert.equal(grown.success, true, grown.reason);
+    assert.equal(asked.length, 2, 'tryGrow and germination each ask about a point');
+    assert.ok(Math.abs((grown.newNode?.y ?? 0) - floorY) < 1e-9);
+    assert.ok(
+      Math.abs((asked[1] ?? 0) - floorY) < 1e-9,
+      'the second question is about the radicle actually placed',
+    );
+
+    // A floor a micrometre above the tip refuses it, and nothing is placed.
+    const below = makeTestPlantWorld();
+    below.setResourceProvider(() => ({ light: 50, moisture: 50, minerals: 50 }));
+    below.setRootDepthProvider((_x, y) => y >= floorY + 1e-6);
+    const refusedPlant = below.createPlant('p1', 'w1', 0, 0);
+    const refused = below.tryGrow(intent(refusedPlant.id, refusedPlant.rootNodeId ?? ''), 1);
+    assert.equal(refused.success, false);
+    assert.equal(refused.reason, 'below_crust');
+    assert.equal(refusedPlant.nodes.size, 1);
+  });
+
+  it('refuses a root whose target is below the soil, and only that (D2)', () => {
+    const world = makeTestPlantWorld();
+    world.setResourceProvider(() => ({ light: 50, moisture: 50, minerals: 50 }));
+    const plant = world.createPlant('p1', 'w1', 0, 0);
+    const seedId = plant.rootNodeId ?? '';
+    const asked: { x: number; y: number; z: number }[] = [];
+    world.setRootDepthProvider((x, y, z) => {
+      asked.push({ x, y, z });
+      return false;
+    });
+
+    const intent = {
+      plantId: plant.id,
+      nodeId: seedId,
+      direction: { x: 0, y: -1, z: 0 },
+      nodeType: 'radicle' as const,
+      tick: 1,
+    };
+    const refused = world.tryGrow(intent, 1);
+    assert.equal(refused.success, false, 'a root below the crust must not be placed');
+    assert.equal(refused.reason, 'below_crust');
+    assert.equal(asked.length, 1, 'the gate is asked once, about the new part');
+    assert.ok((asked[0]?.y ?? 0) < 0, 'the question is about the target, not the seed');
+    assert.equal(plant.nodes.size, 1, 'nothing was placed');
+
+    // The same intent at the same tick with the gate removed goes through: the
+    // refusal was the crust, not energy, resources or direction.
+    world.setRootDepthProvider(null);
+    const grown = world.tryGrow(intent, 1);
+    assert.equal(grown.success, true, grown.reason);
+    assert.equal(plant.nodes.size, 2);
+  });
+
   it('keeps a leafless seedling breathing and able to grow its first cotyledon', () => {
     const world = makeTestPlantWorld();
     world.setResourceProvider(() => ({ light: 50, moisture: 50, minerals: 50 }));
@@ -1593,7 +1720,10 @@ describe('PlantWorld', () => {
     plant.totalUpkeep = 0;
     plant.lastTick = 1;
 
-    for (let i = 0; i < 5; i++) world.step(1, new Set(), 10 + i);
+    // The dormant tier steps on a tick multiple (20 ticks at this world's 1 s
+    // interval and 20 Hz rate), so run to the next one rather than assuming a
+    // banked millisecond makes it due early.
+    for (let tick = 10; tick <= 20; tick++) world.step(1, new Set(), tick);
 
     const after = world.getPlant(plant.id);
     assert(after, 'a plant with surviving nodes must not vanish');
@@ -2146,6 +2276,12 @@ describe('T04 mutation effects on growth', () => {
     assert.ok(sizeCard, 'the size mutation deals a size card');
     const state = world.getMutationState(plantId, 900);
     assert.equal(state?.levelOffer?.mutationId, 'bulky', 'the deal is visible to the owner');
+    assert.equal(state?.levelOffer?.level, 1, 'the offer keeps the current level');
+    assert.equal(state?.levelOffer?.targetLevel, 2, 'the offer names the level being bought');
+    const previewCard = state?.levelOffer?.cards.find((card) => card.id === 'sizeMultiplier');
+    assert.ok(previewCard?.preview, 'the dealt size card has a preview');
+    assert.equal(previewCard.preview.key, 'sizeMultiplier');
+    assert.ok(previewCard.preview.after > previewCard.preview.before);
 
     // An unoffered card is refused, and nothing is spent.
     const refused = world.chooseMutationLevel(plantId, 'bulky', 'growthSpeedMultiplier', 901);
@@ -2167,7 +2303,132 @@ describe('T04 mutation effects on growth', () => {
     assert.equal(held?.level, 2);
     assert.equal(held?.maxLevel, 2);
     assert.equal(held?.levelBlocked, 'max_level');
+    assert.ok(
+      Math.abs((held?.energyPerSecond ?? 0) - previewCard.preview.upkeepAfterEnergyPerSecond) <
+        1e-9,
+      'the preview and the real level bill agree',
+    );
     assert.equal(after?.levelOffer, null, 'the deal closes once it is taken');
+  });
+
+  it('refuses a level-up card that cannot move a capped size', () => {
+    const world = makeTestPlantWorld();
+    world.setMutations({
+      chancePerGrowth: 0,
+      adaptivePressureEnabled: false,
+      decayHalfLifeTicks: 1000,
+      maxPressureMultiplier: 1,
+      defaultShedCooldownS: 10,
+      maintenanceScale: 1,
+      upkeepNodeScale: 0,
+      upkeepBiomassScale: 0,
+      upkeepMaxMultiplier: 10,
+      upkeepBiomassFloor: 8,
+      oversizeWiltPerS: 0.02,
+      maxSizeMultiplier: 2,
+      levelUp: {
+        maxLevel: 3,
+        cardsPerOffer: 3,
+        baseEnergyCost: 10,
+        energyCostPerLevel: 10,
+        energyCostPerBiomass: 1,
+        energyCostPerBiomassPerLevel: 1,
+        baseBiomassFraction: 0.05,
+        biomassFractionPerLevel: 0.05,
+        minBiomassCost: 1,
+        maxEnergyShareOfCapacity: 0.8,
+        upkeepPerLevel: 0.15,
+        cardSteps: { sizeMultiplier: 1.15 },
+        cardLabels: { sizeMultiplier: 'Larger form' },
+      },
+      definitions: [mutationDefinition('bulky', { sizeMultiplier: 2 })],
+      categoryForNodeType: {},
+      categoryToTags: {},
+    });
+
+    const { plantId } = growToStem(world);
+    const plant = world.getPlant(plantId);
+    assert(plant);
+    plant.totalEnergy = 500;
+    const granted = world.grantMutation(plantId, 'bulky', 800);
+    assert(granted.ok, `grant: ${granted.reason ?? ''}`);
+    const deal = world.offerMutationLevel(plantId, 'bulky');
+    assert(deal.ok, `deal: ${deal.reason ?? ''}`);
+    assert(deal.cards?.some((card) => card.id === 'sizeMultiplier'));
+
+    const energyBefore = plant.totalEnergy;
+    const refused = world.chooseMutationLevel(plantId, 'bulky', 'sizeMultiplier', 901);
+    assert.equal(refused.ok, false);
+    assert.equal(refused.reason, 'effect_capped');
+    assert.equal(plant.totalEnergy, energyBefore, 'a capped card spends nothing');
+    assert.equal(plant.mutations?.[0]?.level, 1, 'a capped card does not level');
+  });
+
+  it('lets a body under the upkeep floor buy a level, and pays in tissue (C11)', () => {
+    const world = makeTestPlantWorld();
+    world.setMutations({
+      chancePerGrowth: 0,
+      adaptivePressureEnabled: false,
+      decayHalfLifeTicks: 1000,
+      maxPressureMultiplier: 1,
+      defaultShedCooldownS: 0,
+      maintenanceScale: 1,
+      upkeepNodeScale: 0,
+      upkeepBiomassScale: 0,
+      upkeepMaxMultiplier: 10,
+      upkeepBiomassFloor: 8,
+      oversizeWiltPerS: 0.02,
+      levelUp: {
+        maxLevel: 2,
+        cardsPerOffer: 3,
+        baseEnergyCost: 10,
+        energyCostPerLevel: 10,
+        energyCostPerBiomass: 1,
+        energyCostPerBiomassPerLevel: 1,
+        baseBiomassFraction: 0.05,
+        biomassFractionPerLevel: 0.05,
+        minBiomassCost: 1,
+        maxEnergyShareOfCapacity: 0.8,
+        upkeepPerLevel: 0.15,
+        cardSteps: { sizeMultiplier: 1.15, energyUpkeepMultiplier: 0.92 },
+        cardLabels: { sizeMultiplier: 'Larger form', energyUpkeepMultiplier: 'Leaner upkeep' },
+      },
+      // No size effect, so a level here changes no part's mass allowance and the
+      // tissue the bill takes is the only mass that moves.
+      definitions: [mutationDefinition('pale', { energyUpkeepMultiplier: 0.9 })],
+      categoryForNodeType: {},
+      categoryToTags: {},
+    });
+
+    const { plantId } = growToStem(world);
+    const plant = world.getPlant(plantId);
+    assert(plant);
+    for (let i = 0; i < 100; i++) world.step(0.1, new Set([plantId]), 700 + i);
+    const granted = world.grantMutation(plantId, 'pale', 800);
+    assert(granted.ok, `grant: ${granted.reason ?? ''}`);
+    plant.totalEnergy = 500;
+
+    // A body under the floor. Set on the parts, which is what the world
+    // recomputes its total from, so the counter and the tissue agree.
+    for (const node of plant.nodes.values()) node.biomass = 1.4;
+    plant.totalBiomass = 1.4 * plant.nodes.size;
+    assert.ok(plant.totalBiomass < 8, `the body is under the floor (${plant.totalBiomass})`);
+
+    const deal = world.offerMutationLevel(plantId, 'pale');
+    assert(deal.ok, `deal: ${deal.reason ?? ''}`);
+    const card = deal.cards?.[0];
+    assert.ok(card);
+
+    const energyBefore = plant.totalEnergy;
+    const biomassBefore = plant.totalBiomass;
+    const levelled = world.chooseMutationLevel(plantId, 'pale', card.id, 910);
+    assert(levelled.ok, `level: ${levelled.reason ?? ''}`);
+    assert.equal(levelled.cost?.biomass, 1);
+    assert.equal(plant.totalEnergy, energyBefore - (levelled.cost?.energy ?? 0));
+    assert.ok(
+      Math.abs(plant.totalBiomass - (biomassBefore - 1)) < 1e-6,
+      `the bill left the body in tissue (${biomassBefore} -> ${plant.totalBiomass})`,
+    );
   });
 });
 
@@ -2537,5 +2798,100 @@ describe('tissue loss is reported, growth never is', () => {
     assert.equal(drained[0]?.plantId, plant.id);
     assert.ok((drained[0]?.amount ?? 0) > 0, 'the loss is reported, not swallowed');
     assert.deepEqual(world.drainShedDamage(), [], 'draining clears the batch');
+  });
+});
+
+/**
+ * Determinism is the guard everything after it relies on (ADR-088).
+ *
+ * The world used to default every roll to `Math.random`, and the slower tiers
+ * banked wall-clock milliseconds, so two servers with the same seed and the same
+ * inputs could still disagree. These tests pin the two pieces: a roll is a
+ * function of the seed and the event, and a tier steps on a tick multiple.
+ */
+describe('determinism', () => {
+  /** One fixed run: same seed, same scripted intents, same number of ticks. */
+  function runScriptedWorld(seed: number): string {
+    const world = makeTestPlantWorld();
+    world.setWorldSeed(seed);
+    world.setResourceProvider(() => ({ light: 50, moisture: 50, minerals: 50 }));
+    const plant = world.createPlant('p1', 'w1', 0, 0);
+    const seedId = plant.rootNodeId ?? Array.from(plant.nodes.keys())[0];
+    assert.ok(seedId);
+    plant.totalEnergy = 5000;
+    plant.storedWater = 5000;
+    plant.storedMinerals = 5000;
+    world.tryGrow(
+      {
+        plantId: plant.id,
+        nodeId: seedId,
+        direction: { x: 0, y: -1, z: 0 },
+        nodeType: 'radicle',
+        tick: 1,
+      },
+      1,
+    );
+    for (let tick = 1; tick <= 40; tick += 1) {
+      world.step(0.05, new Set([plant.id]), tick);
+    }
+    return worldFingerprint(world.getAllPlants());
+  }
+
+  it('two worlds with the same seed and the same intents end identical', () => {
+    assert.equal(runScriptedWorld(4242), runScriptedWorld(4242));
+  });
+
+  it('records the seed it was given, and treats a broken one as zero', () => {
+    const world = makeTestPlantWorld();
+    assert.equal(world.getWorldSeed(), 0, 'an unseeded world reports 0');
+    world.setWorldSeed(7);
+    assert.equal(world.getWorldSeed(), 7);
+    world.setWorldSeed(Number.NaN);
+    assert.equal(world.getWorldSeed(), 0);
+  });
+
+  it('places dev stress plants from the seed, not from the clock', () => {
+    const positions = (seed: number) => {
+      const world = makeTestPlantWorld();
+      world.setWorldSeed(seed);
+      return [0, 1, 2].map(() => {
+        const id = world.createRandomPlant();
+        const plant = world.getPlant(id);
+        assert.ok(plant);
+        const root = plant.rootNodeId ? plant.nodes.get(plant.rootNodeId) : undefined;
+        assert.ok(root);
+        return [root.x, root.z];
+      });
+    };
+
+    assert.deepEqual(positions(1234), positions(1234), 'the same seed places them the same');
+    assert.notDeepEqual(positions(1234), positions(9999), 'a different seed moves them');
+  });
+
+  it('steps the near tier on a tick multiple, not on banked milliseconds', () => {
+    const world = makeTestPlantWorld();
+    const online = world.createPlant('owner_online', 'w1', 0, 0);
+    const near = world.createPlant('owner_offline', 'w1', 10, 0);
+
+    const calls: string[] = [];
+    world.setPhotosynthesis((plant) => {
+      calls.push(plant.id);
+    });
+
+    // 20 Hz active, 5 Hz near: the near plant is stepped on every fourth tick.
+    // The dt argument is deliberately the same at every simulation rate, so the
+    // schedule can only come from the tick number.
+    for (let tick = 1; tick <= 20; tick += 1) world.step(0.05, new Set([online.id]), tick);
+
+    assert.equal(
+      calls.filter((id) => id === near.id).length,
+      5,
+      'ticks 4, 8, 12, 16 and 20 step the near tier exactly once each',
+    );
+    assert.equal(
+      calls.filter((id) => id === online.id).length,
+      0,
+      'an active plant is credited by the resource view, not by the tier hook',
+    );
   });
 });

@@ -29,3 +29,44 @@ describe('origin policy', () => {
     assert.equal(isAllowedOrigin('not a url', allowed, 'local'), false);
   });
 });
+
+describe('origin policy wildcards', () => {
+  // Patch serves a release from `<project-id>-production.patchusercontent.com`,
+  // and the id is Patch's, so the project cannot be named before it exists.
+  const patch = ['https://*-production.patchusercontent.com'];
+
+  it('allows the one label a release host occupies', () => {
+    assert.equal(
+      isAllowedOrigin('https://abc123-production.patchusercontent.com', patch, 'production'),
+      true,
+    );
+  });
+
+  it('refuses two labels through the wildcard', () => {
+    assert.equal(
+      isAllowedOrigin('https://a.b-production.patchusercontent.com', patch, 'production'),
+      false,
+    );
+  });
+
+  it('refuses another scheme, another port and a longer suffix', () => {
+    assert.equal(
+      isAllowedOrigin('http://abc123-production.patchusercontent.com', patch, 'production'),
+      false,
+    );
+    assert.equal(
+      isAllowedOrigin('https://abc123-production.patchusercontent.com:8443', patch, 'production'),
+      false,
+    );
+    assert.equal(
+      isAllowedOrigin('https://abc-production.patchusercontent.com.evil.test', patch, 'production'),
+      false,
+    );
+  });
+
+  it('matches a prefix wildcard on the scheme it names', () => {
+    const prefixed = ['https://api-*.example.com'];
+    assert.equal(isAllowedOrigin('https://api-eu.example.com', prefixed, 'production'), true);
+    assert.equal(isAllowedOrigin('https://api.example.com', prefixed, 'production'), false);
+  });
+});

@@ -13,6 +13,7 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import { type Binding, createInputBus, type InputBus } from '@plant-legacy/input';
 import { appendLedger, type LedgerEntry } from '@plant-legacy/shared/economy';
 import {
+  growthEnvelopeFor,
   MID_SEGMENT_BRANCH_TYPES,
   NODE_GROWTH_CONSTRAINTS,
   type NodeType,
@@ -22,6 +23,14 @@ import {
   resolveAttachFraction,
   resolveDrawnRadius,
 } from '@plant-legacy/shared/growth';
+import {
+  type ConditionLatch,
+  classifyCondition,
+  DEFAULT_LEGIBILITY_CONFIG,
+  envelopeWidth,
+  type LegibilityConfig,
+  upkeepBand,
+} from '@plant-legacy/shared/legibility';
 import { MESSAGE_TYPE, PROTOCOL_VERSION } from '@plant-legacy/shared/protocol';
 import { validateMessage } from '@plant-legacy/shared/protocol/messageSchemas';
 import {
@@ -44,6 +53,7 @@ import {
   loadControlsConfig,
   loadDayNightConfig,
   loadDevSettings,
+  loadGeneticLegibilityConfig,
   loadGrowthSegmentConfig,
   loadNetworkConfig,
   loadPaletteConfig,
@@ -103,6 +113,11 @@ import { ownBodyNodes, resolveOwnAnchor } from './player/ownPlantAnchor.js';
 import { recenterOffset } from './player/recenterView.js';
 import { decideAutoOpenRootSight } from './player/rootSightAutoOpen.js';
 import { isBelowSoil } from './player/underground.js';
+import {
+  boundedZoomTarget,
+  groundZoomRetargets,
+  planetAltitudeAfterStep,
+} from './player/zoomAim.ts';
 import { collectPlantNodes } from './render/collectPlantNodes.ts';
 import { createGpuTimer, type GpuTimer } from './render/GpuTimer.js';
 import {
@@ -112,6 +127,7 @@ import {
   createGrowthAimGizmo,
   type GrowthAimGizmo,
 } from './render/growthAimGizmo.ts';
+import { rebuildGrowthEnvelope } from './render/growthEnvelopeMesh.ts';
 import { planNodeClick } from './render/growthNodeClick.ts';
 import { interpolationDurationMs, NodeInterpolator } from './render/PlantInterpolation.js';
 import { PostPipeline } from './render/PostPipeline.ts';
@@ -132,8 +148,10 @@ import {
   ROOT_CAVITY_SEED_PIT_RADII,
   ROOT_SIGHT_APERTURE_EYE_CLEARANCE,
   rimModeFor,
+  rootBubbleFor,
   rootCavityShape,
 } from './renderers/environment/cavity/shape.ts';
+import { addCrater, type CraterRecord } from './renderers/environment/craterField.ts';
 import {
   PLAY_DISK_RADIUS_M,
   planetSurfaceY,
@@ -214,6 +232,8 @@ import {
   previousSessionEnd,
   recordEvent,
 } from './state/sessionJournal.js';
+import { craterDropAt, nodeWorldY } from './terrain/deformedSurface.ts';
+import { heightfieldHeights, terrainBandHeightAt } from './terrain/groundCollider.ts';
 import { type ActionBarAPI, createActionBar } from './ui/ActionBar.js';
 import { type ContextHintAPI, createContextHint } from './ui/ContextHint.js';
 import {
@@ -267,6 +287,7 @@ import {
 import { GROWTH_PART_INFO, growthTypeOrder } from './ui/growthPartInfo.js';
 import { createHotbar, type HotbarAPI } from './ui/Hotbar.js';
 import { createLoadingScreen, type LoadingScreenAPI } from './ui/LoadingScreen.js';
+import { cardPreviewLines, traitLabels } from './ui/legibility.js';
 import { MainMenu, type MainMenuAccount, type MainMenuCallbacks } from './ui/MainMenu.js';
 import { cooldownRemainingS, type MutationStateView } from './ui/mutationState.js';
 import { createNotificationLog, type NotificationLogAPI } from './ui/NotificationLog.js';
@@ -1104,6 +1125,7 @@ function updateGrowthDirectionLine(
     ghost,
     bud,
     originPuck,
+    envelope,
     directionCone,
     tipRing,
     pierce,
@@ -1250,6 +1272,22 @@ function updateGrowthDirectionLine(
 
   aimGizmo().show();
 
+  // T60: the legal direction band for this node type. It is rebuilt only when
+  // the type, radius or style changes; its position follows the mouth each frame.
+  const envelopeRadius = Math.max(
+    renderConfig?.growthAimReachMin ?? 0.22,
+    reach * (renderConfig?.growthEnvelopeRadiusScale ?? 0.55),
+  );
+  rebuildGrowthEnvelope(envelope, {
+    nodeType: drawingData.selectedOptionType ?? 'stem',
+    radius: envelopeRadius,
+    opacity: renderConfig?.growthEnvelopeOpacity ?? 0.14,
+    edgeOpacity: renderConfig?.growthEnvelopeEdgeOpacity ?? 0.55,
+    arcSegments: renderConfig?.growthEnvelopeArcSegments ?? 24,
+    lineWidth: Math.max(0.001, gauge * ((renderConfig?.growthEnvelopeLinePx ?? 2) / 2)),
+  });
+  envelope.position.copy(ringCentre);
+
   // The arrow bends along the plant's own habit: the player steers a general
   // direction and the exact shape stays a surprise.
   const side = new THREE.Vector3().crossVectors(smoothedGrowthDir, normal);
@@ -1272,7 +1310,7 @@ function updateGrowthDirectionLine(
   // The shoot, fat where it leaves the part and narrow at the bud: the
   // silhouette then has a direction even when it is seen end-on.
   ghost.geometry = buildTaperedTubeGeometry(points, gauge, 0.55, 7);
-  paintGhostUnderSoil(ghost.geometry, (x, z) => clientSurfaceY(x, z, 0));
+  paintGhostUnderSoil(ghost.geometry, clientTerrainY);
 
   const tipPoint = points[points.length - 1];
   const heading = tipPoint
@@ -1289,8 +1327,7 @@ function updateGrowthDirectionLine(
   originPuck.position.copy(ringCentre);
   originPuck.userData.handleScale = Math.max(0.018, ringRadius * 0.48);
   originPuck.scale.setScalar(originPuck.userData.handleScale);
-  const drawnGround = (x: number, z: number): number =>
-    groundMarkerHeight((sx, sz) => clientSurfaceY(sx, sz, 0), x, z);
+  const drawnGround = (x: number, z: number): number => groundMarkerHeight(clientTerrainY, x, z);
   const tipClearance = tipPoint.y - drawnGround(tipPoint.x, tipPoint.z);
   growthAimTipClearOfGround = tipClearance > 0.03;
 
@@ -1404,9 +1441,14 @@ const growthAimRingNormal = new THREE.Vector3(0, 1, 0);
 let growthAimPath: THREE.Vector3[] = [];
 let growthAimPreviewReach = 0;
 let growthSegmentConfig: GrowthSegmentConfig | null = null;
+let geneticLegibilityConfig: LegibilityConfig = DEFAULT_LEGIBILITY_CONFIG;
+// T60: the per-axis latch is carried between Inspect refreshes, not reset by
+// every sample, so crossing a threshold does not flicker the label.
+let conditionLatch: ConditionLatch | null = null;
+let conditionLatchPlantId: string | null = null;
 // Day/night length and tile ranges, so the client clock and the ground shader
 // normalisation both come from the server's config rather than constants.
-let dayNightConfig: DayNightConfig = { cycleLengthS: 3600, dayFraction: 0.5 };
+let dayNightConfig: DayNightConfig = { cycleLengthS: 3600, dayFraction: 0.66 };
 let tileConfig: ResourceTileConfig = {
   tileLightBase: 80,
   maxLight: 500,
@@ -1827,7 +1869,17 @@ function updateGrowthAimCompass(): void {
       : growthAimActiveHandle === 'direction'
         ? 'AIM DIRECTION · '
         : '';
-  element.textContent = `${handle}${growthAimCompassWords()} · orange ring moves the joint · green arrow turns the aim`;
+  const drawing = growthSelectionStateMachineGetDrawingData(growthSelectionMachine);
+  const optionType = drawing?.selectedOptionType ?? 'stem';
+  const width = envelopeWidth(growthEnvelopeFor(optionType).spanDeg, geneticLegibilityConfig);
+  const envelopeWord = isGrowthAngleClamped ? 'held at the edge' : width;
+  const words = `${handle}${growthAimCompassWords()} · allowed arc ${envelopeWord} · orange ring moves the joint · green arrow turns the aim`;
+  // A polite live region is announced on every change, so only write when the
+  // words actually change: a drag frame with the same reading must stay quiet.
+  if (words !== lastGrowthAimCompassText) {
+    lastGrowthAimCompassText = words;
+    element.textContent = words;
+  }
 }
 
 /** Rebuild the shared growth direction from the current aim angles (gene clamped). */
@@ -1924,7 +1976,7 @@ function beginGrowthAiming(nodeId: string, optionType: string, optionLabel: stri
   // a node lying on the soil has a world Y of metres, so `Math.abs(y) < 0.18`
   // called every hillside node off-surface and based its frame on the link
   // instead of the ground.
-  const nodeGroundY = clientSurfaceY(node.position.x, node.position.z, 0);
+  const nodeGroundY = clientTerrainY(node.position.x, node.position.z);
   // Up at the part, not world Y: on a planet a node on a hillside is aimed away
   // from that hillside, and world up would tip it into the slope. One rule, in
   // `growthGizmoGeometry.ts`, with the ring frame it has to agree with - both
@@ -2029,6 +2081,7 @@ function commitGrowthAim(): void {
 let growthGrowButton: HTMLButtonElement | null = null;
 /** The one-line heading readout above the Grow button. */
 let growthAimCompass: HTMLElement | null = null;
+let lastGrowthAimCompassText = '';
 
 /**
  * One Grow control for the whole panel. It exists before an option is chosen
@@ -2060,7 +2113,9 @@ function ensureGrowthFooter(): HTMLButtonElement | null {
     panel.appendChild(footer);
   }
   growthGrowButton = footer.querySelector<HTMLButtonElement>('button');
-  growthAimCompass = footer.querySelector<HTMLElement>('#growth-aim-compass');
+  const nextCompass = footer.querySelector<HTMLElement>('#growth-aim-compass');
+  if (nextCompass !== growthAimCompass) lastGrowthAimCompassText = '';
+  growthAimCompass = nextCompass;
   return growthGrowButton;
 }
 
@@ -2514,10 +2569,12 @@ const cameraBindSurfaceDir = new THREE.Vector3();
  */
 function bindGroundY(x: number, z: number): number {
   const radius = renderConfig?.planetRadiusM ?? 0;
-  if (radius <= 0 || !environmentRenderer) return clientSurfaceY(x, z, 0);
-  if (Math.hypot(x, z) <= PLAY_DISK_RADIUS_M) return clientSurfaceY(x, z, 0);
+  if (radius <= 0 || !environmentRenderer) return clientTerrainY(x, z);
+  if (Math.hypot(x, z) <= PLAY_DISK_RADIUS_M) return clientTerrainY(x, z);
   const relief = environmentRenderer.reliefAtDirection(cameraBindSurfaceDir.set(x, radius, z));
-  return planetSurfaceY(radius, x, z) + relief + TERRAIN_SKIN_M;
+  // The ring outside the disc carries the same offset, so a crater that crosses
+  // the rim is continuous in both the drawn ring and the camera's ground.
+  return planetSurfaceY(radius, x, z) + relief + TERRAIN_SKIN_M - terrainOffsetAt(x, z);
 }
 
 /** Aim the shared pick ray through a screen position. */
@@ -2834,22 +2891,15 @@ function setEmoteDefinitions(definitions: readonly EmoteDefinitionConfig[]): voi
  * this, so the welcome snapshot and a growth event cannot disagree.
  */
 function seedFootingY(x: number, z: number, y: number, radius: number): number {
-  const planetRadiusM = renderConfig?.planetRadiusM ?? 0;
-  const field = getTerrainParams();
   const aboveSurface = Math.max(0, y);
   // The drawn body is a little wider than the node radius (1.05 x), and the
   // terrain between samples can rise above the sample points, so probe a ring
   // rather than four points on it.
   const footprint = Math.max(0.02, radius) * 1.1;
-  let footing = planetTerrainY(planetRadiusM, x, z, field) + aboveSurface;
+  let footing = clientTerrainY(x, z) + aboveSurface;
   for (let i = 0; i < 8; i += 1) {
     const angle = (i / 8) * Math.PI * 2;
-    const ground = planetTerrainY(
-      planetRadiusM,
-      x + Math.cos(angle) * footprint,
-      z + Math.sin(angle) * footprint,
-      field,
-    );
+    const ground = clientTerrainY(x + Math.cos(angle) * footprint, z + Math.sin(angle) * footprint);
     if (ground + aboveSurface > footing) footing = ground + aboveSurface;
   }
   return footing;
@@ -2892,7 +2942,11 @@ function isUndergroundNode(node: PlantNodeData): boolean {
 
 /** Server height (metres above the soil) as a client world height. */
 function clientSurfaceY(x: number, z: number, y: number): number {
-  return y + planetTerrainY(renderConfig?.planetRadiusM ?? 0, x, z, getTerrainParams());
+  // Server node heights are in the fixed frame the simulation settles them in:
+  // a plant under a crater has already been moved down by the server, so adding
+  // the crater drop here too would sink it twice. Ground queries use
+  // `clientTerrainY`; this is node-space conversion.
+  return nodeWorldY(planetTerrainY(renderConfig?.planetRadiusM ?? 0, x, z, getTerrainParams()), y);
 }
 
 /**
@@ -3008,7 +3062,7 @@ function frameCameraOnPlant(
     : false;
   let targetY = y;
   if (!rootSightFraming) {
-    const groundY = clientSurfaceY(x, z, 0);
+    const groundY = clientTerrainY(x, z);
     if (Number.isFinite(groundY) && targetY < groundY) targetY = groundY;
   }
   tempTarget.set(x, targetY, z);
@@ -3079,7 +3133,7 @@ function frameCameraOnPlant(
       const sampleX = tempTarget.x + (destination.x - tempTarget.x) * t;
       const sampleZ = tempTarget.z + (destination.z - tempTarget.z) * t;
       const sampleY = tempTarget.y + (destination.y - tempTarget.y) * t;
-      const need = clientSurfaceY(sampleX, sampleZ, 0) + touch - sampleY;
+      const need = clientTerrainY(sampleX, sampleZ) + touch - sampleY;
       if (need > 0) lift = Math.max(lift, need / t);
     }
     // A cap, so a camera framed against a cliff rises to look over it instead of
@@ -3093,7 +3147,13 @@ function frameCameraOnPlant(
   // height here, where the ground clamp above has just worked out where the
   // subject stands.
   controls.target.y = tempTarget.y;
-  if (cameraBinding === 'plant') cameraBindingPoint.copy(tempTarget);
+  // A recentre is a rebind. The view is going back to the plant, so the binding
+  // the rig refits against has to go with it: it used to move the point only when
+  // the binding was already the plant, so a camera bound to a patch of ground -
+  // which is where a zoom descent lands now - kept refitting against that patch
+  // while the picture showed the plant (2026-11-29).
+  cameraBinding = 'plant';
+  cameraBindingPoint.copy(tempTarget);
   // Recentring uses the same eased travel as a node focus: a Space press that
   // teleported the view was as disorienting as a node double-click was.
   startCameraFocus(tempTarget.clone(), destination);
@@ -3505,8 +3565,7 @@ function settlePlayerOnGround(deltaTime: number): void {
   // gate tests. That silent second writer is why the eye could never reach the
   // opening. `currentCameraMinDistance()` owns the floor now, through
   // `cavityOrbitFloorM()`, so the dive and the orbit cannot disagree again.
-  const field = getTerrainParams();
-  const groundY = planetTerrainY(planetRadius, controls.target.x, controls.target.z, field);
+  const groundY = clientTerrainY(controls.target.x, controls.target.z);
   playerVertical = stepPlayerVertical(
     playerVertical,
     deltaTime,
@@ -3540,7 +3599,7 @@ function settlePlayerOnGround(deltaTime: number): void {
   // target - or the floor of the open cutaway while Root Sight holds one, which is
   // the only case where looking at the target means looking at something below the
   // soil.
-  const targetGroundY = planetTerrainY(planetRadius, controls.target.x, controls.target.z, field);
+  const targetGroundY = clientTerrainY(controls.target.x, controls.target.z);
   // Root Sight is the one mode where the player asked for the underground. Panning
   // the aim below the surface used to be impossible: the floor was the ground, so
   // the eye could not look at anything buried even while it stood in the pit. The
@@ -3555,7 +3614,7 @@ function settlePlayerOnGround(deltaTime: number): void {
     camera.position.y += lift;
   }
 
-  const eyeGroundY = planetTerrainY(planetRadius, camera.position.x, camera.position.z, field);
+  const eyeGroundY = clientTerrainY(camera.position.x, camera.position.z);
   // Root Sight is the one mode that may put the eye underground. The floor
   // clamp ran unconditionally, so the camera could never follow the roots it
   // had just opened the ground for. While burrowing, clamp to a configured
@@ -3628,11 +3687,9 @@ function settlePlayerOnGround(deltaTime: number): void {
   // was actually standing at. The sample follows the tested angle, so it is the
   // ground the eye would stand over, not the ground at the orbit radius.
   const groundAt = (horizontal: number): number =>
-    planetTerrainY(
-      planetRadius,
+    clientTerrainY(
       controls.target.x + offset.x * horizontal,
       controls.target.z + offset.z * horizontal,
-      field,
     );
   // The whole orbit ray has to clear the ground, not only its far end: an eye
   // resting on the surface at the far end can still have a hill under the middle
@@ -3742,13 +3799,7 @@ function clampEyeToCavity(deltaTime: number): void {
   if (!(rootSightConfig?.cameraBurrowEnabled ?? false)) return;
   const radius = soilCutawayUniforms.uRootSightApertureRadius.value;
   if (!(radius > 0.05)) return;
-  const planetRadius = renderConfig?.planetRadiusM ?? 0;
-  const groundY = planetTerrainY(
-    planetRadius,
-    camera.position.x,
-    camera.position.z,
-    getTerrainParams(),
-  );
+  const groundY = clientTerrainY(camera.position.x, camera.position.z);
   // Only while buried: above the surface the orbit is free, and the aperture is
   // a hole in the ground the player may circle at any distance they like.
   if (camera.position.y >= groundY - 0.02) return;
@@ -3878,7 +3929,6 @@ function clampEyeToGround(): void {
   // surface anywhere else is in solid dirt, and this is how it gets back up.
   if (rootSightRigUnderground() && rootSightHoldsACavity() && eyeOverAperture()) return;
   const touch = renderConfig?.cameraGroundTouchM ?? 0.02;
-  const field = getTerrainParams();
   const dir = camera.position.clone().sub(controls.target);
   const reach = dir.length();
   if (reach < 1e-4) return;
@@ -3903,16 +3953,14 @@ function clampEyeToGround(): void {
   // travel 0 made this clamp give up before it started - which is how the eye
   // ended up inside the hill at the bottom of a drag.
   const clearAt = (travel: number): boolean => {
-    const ground = planetTerrainY(
-      planetRadius,
+    const ground = clientTerrainY(
       controls.target.x + dir.x * travel,
       controls.target.z + dir.z * travel,
-      field,
     );
     const margin = travel <= 0.05 ? 0 : touch;
     return controls.target.y + dir.y * travel >= ground + margin;
   };
-  const eyeGround = planetTerrainY(planetRadius, camera.position.x, camera.position.z, field);
+  const eyeGround = clientTerrainY(camera.position.x, camera.position.z);
   // Root Sight is the only view that is allowed under the soil. Outside it,
   // rescue an eye that the controls have already carried below the surface
   // before running the spring arm: the old branch treated a buried eye as a
@@ -4030,7 +4078,72 @@ function describeRootSightStatus(): string {
 // Root Sight treats them as cavity alongside the root bubbles.
 let terrainEdits: Array<{ x: number; y: number; z: number; radiusM: number }> = [];
 let terrainRevision = 0;
+/**
+ * Craters the server has carved, newest last, and the surface edits they make.
+ *
+ * One copy is the record (deduplicated by edit id, bounded to what the soil can
+ * hold), the other is the tagged list the one surface function reads. They are
+ * rebuilt together, so a ground query, the drawn disc and the collider cannot
+ * disagree about where the ground is.
+ */
+let surfaceCraters: readonly CraterRecord[] = [];
+
+/** The crust floor the server clamps every carve to, in metres below the base. */
+function terrainMaxDepthM(): number {
+  return getTerrainParams().maxDepthM ?? 12;
+}
+
+/** Metres the surface has been lowered at a pole-local point, metres. */
+function terrainOffsetAt(x: number, z: number): number {
+  return craterDropAt(surfaceCraters, x, z, terrainMaxDepthM());
+}
+
+/** The deformed ground height at a pole-local point, world metres. */
+function clientTerrainY(x: number, z: number): number {
+  const base = planetTerrainY(renderConfig?.planetRadiusM ?? 0, x, z, getTerrainParams());
+  return base - terrainOffsetAt(x, z);
+}
+
+/** Redraw the ground and rebuild its collider after a surface edit. */
+function rebuildTerrainSurface(): void {
+  environmentRenderer?.setTerrainOffset(terrainOffsetAt);
+  // Both colliders sample their heights over the next frames; the old ones stay
+  // in place until the new surface is ready.
+  rebuildPlayDiskCollider();
+  // The coarse band spans the disc as well as the ground beyond it; rebuilding
+  // only the fine one would leave a lid at the old surface over the new crater.
+  rebuildTerrainBandCollider();
+}
 let lastTerrainRequestMs = Number.NEGATIVE_INFINITY;
+/** One edit replay per connection: a reconnect must not ask on every welcome. */
+let terrainReplayRequested = false;
+
+/**
+ * Ask for the play area's terrain edits on a fresh connection.
+ *
+ * The welcome payload carries the plant, not the ground it stands on. A crater
+ * carved while this client was away came back undeformed: the server had settled
+ * the plant into a pit the client drew as flat. The region request is the only
+ * way to read edits by revision, and its payload radius is capped at 120 m, so
+ * the edit radius is asked for separately.
+ */
+function requestTerrainReplay(): void {
+  if (terrainReplayRequested) return;
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;
+  terrainReplayRequested = true;
+  ws.send(
+    JSON.stringify({
+      type: MESSAGE_TYPE.TERRAIN_REGION_REQUEST,
+      payload: {
+        worldX: 0,
+        worldZ: 0,
+        radiusM: 60,
+        editsRadiusM: PLAY_DISK_RADIUS_M,
+        revision: 0,
+      },
+    }),
+  );
+}
 
 // Shared by the soil cutaway shader and the per-frame transition update.
 //
@@ -4210,13 +4323,7 @@ function updateRootSight(deltaTime: number): void {
   // decides three things: whether the plant pass may hide roots behind the
   // surface, whether the soil around the eye is cut open, and whether the water
   // sheet belongs on screen.
-  const planetRadiusForEye = renderConfig?.planetRadiusM ?? 0;
-  const groundUnderEye = planetTerrainY(
-    planetRadiusForEye,
-    camera.position.x,
-    camera.position.z,
-    getTerrainParams(),
-  );
+  const groundUnderEye = clientTerrainY(camera.position.x, camera.position.z);
   const eyeUnderSoil = camera.position.y < groundUnderEye - 0.05;
   // Standing inside the pit is not the same as being buried elsewhere in the
   // earth: the ground beyond the rim is above the eye, so the only face of it an
@@ -4240,10 +4347,9 @@ function updateRootSight(deltaTime: number): void {
   // are made of.
   const soilMarginM = 0.15;
   const planetRadius = renderConfig?.planetRadiusM ?? 0;
-  const terrainField = getTerrainParams();
   const atOrBelowTheSoil = (node: PlantNodeData): boolean => {
     if (planetRadius <= 0) return true;
-    const ground = planetTerrainY(planetRadius, node.position.x, node.position.z, terrainField);
+    const ground = clientTerrainY(node.position.x, node.position.z);
     return node.position.y <= ground + soilMarginM;
   };
   // Size the pit to the plant, capped by the configured radius. A fixed 50-unit
@@ -4302,26 +4408,11 @@ function updateRootSight(deltaTime: number): void {
     // growing part, so the cavity follows the same point: a descending root
     // deepens the pit, a lateral one widens it, and a part that is shortened or
     // removed gives the size back down to the config floor.
-    const input = (node: PlantNodeData): CavityNodeInput => {
-      const grown = grownFraction(node);
-      const tip = drawnNodePosition(node);
-      return {
-        id: node.id,
-        x: tip.x,
-        y: tip.y,
-        z: tip.z,
-        // A part that has just started is already opening soil. Waiting for the
-        // part to emerge (radius × 0 and an early skip) meant Root Sight stayed
-        // shut for the whole first growth the player paid for, so it looked as
-        // if growing a root did nothing. The floor keeps the opening small but
-        // real from the first frame of growth.
-        // The floor goes on the result, not on the radius. Applied before the
-        // multiplier it came out at 5 mm, and clustering then rounded that to
-        // its own 0.12 m floor: the "small but real from the first frame"
-        // opening was whatever the merge decided, not a floor this file set.
-        radius: Math.max(0.02, (node.radius || 0) * Math.max(0.25, grown)),
-      };
-    };
+    const input = (node: PlantNodeData): CavityNodeInput =>
+      rootBubbleFor(
+        { id: node.id, radius: node.radius || 0, growthProgress: grownFraction(node) },
+        drawnNodePosition(node),
+      );
     // A node only excavates soil it is actually inside. The node type says a
     // part is a root; the geometry says whether it is in the dirt. A root
     // crossing an open tunnel, or one lying on the surface, has no soil there to
@@ -5122,6 +5213,7 @@ async function initC01(): Promise<void> {
     loadedReportsConfig,
     loadedNetworkConfig,
     loadedGrowthSegmentConfig,
+    loadedGeneticLegibilityConfig,
     loadedDayNightConfig,
     loadedResourceTileConfig,
     loadedTerrainConfig,
@@ -5140,6 +5232,7 @@ async function initC01(): Promise<void> {
     loadReportsConfig(httpOrigin),
     loadNetworkConfig(httpOrigin),
     loadGrowthSegmentConfig(httpOrigin),
+    loadGeneticLegibilityConfig(httpOrigin),
     loadDayNightConfig(httpOrigin),
     loadResourceTileConfig(httpOrigin),
     loadTerrainConfig(httpOrigin),
@@ -5152,6 +5245,7 @@ async function initC01(): Promise<void> {
   renderConfig = loadedRenderConfig;
   shopConfig = loadedShopConfig;
   growthSegmentConfig = loadedGrowthSegmentConfig;
+  geneticLegibilityConfig = loadedGeneticLegibilityConfig;
   dayNightConfig = loadedDayNightConfig;
   tileConfig = loadedResourceTileConfig;
   controlsConfig = loadedControlsConfig;
@@ -5650,35 +5744,10 @@ async function initC01(): Promise<void> {
     // is a heightfield collider, not its 1.2M-triangle render mesh: same
     // height function, same bounds, a fraction of the build time. The ball
     // stays for the rest of the planet.
-    const playDisk = (environmentRenderer?.terrainMeshes ?? []).find(
-      (mesh) => mesh.name === 'planet-play-disk',
-    );
-    if (playDisk && planetRadiusM > 0) {
-      const cells = 512;
-      const width = Math.max(20, renderConfig.terrainRadius) * 2;
-      const heights = new Float32Array((cells + 1) * (cells + 1));
-      const field = getTerrainParams();
-      for (let col = 0; col <= cells; col += 1) {
-        for (let row = 0; row <= cells; row += 1) {
-          const x = (col / cells - 0.5) * width;
-          const z = (row / cells - 0.5) * width;
-          heights[col * (cells + 1) + row] = planetTerrainY(planetRadiusM, x, z, field);
-        }
-      }
-      const terrainBody = rapierWorld.getWorld().createRigidBody(RAPIER.RigidBodyDesc.fixed());
-      terrainColliderRefs.push(
-        rapierWorld.getWorld().createCollider(
-          // Rapier's JS binding takes the number of *cells* and a matrix of
-          // (cells + 1)² heights; passing vertex counts panics the wasm.
-          RAPIER.ColliderDesc.heightfield(cells, cells, heights, {
-            x: width,
-            y: 1,
-            z: width,
-          }),
-          terrainBody,
-        ),
-      );
-    }
+    rebuildPlayDiskCollider();
+    // Both heightfields sample over frames once the game is running; at boot the
+    // loading screen can afford the whole sample, and the first physics step
+    // must not run without a ground collider.
     // The play disc's heightfield stops at its rim, and the only collider out
     // there used to be the planet's own ball - a bare sphere *at* the mean
     // surface, which sits up to a hill's height below the soil the ring and the
@@ -5688,29 +5757,8 @@ async function initC01(): Promise<void> {
     // band does for it what the fine one does for the disc, sampling the same
     // surface the shells draw (`bindGroundY` is the drawn height, ring and globe
     // included) so the ground underfoot stays the ground on screen.
-    if (planetRadiusM > 0) {
-      const bandCells = 128;
-      const bandWidth = 4_960;
-      const bandHeights = new Float32Array((bandCells + 1) * (bandCells + 1));
-      for (let col = 0; col <= bandCells; col += 1) {
-        for (let row = 0; row <= bandCells; row += 1) {
-          const x = (col / bandCells - 0.5) * bandWidth;
-          const z = (row / bandCells - 0.5) * bandWidth;
-          bandHeights[col * (bandCells + 1) + row] = bindGroundY(x, z);
-        }
-      }
-      const bandBody = rapierWorld.getWorld().createRigidBody(RAPIER.RigidBodyDesc.fixed());
-      terrainColliderRefs.push(
-        rapierWorld.getWorld().createCollider(
-          RAPIER.ColliderDesc.heightfield(bandCells, bandCells, bandHeights, {
-            x: bandWidth,
-            y: 1,
-            z: bandWidth,
-          }),
-          bandBody,
-        ),
-      );
-    }
+    rebuildTerrainBandCollider();
+    stepTerrainColliderRebuild(Number.POSITIVE_INFINITY);
     for (const terrainPatch of environmentRenderer?.terrainMeshes ?? []) {
       if (terrainPatch.name === 'planet-play-disk') continue;
       const geometry = terrainPatch.geometry;
@@ -5743,6 +5791,60 @@ async function initC01(): Promise<void> {
           ),
       );
     }
+
+    // T56: the authored arch is scenery no longer. One fixed trimesh for the
+    // whole region (it is one authored body, not tiled ground), from the same
+    // world-space vertices and indices the mesher gave the renderer.
+    const archMesh = environmentRenderer?.terrainVolumeMesh();
+    if (archMesh) {
+      const archPositions = archMesh.geometry.getAttribute('position');
+      const archVertices = new Float32Array(archPositions.count * 3);
+      for (let i = 0; i < archPositions.count; i += 1) {
+        archVertices[i * 3] = archPositions.getX(i);
+        archVertices[i * 3 + 1] = archPositions.getY(i);
+        archVertices[i * 3 + 2] = archPositions.getZ(i);
+      }
+      const archIndex = archMesh.geometry.getIndex();
+      const archIndices = archIndex
+        ? Uint32Array.from(archIndex.array as ArrayLike<number>)
+        : Uint32Array.from({ length: archPositions.count }, (_, i) => i);
+      if (archVertices.length > 0 && archIndices.length > 0) {
+        const archBody = rapierWorld.getWorld().createRigidBody(RAPIER.RigidBodyDesc.fixed());
+        terrainColliderRefs.push(
+          rapierWorld
+            .getWorld()
+            .createCollider(RAPIER.ColliderDesc.trimesh(archVertices, archIndices), archBody),
+        );
+      }
+    }
+
+    // T56: every streamed crust chunk is solid. The body is the earth a buried
+    // eye stands in, so it cannot be scenery: a fixed trimesh from the chunk's
+    // own vertices and indices, in world space because the chunk already is.
+    // Chunks are added and dropped by the streamer; this side only mirrors it.
+    environmentRenderer?.setCrustChunkListener((event) => {
+      const existing = crustChunkColliders.get(event.key);
+      if (existing) {
+        const stale = terrainColliderRefs.indexOf(existing.collider);
+        if (stale >= 0) terrainColliderRefs.splice(stale, 1);
+        rapierWorld.getWorld().removeRigidBody(existing.body);
+        crustChunkColliders.delete(event.key);
+      }
+      if (event.type === 'remove') return;
+      const { positions, indices } = event.chunk;
+      if (positions.length === 0 || indices.length === 0) return;
+      const started = performance.now();
+      const body = rapierWorld.getWorld().createRigidBody(RAPIER.RigidBodyDesc.fixed());
+      const collider = rapierWorld
+        .getWorld()
+        .createCollider(RAPIER.ColliderDesc.trimesh(positions, indices), body);
+      terrainColliderRefs.push(collider);
+      crustChunkColliders.set(event.key, { body, collider });
+      const elapsed = performance.now() - started;
+      crustColliderTiming.built += 1;
+      crustColliderTiming.msTotal += elapsed;
+      crustColliderTiming.msMax = Math.max(crustColliderTiming.msMax, elapsed);
+    });
 
     if (physicsConfig) {
       plantColliders = new PlantColliderManager();
@@ -6609,6 +6711,12 @@ async function initC01(): Promise<void> {
 
   canvas.addEventListener('dblclick', (e) => {
     if (e.button !== 0) return;
+    // In planet view there is no node to frame and no seat to refit onto: the
+    // orbit's subject is the body's centre. A double-click here used to pick a
+    // point on the disc and move the target to it, so the next zoom descended
+    // onto that point instead of the middle (2026-11-29: -148.5 -> -145.4 deg of
+    // azimuth on one double-click).
+    if (planetViewActive) return;
     // A double-click assembled out of two camera tilts is not a request to
     // reframe anything: it is the browser counting two drag-releases. Only a
     // mouse press that stayed put counts as the tap half of a double-click.
@@ -6719,18 +6827,10 @@ async function initC01(): Promise<void> {
       if (cameraBindRaycaster.ray.intersectSphere(cameraBindSphere, cameraBindPoint)) {
         cameraBinding = 'planet';
         cameraBindTween = null;
-        // The click chose a *part* of the body, not "the planet". Remember the
-        // direction it landed on: the orbit opens over that ground and steers to
-        // it until the player drags, instead of always snapping to the pole.
-        planetViewEntryDir.copy(cameraBindPoint).sub(cameraBindCentre).normalize();
-        if (planetViewActive) {
-          // Already orbiting: fly the eye round to the part that was clicked.
-          planetViewAutoAimDir.copy(planetViewEntryDir);
-          planetViewUserAdjusted = false;
-        } else {
-          planetViewEntryDirPending = true;
-          setPlanetView(true);
-        }
+        // The planet is bound as a whole. Its centre is the orbit's subject and
+        // the eye keeps the direction it already had, so a double-click on the
+        // globe does not swing the view to the patch under the cursor.
+        if (!planetViewActive) setPlanetView(true);
         return;
       }
     }
@@ -7218,9 +7318,7 @@ async function initPlantRenderer(): Promise<void> {
           gpuRenderer.setSunDirection(environmentRenderer?.getSunDirection() ?? sunLight.position);
           // The overlay has no ground of its own: it needs the terrain height to
           // stand the plants on and to keep the rain over the soil.
-          gpuRenderer.setGroundHeightAt((x, z) =>
-            planetTerrainY(renderConfig?.planetRadiusM ?? 0, x, z, getTerrainParams()),
-          );
+          gpuRenderer.setGroundHeightAt((x, z) => clientTerrainY(x, z));
           device.setDeviceLostCallback((reason) => {
             console.error('WebGPU device lost:', reason);
             recordSessionEvent('device.lost', { reason: String(reason) });
@@ -7341,9 +7439,7 @@ async function initPlantRenderer(): Promise<void> {
     plantRenderer.initialize(scene, camera);
     // The mesh pass seats a seed coat on the soil it is drawn over, so it needs
     // the same terrain the ground mesh uses.
-    plantRenderer.setGroundQuery((x, z) =>
-      planetTerrainY(renderConfig?.planetRadiusM ?? 0, x, z, getTerrainParams()),
-    );
+    plantRenderer.setGroundQuery((x, z) => clientTerrainY(x, z));
     // The drawn soil, not just the field: the seed rests on the triangle on
     // screen, which stands above the field wherever the mesh is coarse.
     const drawnTerrain = scene.getObjectByName('planet-terrain-detail') ?? null;
@@ -8568,6 +8664,26 @@ function refreshPlayerPanels(): void {
   peakNodeCount = Math.max(peakNodeCount, ownNodes.length);
   peakBiomass = Math.max(peakBiomass, plantBiomass);
   const fraction = plantStructure ? structureFraction(plantStructure) : null;
+  // T60: the latch belongs to one body. A respawn or a welcome for another
+  // plant starts a new observation rather than carrying the old threshold state.
+  if (plantId && conditionLatchPlantId !== plantId) {
+    conditionLatch = null;
+    conditionLatchPlantId = plantId;
+  }
+  const condition =
+    fraction === null
+      ? null
+      : classifyCondition(
+          {
+            waterFraction: plantWaterCapacity > 0 ? plantWater / plantWaterCapacity : 0,
+            mineralFraction: plantMineralCapacity > 0 ? plantMinerals / plantMineralCapacity : 0,
+            light: tileLight,
+            healthFraction: fraction,
+          },
+          conditionLatch ?? undefined,
+          geneticLegibilityConfig,
+        );
+  if (condition) conditionLatch = condition.latch;
   const stats: PlantStatsSummary = {
     healthFraction: fraction,
     biomass: plantBiomass,
@@ -8591,6 +8707,7 @@ function refreshPlayerPanels(): void {
   playerPanels.update({
     stats,
     phase: plantPhase,
+    condition: condition ? { state: condition.state, causes: condition.causes } : undefined,
     archetype: welcome?.archetype
       ? { id: welcome.archetype.id, name: welcome.archetype.name }
       : undefined,
@@ -8625,8 +8742,24 @@ function refreshPlayerPanels(): void {
         levelCostEnergy: mutation.levelCostEnergy ?? 0,
         levelCostBiomass: mutation.levelCostBiomass ?? 0,
         levelBlocked: mutation.levelBlocked,
+        traitTags: traitLabels(mutation.effectTags, geneticLegibilityConfig.traitTagLimit),
+        upkeepBand: upkeepBand(mutation.energyPerSecond ?? 0, geneticLegibilityConfig),
       })) ?? [],
-    mutationLevelOffer: mutationState?.levelOffer ?? null,
+    mutationLevelOffer: mutationState?.levelOffer
+      ? {
+          mutationId: mutationState.levelOffer.mutationId,
+          level: mutationState.levelOffer.level,
+          targetLevel: mutationState.levelOffer.targetLevel ?? mutationState.levelOffer.level + 1,
+          cards: mutationState.levelOffer.cards.map((card) => ({
+            id: card.id,
+            label: card.label,
+            step: card.step,
+            previewLines: card.preview
+              ? cardPreviewLines(card.preview, geneticLegibilityConfig)
+              : undefined,
+          })),
+        }
+      : null,
     inventory: inventorySlots,
     maxSlots: inventoryMaxSlots,
     ledger: sporeLedger,
@@ -8897,6 +9030,8 @@ function handleOwnPlantLoss(
   plantMutationBiomassUpkeep = 0;
   mutationState = null;
   mutationStateAtMs = 0;
+  conditionLatch = null;
+  conditionLatchPlantId = null;
   plantPhase = 'rooted';
   uprootWindowEndsAtMs = 0;
   plantStructure = null;
@@ -9993,9 +10128,7 @@ const scene = new THREE.Scene();
  * the triangle the player is looking at - the shadow that hovers.
  */
 const drawnGround = new DrawnGround();
-drawnGround.setFallback((x, z) =>
-  planetTerrainY(renderConfig?.planetRadiusM ?? 0, x, z, getTerrainParams()),
-);
+drawnGround.setFallback((x, z) => clientTerrainY(x, z));
 const worldDrops = new WorldDrops({
   scene,
   groundY: (x, z) => drawnGround.height(x, z),
@@ -10081,6 +10214,17 @@ let poleLastThetaRad = 0;
 
 function applyPoleUpGuard(): void {
   const theta = controls.getAzimuthalAngle();
+  // Planet view has its own up: `desiredCameraUp` keeps world up for the whole
+  // globe, because a horizon has no meaning from orbit. This guard exists to stop
+  // a ground orbit's horizon rolling when it looks straight down, and applying it
+  // to the orbit tumbled `camera.up` - measured at [-0.337, -0.164, 0.927] on the
+  // night side instead of [0, 1, 0]. The camera does not roll: the world does, so
+  // the sun and the stars spun with every zoom (2026-11-29).
+  if (planetViewActive) {
+    poleStableUp.copy(WORLD_UP);
+    poleLastThetaRad = theta;
+    return;
+  }
   const cap = poleLockAngleRad();
   const phi = controls.getPolarAngle();
   const atPole = cap > 0 && (phi <= cap || phi >= Math.PI - cap);
@@ -10189,7 +10333,11 @@ let controls = createControls();
 // above the ground under the eye* - the same notch is a hundred kilometres at
 // 200 km up and a few metres sixty metres up - and the rig's zoom is switched
 // off while the orbit is active so the two do not both spend the wheel.
-// Ctrl/shift are left alone: those are pinch and pan gestures on a trackpad.
+// Shift is left alone: that is the trackpad's pan gesture. Ctrl is *not* left
+// alone any more - a trackpad pinch is delivered as a wheel with ctrlKey, and
+// with the rig's own zoom switched off for the duration of the orbit, dropping
+// those events here left the gesture with no owner: eight ctrl+wheel notches in
+// orbit moved the eye 0 m while eight plain notches took it from 40 km to 11 km.
 //
 // A wheel also counts as taking the camera, which it did not: pointerdown was the
 // only thing that stopped the orbit following the sun, so zooming in kept the
@@ -10198,28 +10346,121 @@ let controls = createControls();
 renderer.domElement.addEventListener(
   'wheel',
   (event) => {
-    if (!planetViewActive || event.ctrlKey || event.metaKey || event.shiftKey) return;
-    focusPlanetViewUnderCursor(event);
+    if (!planetViewActive || event.shiftKey) return;
+    // A pinch is a wheel with ctrlKey (metaKey in some browsers). Its deltas are
+    // many and small instead of one notch, so it takes the ten-times step that
+    // OrbitControls itself applies to a pinching wheel event; the clamp keeps a
+    // burst from jumping the orbit in a single frame.
+    const pinch = event.ctrlKey || event.metaKey;
+    // One wheel burst is one gesture, and the re-aim is paid for out of that
+    // gesture's allowance rather than separately by every event.
+    //
+    // It used to be per event (a 0.5 rad cap each), which is no cap at all for
+    // the gestures this rig actually receives: a trackpad pinch is dozens of
+    // events, so twenty of them walked the eye 33 deg of longitude while the
+    // altitude dropped, and six plain notches with the cursor a sixth of a
+    // screen off centre carried it 96 deg around the body - the "zoom turns the
+    // camera around and around" report (2026-11-29). The re-aim also cannot
+    // settle on its own: it puts the cursor's ground near the middle of the
+    // screen, but the cursor never moves, so the next event aims at ground
+    // another step along and the loop feeds itself.
     planetViewUserAdjusted = true;
-    const radius = renderConfig?.planetRadiusM ?? 0;
-    if (radius > 0) {
-      planetViewCentre.set(0, -radius, 0);
-      planetViewEye.copy(camera.position).sub(planetViewCentre);
-      const distance = planetViewEye.length();
-      if (distance > 1e-3) {
-        planetViewFocusDir.copy(planetViewEye).multiplyScalar(1 / distance);
-        const relief = environmentRenderer?.reliefAtDirection(planetViewFocusDir) ?? 0;
-        const altitude = Math.max(0, distance - radius - relief);
-        // 0.0016 per wheel unit: a mouse notch is a hundred units, so about a
-        // sixth of the height per notch - a climb from orbit to the ground in a
-        // handful of turns, and a metre or two of it at sixty metres.
-        const step = Math.exp(THREE.MathUtils.clamp(event.deltaY, -240, 240) * 0.0016);
-        planetViewDolly(altitude * step);
-      }
-    }
+    // 0.0016 per wheel unit: a mouse notch is a hundred units, so about a sixth
+    // of the height per notch - a climb from orbit to the ground in a handful of
+    // turns, and a metre or two of it near the floor.
+    const pinchStep = 0.016;
+    const step = Math.exp(
+      THREE.MathUtils.clamp(event.deltaY, -240, 240) * (pinch ? pinchStep : 0.0016),
+    );
+    planetViewZoomAlongRadius(step);
     event.preventDefault();
   },
   { capture: true },
+);
+
+// The ground camera's pinch, owned here rather than by the rig.
+//
+// A trackpad pinch is a wheel with ctrlKey (metaKey in some browsers): many small
+// deltas instead of one notch. OrbitControls answers every wheel with the same
+// fixed fraction - five per cent - whatever the delta is, and only when the event
+// reaches its own domElement. Both halves of that are wrong for a pinch: the
+// gesture has no size (a firm pinch and a nudge are the same jump), and a pinch
+// that lands on any other element - a HUD panel, a canvas the rig was rebuilt
+// from - reached no camera at all and the gesture did nothing. That is the
+// reported "pinching does not zoom": the event was there, its owner was not.
+//
+// A capture listener on the window runs before whatever element is under the
+// fingers, so the gesture is answered wherever it happens, and the step is the
+// size of the deltas: a pinch's forty small events add up to about the turn a
+// mouse notch gets, instead of forty notches.
+window.addEventListener(
+  'wheel',
+  (event) => {
+    if (!event.ctrlKey && !event.metaKey) return;
+    // The orbit has its own altitude dolly for this gesture, on the canvas; it
+    // stays the owner while it is up.
+    if (planetViewActive) return;
+    // One step per event, capped so a burst cannot jump the arm, and sized by the
+    // delta so a pinch and a notch both feel like their own amount of travel.
+    const step = Math.exp(THREE.MathUtils.clamp(event.deltaY, -12, 12) * 0.01);
+    const distance = camera.position.distanceTo(controls.target);
+    if (!(distance > 1e-4)) return;
+    const wanted = THREE.MathUtils.clamp(
+      distance * step,
+      Math.max(0.5, currentCameraMinDistance()),
+      effectiveCameraMaxDistance(),
+    );
+    cameraUserMoved = true;
+    cancelCameraAutoMove();
+    dollyCameraTo(wanted);
+    // One owner for one gesture: the rig would otherwise dolly again with its
+    // fixed five per cent on top of this step.
+    event.preventDefault();
+    event.stopPropagation();
+  },
+  { capture: true, passive: false },
+);
+
+/**
+ * A wheel gesture starts by aiming the orbit at what the screen's centre sees.
+ *
+ * The orbit dollies toward its target, so a target left on an earlier pick made
+ * the wheel travel to that place instead of to where the player was looking. On
+ * the first notch of a gesture the target moves to the ground under the viewport
+ * centre, when that ground is a bounded place; the rest of the burst keeps that
+ * aim, so a zoom cannot creep across the map notch by notch. A ray into the sky
+ * or off the drawn disc leaves the target alone.
+ */
+let groundZoomAimedAtMs = Number.NEGATIVE_INFINITY;
+const GROUND_ZOOM_AIM_QUIET_MS = 320;
+renderer.domElement.addEventListener(
+  'wheel',
+  (event) => {
+    if (planetViewActive || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    // Zooming out reveals what is around the eye; only closing in re-aims. A
+    // plant that was focused is a deliberate subject, so the wheel leaves its
+    // binding alone instead of converting the framing to a ground point.
+    if (!groundZoomRetargets(event.deltaY, cameraBinding)) return;
+    const now = performance.now();
+    const startsGesture = now - groundZoomAimedAtMs > GROUND_ZOOM_AIM_QUIET_MS;
+    groundZoomAimedAtMs = now;
+    if (!startsGesture || cameraFocusTween) return;
+    const rect = renderer.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const point = groundPointUnderPointer(rect.left + rect.width / 2, rect.top + rect.height / 2);
+    const target = boundedZoomTarget(point, camera.position, {
+      terrainRadiusM: renderConfig?.terrainRadius ?? 620,
+      maxAheadM: 2_000,
+    });
+    if (!target) return;
+    cameraUserMoved = true;
+    cancelCameraAutoMove();
+    cameraBinding = 'ground';
+    cameraBindPoint.copy(target);
+    controls.target.copy(target);
+    targetCameraDistance = -1;
+  },
+  { capture: true, passive: true },
 );
 
 // Once the player has touched the orbit, it stops following the sun: a camera
@@ -10390,6 +10631,17 @@ if (isDevMode) {
          * deepen the far plane, so a long shot can be framed for a measurement.
          */
         setCameraUnclamped: (on: boolean) => boolean;
+        /** Chunk meshing, drawable and collider cost since boot. */
+        crustStats: () => {
+          built: number;
+          meshMsTotal: number;
+          meshMsMax: number;
+          objectMsTotal: number;
+          objectMsMax: number;
+          colliderMsTotal: number;
+          colliderMsMax: number;
+          colliderBodies: number;
+        };
         /** Plants in render-buffer order, so a tier row can be found on screen. */
         plants: () => Array<{
           id: string;
@@ -10440,6 +10692,18 @@ if (isDevMode) {
       applyCameraRange();
       return devCameraUnclamped;
     },
+    crustStats: () => ({
+      ...(environmentRenderer?.crustBuildStats() ?? {
+        built: 0,
+        meshMsTotal: 0,
+        meshMsMax: 0,
+        objectMsTotal: 0,
+        objectMsMax: 0,
+      }),
+      colliderMsTotal: crustColliderTiming.msTotal,
+      colliderMsMax: crustColliderTiming.msMax,
+      colliderBodies: crustColliderTiming.built,
+    }),
     rootSight: (on) => setRootSightEnabled(on, undefined, true),
     // Why Root Sight is open or shut, for anyone (or any script) looking in.
     rootSightStatus: () => ({ ...rootSightDiagnostic, summary: describeRootSightStatus() }),
@@ -10471,10 +10735,8 @@ if (isDevMode) {
         y: node.position.y,
         z: node.position.z,
       })),
-    groundY: (x, z) => planetTerrainY(renderConfig?.planetRadiusM ?? 0, x, z, getTerrainParams()),
+    groundY: (x, z) => clientTerrainY(x, z),
     cameraProbe: () => {
-      const radius = renderConfig?.planetRadiusM ?? 0;
-      const field = getTerrainParams();
       const offset = camera.position.clone().sub(controls.target);
       const distance = offset.length();
       const rise = distance > 1e-6 ? offset.y / distance : 0;
@@ -10485,8 +10747,8 @@ if (isDevMode) {
         targetX: controls.target.x,
         targetY: controls.target.y,
         targetZ: controls.target.z,
-        targetGroundY: planetTerrainY(radius, controls.target.x, controls.target.z, field),
-        eyeGroundY: planetTerrainY(radius, camera.position.x, camera.position.z, field),
+        targetGroundY: clientTerrainY(controls.target.x, controls.target.z),
+        eyeGroundY: clientTerrainY(camera.position.x, camera.position.z),
         pivotY: lastPivotY ?? Number.NaN,
         distance,
         elevationDeg: (Math.asin(Math.max(-1, Math.min(1, rise))) * 180) / Math.PI,
@@ -10541,31 +10803,51 @@ let planetViewSavedRotateSpeed = 1;
 // face away from the sun on the very frame the dev panel set the hour, and the
 // body read as a night disc with no terminator to show for it.
 let planetViewUserAdjusted = false;
+/**
+ * How far one wheel gesture may re-aim the orbit, in radians, and the quiet
+ * time that ends a gesture.
+ *
+ * The re-aim is a "go there" nudge, not a control loop: one gesture gets one,
+ * on its first event, and the rest of the gesture is pure zoom.
+ *
+ * Capped and applied per event it was unbounded in practice - a pinch is dozens
+ * of events and a wheel burst is many - and measured to walk the eye 96 degrees
+ * of longitude in six notches with the cursor a sixth of a screen off centre.
+ * The loop cannot settle on its own: a re-aim puts the cursor's ground near the
+ * middle of the screen, but the cursor never moves, so the next event aims at
+ * ground another step along. One nudge per gesture removes the loop instead of
+ * attenuating it. Half a radian is a fifth of the way across the visible disc:
+ * enough to point the zoom at another part of the body, not enough to circle
+ * it. 260 ms of quiet is what separates one flick of the wheel from the next.
+ */
+
 const planetViewAimDir = new THREE.Vector3();
 const planetViewAimTarget = new THREE.Vector3();
 /**
  * Where the orbit steers while the player has not dragged it.
  *
- * It used to be recomputed from a constant "home" direction every frame, so a
- * double-click on a part of the body opened the orbit there and the next frame
- * pulled it back to the pole: every entry looked the same and the eye never
- * settled where it had been put. The seat is chosen at entry now and holds.
+ * It holds the direction the eye entered from, so an entry opens without a
+ * swing. A double-click on the body no longer names a patch of surface to steer
+ * at: the orbit's subject is the planet as a whole.
  */
 const planetViewAutoAimDir = new THREE.Vector3(0, 1, 0);
-/** One-shot seat for the next entry into planet view, from a double-click. */
-const planetViewEntryDir = new THREE.Vector3();
-let planetViewEntryDirPending = false;
+
 /** Scratch for the orbit camera, allocated once. */
 const planetViewCentre = new THREE.Vector3();
 const planetViewEye = new THREE.Vector3();
 const planetViewFocusDir = new THREE.Vector3();
 const planetViewHitPoint = new THREE.Vector3();
 const planetViewLookUp = new THREE.Vector3();
+
+/** Set by the handover so the exit lands the eye on the ground under it. */
+let planetViewLandOnExit = false;
+/** The screen axes the orbit settles on, held across frames to keep its roll. */
+const planetViewFrameUp = new THREE.Vector3();
+const planetViewFrameRight = new THREE.Vector3();
+const planetViewLastUp = new THREE.Vector3(0, 1, 0);
 const planetViewLookSide = new THREE.Vector3();
 const planetViewLookDir = new THREE.Vector3();
 const planetViewLookMatrix = new THREE.Matrix4();
-const planetViewRay = new THREE.Raycaster();
-const planetViewNdc = new THREE.Vector2();
 
 /**
  * How close the orbit may come to the soil, in metres.
@@ -10578,6 +10860,38 @@ const planetViewNdc = new THREE.Vector2();
  */
 function planetViewClearanceM(): number {
   return renderConfig?.planetViewClearanceM ?? 60;
+}
+
+/**
+ * The orbit's floor above the body, in metres.
+ *
+ * The clearance above is how close the eye may come to the *ground*, but in
+ * planet view the ground is not what is drawn: the far-relief globe reaches about
+ * 450 m above the base sphere and the orbital face 770 m. A descent below the
+ * globe's radius puts the eye inside it, where every front face is culled, and
+ * the planet disappeared - space and stars, at the moment the player zoomed in
+ * closest (2026-11-29). The floor keeps the eye outside the globe, so the orbit
+ * bottoms out looking down at terrain instead of into nothing.
+ */
+const PLANET_ORBIT_FLOOR_ABOVE_BODY_M = 600;
+
+/**
+ * How far the orbit is held off each pole, in radians.
+ *
+ * OrbitControls reads its azimuth off the offset between the eye and the target,
+ * which is undefined when that offset lies along `camera.up`. Planet view used to
+ * allow 0.01 rad, close enough for the round-off to pick a new azimuth on every
+ * zoom: the camera rolled and the sun and stars rolled with it.
+ */
+const PLANET_VIEW_POLE_MARGIN_RAD = 0.1;
+
+/** The floor an orbit may descend to, measured from the body's centre. */
+function planetOrbitFloorDistanceM(radius: number): number {
+  return Math.max(
+    radius * 1.0002,
+    radius + planetViewClearanceM(),
+    radius + PLANET_ORBIT_FLOOR_ABOVE_BODY_M,
+  );
 }
 
 /**
@@ -10600,21 +10914,34 @@ function planetViewDolly(altitudeM: number): void {
   // stalled short of the floor instead of reaching it.
   const relief = environmentRenderer?.reliefAtDirection(planetViewEye) ?? 0;
   const ceiling = radius * ((renderConfig?.planetViewDistanceMultiplier ?? 3) + 2);
+  const floorAltitude = Math.max(planetViewClearanceM(), PLANET_ORBIT_FLOOR_ABOVE_BODY_M);
   const altitude = THREE.MathUtils.clamp(
     Number.isFinite(altitudeM) ? altitudeM : 0,
-    planetViewClearanceM(),
-    Math.max(planetViewClearanceM() + 1, ceiling - radius - relief),
+    floorAltitude,
+    Math.max(floorAltitude + 1, ceiling - radius - relief),
   );
   camera.position.copy(planetViewCentre).addScaledVector(planetViewEye, radius + relief + altitude);
   controls.update();
 }
+
+/**
+ * The camera binding the eye had before the orbit took it.
+ *
+ * An orbit is its own binding, and leaving planet view restored the camera's
+ * seat and its depth range but not the binding: the planet camera kept holding
+ * the eye out at orbit range, so an exit read 100 km of altitude while the seat
+ * it had just restored was the play area, and the wheel could not bring it home.
+ */
+let planetViewSavedBinding: CameraBinding = 'plant';
 
 function setPlanetView(enabled: boolean): void {
   const radius = renderConfig?.planetRadiusM ?? 0;
   if (radius <= 0) return;
   planetViewActive = enabled;
   if (enabled) {
-    // The orbit is its own binding: the whole body, not a point on it.
+    // The orbit is its own binding: the whole body, not a point on it. Keep the
+    // one it replaces so the exit can hand the eye back to it.
+    planetViewSavedBinding = cameraBinding;
     cameraBinding = 'planet';
     cameraBindTween = null;
   }
@@ -10658,13 +10985,20 @@ function setPlanetView(enabled: boolean): void {
     // 1.0002 radii), but it must never be the thing that decides - at its old
     // 1.004 default it held the orbit 400 m up, so the only ground the camera
     // could actually reach was the detail patch it started over.
-    controls.minDistance = Math.max(radius * minMultiplier, radius + planetViewClearanceM());
+    controls.minDistance = Math.max(radius * minMultiplier, planetOrbitFloorDistanceM(radius));
     controls.maxDistance = radius * (distanceMultiplier + 2);
     // A full turn, not the ground's ceiling: the way to look up at a planet is
     // to orbit under it. Clamping at 176 degrees stopped the drag dead and, with
     // the look-up pitch spent on top, re-aimed the view at the body.
-    controls.minPolarAngle = 0.01;
-    controls.maxPolarAngle = Math.PI - 0.01;
+    //
+    // But not all the way to the axis. At a polar angle of 0.01 rad the offset
+    // from the target is within a degree of `camera.up`, the azimuth stops being
+    // determined by the geometry, and every zoom recomputed a different one: the
+    // camera flipped and spun, and because the body is what the frame is aimed
+    // at, the sun and the stars visibly span with it (2026-11-29). A tenth of a
+    // radian off each pole is six degrees of margin and keeps the azimuth stable.
+    controls.minPolarAngle = PLANET_VIEW_POLE_MARGIN_RAD;
+    controls.maxPolarAngle = Math.PI - PLANET_VIEW_POLE_MARGIN_RAD;
     // Pan is how the eye is moved to another part of the planet. With the target
     // held at the centre (see `stepPlanetViewCamera`), a pan slides the eye
     // sideways and the re-centre turns that slide into a different piece of the
@@ -10689,18 +11023,24 @@ function setPlanetView(enabled: boolean): void {
     // Frame the globe from the sunlit side, slightly above its equator, at the
     // configured distance from the centre.
     planetViewUserAdjusted = false;
-    if (planetViewEntryDirPending) {
-      planetViewAimDir.copy(planetViewEntryDir).normalize();
-      planetViewEntryDirPending = false;
-    } else {
-      planetViewHomeDirection(planetViewAimDir);
-    }
+
+    // Enter facing the body from where the eye already is, so the orbit opens
+    // without a swing. The saved seat supplies that radial; only when it has
+    // none does the orbit fall back to the sunlit home direction.
+    planetViewCentre.set(0, -radius, 0);
+    planetViewAimDir.copy(planetViewSavedPosition).sub(planetViewCentre);
+    if (planetViewAimDir.lengthSq() < 1e-6) planetViewHomeDirection(planetViewAimDir);
+    planetViewAimDir.normalize();
     planetViewAutoAimDir.copy(planetViewAimDir);
     camera.position
       .set(0, -radius, 0)
       .addScaledVector(planetViewAimDir, radius * distanceMultiplier);
     controls.update();
   } else {
+    // Read the landing while the eye is still in the sky: below here the seat is
+    // overwritten with the saved one, and the ground the descent arrived over is
+    // what a zoom should land on.
+    const landing = planetViewLandOnExit ? planetViewLandingSeat() : null;
     if (planetViewSavedFog) scene.fog = planetViewSavedFog;
     camera.far = planetViewSavedFar;
     camera.near = planetViewSavedNear;
@@ -10719,8 +11059,111 @@ function setPlanetView(enabled: boolean): void {
     // soil under the play area is relief and it moves when the field does.
     controls.target.copy(planetViewSavedTarget);
     camera.position.copy(planetViewSavedPosition);
+    cameraBinding = planetViewSavedBinding;
+    // A descent that reached the ground lands on the ground it arrived over -
+    // the spot the zoom was closing on - rather than on the seat the orbit was
+    // entered from, which is a wide shot by construction: entry needs the eye more
+    // than twenty kilometres out over the body, so restoring it threw the view
+    // back "very high above the planet" the instant the descent arrived.
+    //
+    // And not on the plant either. Binding the orbit back to the plant is what
+    // Space asks for (a recentre); doing it on a zoom meant the descent ignored
+    // the place the player had been pointing at (2026-11-29).
+    if (landing) {
+      camera.getWorldDirection(planetViewLookDir);
+      planetViewLookDir.y = 0;
+      if (planetViewLookDir.lengthSq() < 1e-4) planetViewLookDir.set(0, 0, 1);
+      planetViewLookDir.normalize();
+      cameraBinding = 'ground';
+      cameraBindingPoint.copy(landing);
+      controls.target.copy(landing);
+      camera.position
+        .copy(landing)
+        .addScaledVector(WORLD_UP, PLANET_VIEW_LAND_EYE_UP_M)
+        .addScaledVector(planetViewLookDir, -PLANET_VIEW_LAND_EYE_BACK_M);
+      targetCameraDistance = -1;
+    }
+    // A saved seat is not always a seat. Entering the orbit while the camera is
+    // still easing in - which is what happens when the player zooms out right
+    // after arriving - saves a position under the soil, and restoring it on the
+    // way out puts the eye inside the earth, where the renderer switches the
+    // whole world off and the descent ends on a black frame with only the HUD
+    // (measured: eye 12.35 m below a ground at y 15.59, `eyeUnderSoil` true).
+    // Stand the eye on the ground it should be over, carrying the target up with
+    // it so the framing is the one that was saved, not a new one.
+    if (radius > 0 && environmentRenderer) {
+      const centreY = -radius;
+      planetViewEye.set(camera.position.x, camera.position.y - centreY, camera.position.z);
+      if (planetViewEye.lengthSq() > 1e-6) {
+        planetViewEye.normalize();
+        const relief = environmentRenderer.reliefAtDirection(planetViewEye);
+        const groundY = centreY + planetViewEye.y * (radius + relief);
+        const lift = 1 - (camera.position.y - groundY);
+        if (lift > 0) {
+          camera.position.y += lift;
+          controls.target.y += lift;
+        }
+      }
+    }
+    // The seat alone was not enough: the orbit binding survived the exit and
+    // kept the eye out at orbit range whatever position was restored here.
     controls.update();
   }
+}
+
+/**
+ * How far above the local horizon an orbit eye below the shell aims.
+ *
+ * The orbit rig aims at the body's centre, which frames a globe and nothing else:
+ * from 40 km the horizon of a 100 km body is 44 degrees below the horizontal, so a
+ * centre aim puts the limb 46 degrees above the middle of the screen and every
+ * descent frame is ground. Aiming `dip + this` below the horizontal keeps the limb
+ * inside the frame at any height, and at the soil it is the old fixed glance: 18
+ * degrees over a 2-degree dip is 20 below horizontal from 60 m. It was 30 there
+ * when the glance was a literal, so this is the number that sets the ground-level
+ * framing - 28 would put it back.
+ */
+const PLANET_VIEW_LOOK_ABOVE_HORIZON_RAD = (18 * Math.PI) / 180;
+
+/**
+ * The altitude at which a descent leaves the orbit for the ground camera, in
+ * metres above the ground under the eye.
+ *
+ * The orbit used to descend to `planetViewClearanceM()` - sixty metres of soil -
+ * and go on being an orbit of the body's centre down there. At that height it is
+ * an orbit of nothing. The body fills the frame, so the player sees the surface
+ * and expects to be standing on it; a drag still swings the eye around a
+ * hundred-kilometre arm - measured, 200 px of drag turns the orbit 5.8 degrees,
+ * which is 10 km of ground, at any altitude below about 20 km - so the view
+ * lurches instead of turning; and the camera's up is the body's normal while the
+ * sky over the play area is drawn for the ground's, which is the "sky looks
+ * sideways" report. Zooming to the ground has to arrive on it, so below this the
+ * orbit hands the eye back to the seat it was entered from and the ground rig,
+ * with its own walk-and-look, takes over.
+ */
+const PLANET_VIEW_HANDOVER_ALTITUDE_M = 1_500;
+
+/**
+ * Where a descent that reached the ground stands the eye: up and back from the
+ * spot it arrived over, at the distance the ground rig's own framing uses.
+ */
+const PLANET_VIEW_LAND_EYE_UP_M = 10;
+const PLANET_VIEW_LAND_EYE_BACK_M = 24;
+
+/**
+ * The ground under the eye when the orbit hands over: the spot the zoom was
+ * closing on. Returns null if the body's size or surface is not known yet.
+ */
+function planetViewLandingSeat(): THREE.Vector3 | null {
+  const radius = renderConfig?.planetRadiusM ?? 0;
+  if (radius <= 0 || !environmentRenderer) return null;
+  planetViewCentre.set(0, -radius, 0);
+  planetViewEye.copy(camera.position).sub(planetViewCentre);
+  const distance = planetViewEye.length();
+  if (!(distance > 1e-3)) return null;
+  planetViewEye.multiplyScalar(1 / distance);
+  const relief = environmentRenderer.reliefAtDirection(planetViewEye) ?? 0;
+  return planetViewCentre.clone().addScaledVector(planetViewEye, radius + relief);
 }
 
 /**
@@ -10802,44 +11245,97 @@ function stepPlanetViewCamera(deltaTime: number): void {
   // vector outlived the orbit, rolling the sky on the ground camera and putting
   // the mouse out of step with the rig.
   const altitudeAboveGround = distance - radius - Math.max(0, relief ?? 0);
-  const lowBlend = THREE.MathUtils.clamp(1 - altitudeAboveGround / 2_000, 0, 1);
-  if (lowBlend > 0.001) {
+  // Arriving at the ground is not orbiting it: hand the eye back to the ground
+  // rig before the orbit gets low enough to be a camera on the soil driven by a
+  // planet-sized arm (see PLANET_VIEW_HANDOVER_ALTITUDE_M).
+  if (altitudeAboveGround < PLANET_VIEW_HANDOVER_ALTITUDE_M) {
+    planetViewLandOnExit = true;
+    setPlanetView(false);
+    planetViewLandOnExit = false;
+    return;
+  }
+  // Where to look from inside the sky: at the horizon, not at the centre.
+  //
+  // The orbit aims at the body's centre, which is right from 200 km and wrong
+  // from any height where a player can still see the surface: at 40 km the
+  // horizon of this 100 km body is 44 degrees below the local horizontal, so a
+  // camera aimed at the centre is aimed 90 degrees down and the limb sits 46
+  // degrees above the middle of the screen - outside the frame. Every descent
+  // frame showed a ground-filled picture with no horizon at all.
+  //
+  // The aim is now "the horizon plus 18 degrees", which is also what the old
+  // fixed low blend was approximating: at 60 m the dip is 2 degrees so the aim is
+  // 20 below horizontal (it was 30), at 2 km it is 29.5 (it was 30), and at 40 km
+  // it is 62 - the limb 18 degrees above the aim, comfortably inside the frame.
+  //
+  // The blend back to a centre aim runs over the whole climb out, not the twenty
+  // kilometres it used to. A 40-to-60 km band put the whole swing - 28 degrees of
+  // pitch between looking along the ground and looking at the body's middle - in
+  // a couple of wheel notches, so a descent flipped the framing rather than
+  // settling into it (2026-11-29). Spread from 2 km to 200 km the same swing is
+  // about three degrees a notch, and at 200 km it lands exactly on the centre aim
+  // the orbit frames the globe with.
+  const globeBlend = THREE.MathUtils.smoothstep(altitudeAboveGround, 2_000, 200_000);
+  const lookBlend = 1 - globeBlend;
+  if (lookBlend > 0.001) {
     const up = planetViewLookUp.copy(planetViewEye).normalize();
     planetViewLookSide.set(0, 1, 0).cross(up);
     if (planetViewLookSide.lengthSq() < 1e-6) planetViewLookSide.set(0, 0, 1).cross(up);
     planetViewLookSide.normalize();
-    // Straight down at 2 km, about thirty degrees below the horizon at the floor.
-    //
-    // It was a twelve-degree glance, which from sixty metres showed almost none of
-    // the ground under the eye and a horizon's worth of sea beyond it: a frame
-    // that reads as "the level is not drawn" when the level is drawn and the
-    // camera is looking past it. Thirty degrees puts the relief in the frame and
-    // still keeps the sky and the distance.
+    const dipRad = Math.acos(
+      THREE.MathUtils.clamp(radius / (radius + Math.max(1, altitudeAboveGround)), -1, 1),
+    );
+    const depression = Math.min(Math.PI / 2, dipRad + PLANET_VIEW_LOOK_ABOVE_HORIZON_RAD);
     planetViewLookDir.copy(up).multiplyScalar(-1);
-    planetViewLookSide.addScaledVector(up, -0.55).normalize();
-    planetViewLookDir.lerp(planetViewLookSide, lowBlend).normalize();
-    planetViewLookMatrix.lookAt(
-      camera.position,
-      planetViewHitPoint.copy(camera.position).add(planetViewLookDir),
-      up,
+    planetViewLookSide
+      .multiplyScalar(Math.cos(depression))
+      .addScaledVector(up, -Math.sin(depression))
+      .normalize();
+    planetViewLookDir.lerp(planetViewLookSide, lookBlend).normalize();
+    // Build the screen axes here instead of letting lookAt derive them.
+    //
+    // lookAt is undefined when the up is parallel to the view direction, and this
+    // rig gets close on both ends: the aim is antiparallel to the eye's own
+    // radial while the orbit frames the globe (the centre is straight down the
+    // radial), and radial up is parallel to the aim again when the eye looks
+    // down at the body. Three answers that with an epsilon nudge, so the roll it
+    // picks is arbitrary - and a different arbitrary one at every altitude, which
+    // rolled the whole picture as the eye descended: measured, the screen's right
+    // axis sat on "east" at one altitude and "north" at the next, and the roll
+    // swung 33 degrees over 18 km of descent (2026-11-29, the "zooming turns the
+    // camera" report).
+    //
+    // The up is a blend rather than a switch: world up where the orbit frames the
+    // globe - which is the frame the controls themselves use, so the handover at
+    // lookBlend 0 does not snap - and the body's radial once the eye is low enough
+    // to be looking along the ground. Projected off the view direction it is
+    // always exactly perpendicular; when that projection vanishes the previous
+    // frame's up is carried forward, so the picture keeps its roll instead of
+    // picking a new one.
+    planetViewFrameUp.copy(WORLD_UP).lerp(up, lookBlend);
+    planetViewFrameUp.addScaledVector(planetViewLookDir, -planetViewFrameUp.dot(planetViewLookDir));
+    if (planetViewFrameUp.lengthSq() < 1e-6) {
+      planetViewFrameUp
+        .copy(planetViewLastUp)
+        .addScaledVector(planetViewLookDir, -planetViewLastUp.dot(planetViewLookDir));
+    }
+    if (planetViewFrameUp.lengthSq() < 1e-9) planetViewFrameUp.copy(planetViewLookSide);
+    planetViewFrameUp.normalize();
+    planetViewFrameRight.crossVectors(planetViewLookDir, planetViewFrameUp).normalize();
+    planetViewFrameUp.crossVectors(planetViewFrameRight, planetViewLookDir).normalize();
+    planetViewLookMatrix.makeBasis(
+      planetViewFrameRight,
+      planetViewFrameUp,
+      planetViewHitPoint.copy(planetViewLookDir).negate(),
     );
     camera.quaternion.setFromRotationMatrix(planetViewLookMatrix);
+    planetViewLastUp.copy(planetViewFrameUp);
   }
   // The near/far pair belongs to the environment's altitude pass, which sizes it
   // from the eye's own distance to the surface and runs after this. A second
   // writer here only ever fought it for a frame.
 }
 
-/**
- * Aim the orbit at the piece of the body under the cursor, keeping the distance.
- *
- * A wheel over the globe means "go there", not "come closer to the middle of
- * the screen": with the target on the body's centre, a plain dolly only ever
- * approaches the point the camera already faces, and every other part of the
- * planet stayed a picture. Re-aiming first puts the cursor's own ground in the
- * centre of the screen, and the dolly the same wheel event performs then closes
- * on it.
- */
 /**
  * The orbit's framing direction: the sunlit side, nudged up and a little to one
  * side so the terminator reads as a curve rather than a flat line.
@@ -10884,43 +11380,35 @@ function framePlanetViewTowardSun(): void {
   controls.update();
 }
 
-function focusPlanetViewUnderCursor(event: WheelEvent): void {
+/**
+ * Zoom the orbit along its own radial, changing altitude and nothing else.
+ *
+ * The orbit's subject is the body's centre, so the wheel is a pure dolly: the
+ * eye keeps the direction it has and only its height changes. Earlier versions
+ * steered the seat toward the ground under the cursor while zooming, which is
+ * what made the globe swing to a patch of surface as the player scrolled (and,
+ * with the camera matrix a frame stale, steered at the wrong patch entirely).
+ * A planet is zoomed as a whole; if the player wants another face, they drag.
+ */
+function planetViewZoomAlongRadius(step: number): void {
   const radius = renderConfig?.planetRadiusM ?? 0;
-  if (!planetViewActive || radius <= 0) return;
-  const rect = renderer.domElement.getBoundingClientRect();
-  if (rect.width <= 0 || rect.height <= 0) return;
-  planetViewNdc.set(
-    ((event.clientX - rect.left) / rect.width) * 2 - 1,
-    -((event.clientY - rect.top) / rect.height) * 2 + 1,
-  );
-  planetViewRay.setFromCamera(planetViewNdc, camera);
+  if (!planetViewActive || radius <= 0 || !Number.isFinite(step) || step <= 0) return;
   planetViewCentre.set(0, -radius, 0);
-  const origin = planetViewRay.ray.origin;
-  const direction = planetViewRay.ray.direction;
-  planetViewEye.copy(origin).sub(planetViewCentre);
-  const halfB = planetViewEye.dot(direction);
-  const constant = planetViewEye.lengthSq() - radius * radius;
-  const discriminant = halfB * halfB - constant;
-  if (discriminant < 0) return;
-  const travel = -halfB - Math.sqrt(discriminant);
-  if (travel <= 0) return;
-  planetViewHitPoint.copy(origin).addScaledVector(direction, travel);
-  planetViewFocusDir.copy(planetViewHitPoint).sub(planetViewCentre).normalize();
-  // A wheel nudges the aim; it does not throw it.
-  //
-  // The screen ray is degenerate when the orbit looks straight down its own up
-  // vector, which is exactly where the play area is (the eye sits over the
-  // body's pole at the start of every orbit): one bad ray re-aimed the eye at a
-  // point on the far side and the planet spun under the camera, which is what
-  // "zooming in moves me somewhere else entirely" was. Half a radian per notch
-  // is still a whole hemisphere of pointing over a gesture.
   planetViewEye.copy(camera.position).sub(planetViewCentre);
-  if (planetViewEye.lengthSq() > 1e-9) {
-    planetViewEye.normalize();
-    if (planetViewFocusDir.dot(planetViewEye) < Math.cos(0.5)) return;
-  }
-  const distance = camera.position.distanceTo(planetViewCentre);
-  camera.position.copy(planetViewCentre).addScaledVector(planetViewFocusDir, distance);
+  const distance = planetViewEye.length();
+  if (distance <= radius * 1.0001) return;
+  planetViewEye.multiplyScalar(1 / distance);
+  const reliefHere = environmentRenderer?.reliefAtDirection(planetViewEye) ?? 0;
+  const altitude = Math.max(0, distance - radius - reliefHere);
+  const floorAltitude = Math.max(planetViewClearanceM(), PLANET_ORBIT_FLOOR_ABOVE_BODY_M);
+  const ceilingAltitude =
+    radius * ((renderConfig?.planetViewDistanceMultiplier ?? 3) + 2) -
+    radius -
+    Math.max(0, reliefHere);
+  const nextAltitude = planetAltitudeAfterStep(altitude, step, floorAltitude, ceilingAltitude);
+  camera.position
+    .copy(planetViewCentre)
+    .addScaledVector(planetViewEye, radius + reliefHere + nextAltitude);
   controls.update();
 }
 
@@ -10935,6 +11423,189 @@ const soilColliderRef: { current: unknown } = { current: null };
 // Relief colliders are ground too: the camera is not pulled in by a hill it
 // orbits over, for the same reason it is not pulled in by the sphere.
 const terrainColliderRefs: unknown[] = [];
+/** One fixed trimesh per live crust chunk, keyed by the chunk's stream key. */
+const crustChunkColliders = new Map<
+  string,
+  { body: RAPIER.RigidBody; collider: RAPIER.Collider }
+>();
+/** Collider-creation cost since boot, for the dev readout. */
+const crustColliderTiming = { built: 0, msTotal: 0, msMax: 0 };
+/** The play disc's heightfield collider, rebuilt when the soil is edited. */
+let playDiskColliderBody: RAPIER.RigidBody | null = null;
+let playDiskCollider: RAPIER.Collider | null = null;
+/**
+ * The play heightfield's undeformed corners, sampled once.
+ *
+ * Resampling the relief on every edit cost 53 ms of the 1.5 s stall; the base
+ * never changes at runtime, so an edit only subtracts the drop from these.
+ */
+let playColliderBaseHeights: Float32Array | null = null;
+/**
+ * The coarse heightfield that covers the ground beyond the disc.
+ *
+ * It is built over a square four times the play radius, so it also spans the
+ * disc. Left at boot heights it is a lid over every crater: the fine collider
+ * drops and this one keeps the player on the old surface. It is rebuilt from the
+ * same deformed ground whenever the disc is.
+ */
+let terrainBandColliderBody: RAPIER.RigidBody | null = null;
+let terrainBandCollider: RAPIER.Collider | null = null;
+/**
+ * Deferred terrain-collider rebuilds.
+ *
+ * Sampling a 513² play grid costs ~20 ms and the 129² band ~50 ms; doing both in
+ * the season-end frame was most of the remaining hitch. The heights are filled
+ * a slice per frame and the collider swap itself is a cheap create, so no frame
+ * pays the whole sample. The previous colliders stay in place until the new
+ * heights are ready.
+ */
+let pendingPlayCollider: { heights: Float32Array; cursor: number } | null = null;
+let pendingBandCollider: { heights: Float32Array; cursor: number } | null = null;
+const COLLIDER_REBUILD_BUDGET_MS = 6;
+
+/**
+ * Build the play disc's collider from the deformed surface.
+ *
+ * Same cells and bounds as before, but the heights now come from
+ * `clientSurfaceY`, which subtracts every surface edit: a crater that lowers the
+ * drawn ground also lowers what the player stands on. Rapier keeps the matrix it
+ * was given, so an edit rebuilds the collider rather than mutating heights in
+ * place, and the old body is removed first so no stale ground is left behind.
+ */
+function rebuildPlayDiskCollider(): void {
+  const planetRadiusM = renderConfig?.planetRadiusM ?? 0;
+  if (planetRadiusM <= 0) return;
+  const cells = 512;
+  const width = Math.max(20, renderConfig?.terrainRadius ?? 620) * 2;
+  // Rapier's JS binding takes the number of *cells* and a matrix of (cells + 1)²
+  // heights; passing vertex counts panics the wasm.
+  if (!playColliderBaseHeights) {
+    playColliderBaseHeights = heightfieldHeights(cells, width, (x, z) =>
+      planetTerrainY(renderConfig?.planetRadiusM ?? 0, x, z, getTerrainParams()),
+    );
+  }
+  pendingPlayCollider = { heights: new Float32Array(playColliderBaseHeights.length), cursor: 0 };
+}
+
+/** Swap in a finished play heightfield. */
+function placePlayDiskCollider(heights: Float32Array): void {
+  const world = rapierWorld.getWorld();
+  if (playDiskColliderBody) {
+    if (playDiskCollider) {
+      const stale = terrainColliderRefs.indexOf(playDiskCollider);
+      if (stale >= 0) terrainColliderRefs.splice(stale, 1);
+    }
+    world.removeRigidBody(playDiskColliderBody);
+    playDiskColliderBody = null;
+    playDiskCollider = null;
+  }
+  const cells = 512;
+  const width = Math.max(20, renderConfig?.terrainRadius ?? 620) * 2;
+  const body = world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
+  playDiskCollider = world.createCollider(
+    RAPIER.ColliderDesc.heightfield(cells, cells, heights, { x: width, y: 1, z: width }),
+    body,
+  );
+  playDiskColliderBody = body;
+  terrainColliderRefs.push(playDiskCollider);
+}
+
+/**
+ * Build the coarse ground beyond the play disc.
+ *
+ * The band samples `bindGroundY`, the same drawn height the disc and the ground
+ * queries use, so the two colliders describe one surface rather than a fine one
+ * and a stale one on top of it.
+ */
+function rebuildTerrainBandCollider(): void {
+  const planetRadiusM = renderConfig?.planetRadiusM ?? 0;
+  if (planetRadiusM <= 0) return;
+  const bandCells = 128;
+  pendingBandCollider = {
+    heights: new Float32Array((bandCells + 1) * (bandCells + 1)),
+    cursor: 0,
+  };
+}
+
+/** Swap in a finished coarse band. */
+function placeTerrainBandCollider(bandHeights: Float32Array): void {
+  const world = rapierWorld.getWorld();
+  if (terrainBandColliderBody) {
+    if (terrainBandCollider) {
+      const stale = terrainColliderRefs.indexOf(terrainBandCollider);
+      if (stale >= 0) terrainColliderRefs.splice(stale, 1);
+    }
+    world.removeRigidBody(terrainBandColliderBody);
+    terrainBandColliderBody = null;
+    terrainBandCollider = null;
+  }
+  const bandCells = 128;
+  const bandWidth = 4_960;
+  const bandBody = world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
+  terrainBandCollider = world.createCollider(
+    RAPIER.ColliderDesc.heightfield(bandCells, bandCells, bandHeights, {
+      x: bandWidth,
+      y: 1,
+      z: bandWidth,
+    }),
+    bandBody,
+  );
+  terrainBandColliderBody = bandBody;
+  terrainColliderRefs.push(terrainBandCollider);
+}
+
+/**
+ * Fill the pending heightfields within one frame's budget and swap in whatever
+ * finishes. Play first, then the band: the fine ground is what the player stands
+ * on, and the band's interior is sunk below it anyway.
+ */
+function stepTerrainColliderRebuild(budgetMs = COLLIDER_REBUILD_BUDGET_MS): void {
+  if (!pendingPlayCollider && !pendingBandCollider) return;
+  const deadline = performance.now() + budgetMs;
+
+  const play = pendingPlayCollider;
+  if (play && playColliderBaseHeights) {
+    const cells = 512;
+    const side = cells + 1;
+    const width = Math.max(20, renderConfig?.terrainRadius ?? 620) * 2;
+    while (play.cursor < play.heights.length) {
+      const index = play.cursor;
+      const col = Math.floor(index / side);
+      const row = index % side;
+      const x = (col / cells - 0.5) * width;
+      const z = (row / cells - 0.5) * width;
+      play.heights[index] = (playColliderBaseHeights[index] as number) - terrainOffsetAt(x, z);
+      play.cursor += 1;
+      if ((play.cursor & 1023) === 0 && performance.now() >= deadline) return;
+    }
+    placePlayDiskCollider(play.heights);
+    pendingPlayCollider = null;
+  }
+
+  const band = pendingBandCollider;
+  if (band) {
+    const bandCells = 128;
+    const bandWidth = 4_960;
+    const side = bandCells + 1;
+    while (band.cursor < band.heights.length) {
+      const index = band.cursor;
+      const col = Math.floor(index / side);
+      const row = index % side;
+      const x = (col / bandCells - 0.5) * bandWidth;
+      const z = (row / bandCells - 0.5) * bandWidth;
+      // Inside the play disc the fine heightfield is the ground. This one is a
+      // 38.75 m grid: left on the surface it can sit metres above the fine one
+      // on a slope, and the player stands on whichever is higher. Its interior
+      // is pushed below the disc so only the fine collider can be stood on there;
+      // its corners are still exact, which is what the ground beyond reads.
+      band.heights[index] = terrainBandHeightAt(x, z, bindGroundY, PLAY_DISK_RADIUS_M);
+      band.cursor += 1;
+      if ((band.cursor & 511) === 0 && performance.now() >= deadline) return;
+    }
+    placeTerrainBandCollider(band.heights);
+    pendingBandCollider = null;
+  }
+}
 
 // Lighting
 const ambientLight = new THREE.AmbientLight(0xffffff, 0.7);
@@ -10978,6 +11649,9 @@ async function handleWelcome(payload: unknown): Promise<void> {
     totalEnergy: message.totalEnergy,
   });
   welcome = message;
+  // A crater carved before this connection is not in WELCOME; fetch the ground's
+  // edits once the plant is adopted, so the drawn ground matches the server.
+  requestTerrainReplay();
   pendingSpawn = null;
   closeSpawnScene();
   showGeodeticReadout();
@@ -11711,10 +12385,45 @@ function handleTerrainEdits(payload: unknown): void {
       z?: number;
       radiusM?: number;
       kind?: string;
+      rimDiameterM?: number;
+      depthM?: number;
     }>;
   };
   for (const edit of update.edits ?? []) {
     if (typeof edit.x !== 'number' || typeof edit.y !== 'number' || typeof edit.z !== 'number') {
+      continue;
+    }
+    // A crater is an impact record, not a tunnel. `terrainEdits` is the Root
+    // Sight cavity's list of air bubbles and multiplies a radius by 1.8, so a
+    // 525 m rim fed in there would fill the cutaway with one sphere 945 m across.
+    // It goes to the ground itself: the record is kept, the one surface function
+    // lowers the soil, and the disc and its collider are rebuilt from it.
+    if (edit.kind === 'crater') {
+      if (typeof edit.rimDiameterM === 'number' && typeof edit.depthM === 'number') {
+        const record: CraterRecord = {
+          id: Number(edit.id ?? 0),
+          x: edit.x,
+          z: edit.z,
+          rimDiameterM: edit.rimDiameterM,
+          depthM: edit.depthM,
+        };
+        // A replay on reconnect re-sends records this session may already hold;
+        // an equal record must not rebuild the ground a second time.
+        const known = surfaceCraters.some(
+          (crater) =>
+            crater.id === record.id &&
+            crater.x === record.x &&
+            crater.z === record.z &&
+            crater.rimDiameterM === record.rimDiameterM &&
+            crater.depthM === record.depthM,
+        );
+        if (known) continue;
+        const kept = addCrater(surfaceCraters, record);
+        if (kept !== surfaceCraters) {
+          surfaceCraters = kept;
+          rebuildTerrainSurface();
+        }
+      }
       continue;
     }
     terrainEdits.push({
@@ -13123,6 +13832,7 @@ async function connect(): Promise<void> {
     // cleanly.
     pingSentAt = null;
     console.log('[PlantLegacy] WebSocket OPEN - connected to server');
+    terrainReplayRequested = false;
     setStatus('Connected', 'ok');
     setDetail('WebSocket connected, sending HELLO...');
     // Send HELLO
@@ -14038,6 +14748,7 @@ function renderFrame(deltaTime: number): void {
     // a zoom step moves the eye but not the soil.
     environmentRenderer.setGroundAnchor(controls.target.x, controls.target.z);
     environmentRenderer.update(deltaTime, 0, renderer.domElement.height);
+    stepTerrainColliderRebuild();
     updatePlantLabelPositions();
     updateGrowthDebug();
     // Keep WebGPU plant/ground lighting in sync with the visual sun every frame.
@@ -15194,6 +15905,27 @@ interface PlantLegacyDebugHandle {
   readonly mutationLook: MutationLook | null;
   readonly plantLabels: { count(): number } | null;
   readonly environmentRenderer: EnvironmentRenderer | null;
+  /**
+   * The grade pass. Exposed for the non-finite scan: a NaN written into the HDR
+   * target is invisible in the drawn frame - ACES pins it to black and the bloom
+   * chain spreads it into rectangles - so reading the target is the only way to
+   * see the fault itself.
+   */
+  readonly postPipeline: PostPipeline;
+  /** The first non-finite scene texel, in screen pixels, plus how many there are. */
+  readonly scanSceneNonFinite: () => ReturnType<PostPipeline['scanNonFinite']>;
+  /** A/B the bloom's non-finite guard without recompiling the pass. */
+  readonly setNaNGuard: (enabled: boolean) => void;
+  /**
+   * Dev: force the moon's illuminated fraction, so a crescent exists at all.
+   *
+   * The moon's orbit holds it 40-55 degrees from the sun whenever it is above the
+   * horizon, so the available faces run from gibbous to full and the terminator
+   * is never on screen. This stands a test sun at the angle that lights the
+   * requested share of the disc; the world's own light is untouched. Null puts
+   * the real sun back.
+   */
+  readonly setMoonPhase: (litFraction: number | null) => void;
   /** The planet rig, for a pass that has to reach it without the dev panel. */
   readonly setPlanetView: (enabled: boolean) => void;
   /** What the orbit is bound to: a double-click sets it, Space resets it. */
@@ -15512,6 +16244,10 @@ if (import.meta.env.DEV) {
     get environmentRenderer() {
       return environmentRenderer;
     },
+    postPipeline,
+    scanSceneNonFinite: () => postPipeline.scanNonFinite(),
+    setNaNGuard: (enabled: boolean) => postPipeline.setNaNGuard(enabled),
+    setMoonPhase: (litFraction: number | null) => environmentRenderer?.setMoonPhase(litFraction),
     get plantLabels() {
       return plantLabels;
     },
@@ -15605,7 +16341,6 @@ if (import.meta.env.DEV) {
         },
       };
     },
-    groundAt: (x: number, z: number) =>
-      planetTerrainY(renderConfig?.planetRadiusM ?? 0, x, z, getTerrainParams()),
+    groundAt: (x: number, z: number) => clientTerrainY(x, z),
   };
 }

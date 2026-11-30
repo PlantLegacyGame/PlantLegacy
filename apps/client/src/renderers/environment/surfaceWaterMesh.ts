@@ -39,6 +39,8 @@ export interface SurfaceWaterMeshOptions {
   colors?: WaterColors;
   /** Metres of column a fragment needs before it draws at all. */
   shoreDepthM?: number;
+  /** Metres of column over which the rim fades in; see `waterMaterial`. */
+  shoreFadeM?: number;
   /** How solid the body draws, 0..1. A cave river is seen through its mouth. */
   opacity?: number;
   /** Mesh name, so a stacked body can be told apart in the scene graph. */
@@ -70,6 +72,8 @@ export interface SurfaceWaterMesh {
     sunDir: THREE.Vector3;
     sunColor: THREE.Color;
     skyColor: THREE.Color;
+    /** The dome's zenith, so the reflection has a gradient to sample. */
+    skyZenith?: THREE.Color;
     atmosphere?: AtmosphereParams;
   }): void;
   dispose(): void;
@@ -107,10 +111,17 @@ export function createSurfaceWaterMesh(options: SurfaceWaterMeshOptions): Surfac
   (uniform('uDeepColor').value as THREE.Color).copy(worldColour(colors.deep));
   (uniform('uShallowColor').value as THREE.Color).copy(worldColour(colors.shallow));
   (uniform('uSkyColor').value as THREE.Color).copy(worldColour(colors.sky));
+  (uniform('uSkyZenith').value as THREE.Color).copy(worldColour('sky_zenith'));
   // A puddle is a body, not a window onto bright soil: at 0.9 of a shallow
   // sheet's low alpha, the bed showed through as pale cyan islands.
   uniform('uOpacity').value = options.opacity ?? 0.97;
   uniform('uMinVisibleDepth').value = options.shoreDepthM ?? 0.01;
+  // Ten centimetres of column at the rim: a two-centimetre film is then a wet
+  // sheen rather than a flat plate of body colour, and a pool's edge is soft
+  // instead of being the contour mesh's own polygon boundary.
+  // Thirty centimetres of column at the rim: a two-centimetre film is a wet sheen
+  // fading into the stained ground, not a plate ending on a contour line.
+  uniform('uShoreFadeM').value = options.shoreFadeM ?? 0.3;
   uniform('uNearDiscard').value = 0.08;
   // The surface is the level the solver chose, so there is nothing for a
   // submerge test to reject: a fragment is either part of the body (drawn) or
@@ -191,10 +202,23 @@ export function createSurfaceWaterMesh(options: SurfaceWaterMeshOptions): Surfac
       guard.applyTo(waterMaterial.material);
     },
     updateLighting(params) {
+      // The rim fade is the only thing between this sheet and a ruler-straight
+      // cut across the view, and it is state the *field* owns: `sync` sets it at
+      // the end of its own work, so a sync that returns early - no texture yet,
+      // or a field with no water in it - left both uniforms at zero and the
+      // sheet drew as a flat disc ending on a hard line. From the spawn camera
+      // (an eye about a metre off the ground) that disc covers the whole lower
+      // screen and the dry terrain past its rim reads as a brown band, which is
+      // exactly the "brown band around the screen" the play test reported.
+      // Asserting it every frame from the mesh's own placement costs two vector
+      // writes and cannot be missed by any sync or field-rebuild path.
+      uniform('uSheetCenter').value.set(mesh.position.x + extentM, mesh.position.z + extentM);
+      uniform('uSheetFade').value.set(extentM * 0.8, extentM * 0.99);
       uniform('uTime').value = params.timeSeconds;
       (uniform('uSunDir').value as THREE.Vector3).copy(params.sunDir);
       (uniform('uSunColor').value as THREE.Color).copy(params.sunColor);
       (uniform('uSkyColor').value as THREE.Color).copy(params.skyColor);
+      if (params.skyZenith) (uniform('uSkyZenith').value as THREE.Color).copy(params.skyZenith);
       if (params.atmosphere) setWaterAtmosphere(waterMaterial, params.atmosphere);
     },
     dispose() {

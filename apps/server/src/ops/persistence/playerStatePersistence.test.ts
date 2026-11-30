@@ -194,12 +194,14 @@ describe('PlayerStateStore', () => {
     assert.equal(result, 10);
     assert.deepEqual(
       queries.map((query) => query.sql.split(/\s+/)[0]),
-      ['BEGIN', 'INSERT', 'SELECT', 'INSERT', 'COMMIT'],
+      ['BEGIN', 'INSERT', 'SELECT', 'INSERT', 'INSERT', 'COMMIT'],
     );
     const writes = queries.filter((query) => query.sql.startsWith('INSERT'));
-    assert.equal(writes.length, 2);
+    assert.equal(writes.length, 3);
     assert.equal(writes[0]?.params[2], 5);
     assert.equal(writes[1]?.params[2], 11);
+    // A purse that moved writes its ledger row in the same transaction.
+    assert.match(writes[2]?.sql ?? '', /INSERT INTO spore_ledger/);
   });
 
   it('hands the sanitised committed state back after COMMIT', async () => {
@@ -360,5 +362,64 @@ describe('PlayerStateStore', () => {
     assert.equal(queries[0], 'BEGIN');
     assert.equal(queries.at(-1), 'ROLLBACK');
     assert.equal(released, true);
+  });
+});
+
+/**
+ * Spores are the currency, so a balance has to be explainable. The client keeps
+ * the last fourteen entries to draw; these rows are the record, and they are
+ * written by the same transaction that moved the purse.
+ */
+describe('spore ledger', () => {
+  function ledgerStore(queries: Array<{ sql: string; params: unknown[] }>, purse: number) {
+    const client = {
+      query: async (sql: string, params: unknown[] = []) => {
+        queries.push({ sql, params });
+        if (sql.startsWith('SELECT')) return { rows: [{ slots: [], spores: String(purse) }] };
+        return { rows: [] };
+      },
+      release: () => {},
+    };
+    return new PlayerStateStore({ connect: async () => client } as unknown as Pool, options);
+  }
+
+  it('writes the signed delta inside the purse transaction', async () => {
+    const queries: Array<{ sql: string; params: unknown[] }> = [];
+    const store = ledgerStore(queries, 10);
+
+    await store.mutate(
+      'acct_one',
+      { slots: [], spores: 10 },
+      (current) => ({
+        next: { slots: current.slots, spores: current.spores - 3 },
+        result: current.spores,
+      }),
+      undefined,
+      { reason: 'purchase:dung', worldId: 'world_0' },
+    );
+
+    const ledgerRow = queries.findIndex((query) => query.sql.includes('INSERT INTO spore_ledger'));
+    const commit = queries.findIndex((query) => query.sql === 'COMMIT');
+    assert.ok(ledgerRow > 0, 'a purse change must be recorded');
+    assert.ok(ledgerRow < commit, 'the row and the purse commit together');
+    assert.deepEqual(queries[ledgerRow]?.params, ['acct_one', 'world_0', 'purchase:dung', -3, 7]);
+  });
+
+  it('writes nothing when the purse did not move', async () => {
+    const queries: Array<{ sql: string; params: unknown[] }> = [];
+    const store = ledgerStore(queries, 10);
+
+    await store.mutate(
+      'acct_one',
+      { slots: [], spores: 10 },
+      (current) => ({ next: { slots: current.slots, spores: current.spores }, result: 'noop' }),
+      undefined,
+      { reason: 'award:dung', worldId: 'world_0' },
+    );
+
+    assert.equal(
+      queries.filter((query) => query.sql.includes('INSERT INTO spore_ledger')).length,
+      0,
+    );
   });
 });

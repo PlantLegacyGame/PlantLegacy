@@ -52,6 +52,32 @@ test('snow settles where it falls instead of running downhill', () => {
   assert.equal(field.mode(), 'snow');
 });
 
+test('a short walk does not drag the grid, and the pool stays where it is', () => {
+  // The recentre test measured the anchor against the origin instead of the
+  // centre. The origin is `anchor - extent`, so that distance is extent * sqrt(2)
+  // on every update: the field recentred continuously and the water slid with
+  // the camera. Both halves are pinned here - the origin must not move for a walk
+  // inside the middle half, and the water must still be at the same world point
+  // afterwards.
+  const field = createSurfaceWaterField({ cells: 24, extentM: 12, dampHaloCells: 0 });
+  field.setTerrainSampler(bowl);
+  field.update(STEP, 0, 0, 1);
+  field.addRain(0.02);
+  for (let i = 0; i < 200; i += 1) field.update(STEP, 0, 0, 0);
+  const before = field.depthAt(0.5, 0.5);
+  assert.ok(before > 0.001, `the hollow pooled first (got ${before})`);
+  const originX = field.originX;
+  const originZ = field.originZ;
+  for (let i = 0; i < 20; i += 1) field.update(STEP, (i + 1) * 0.1, 0, 0);
+  assert.equal(field.originX, originX, 'a two-metre walk must not move the grid');
+  assert.equal(field.originZ, originZ);
+  const after = field.depthAt(0.5, 0.5);
+  assert.ok(
+    Math.abs(after - before) < before * 0.25 + 1e-4,
+    `the pool stays put (${before} -> ${after})`,
+  );
+});
+
 test('disposing the field releases both the surface and cave textures', () => {
   const field = createSurfaceWaterField({
     cells: 16,

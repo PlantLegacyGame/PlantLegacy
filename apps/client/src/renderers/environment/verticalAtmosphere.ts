@@ -41,9 +41,21 @@ export function airDensityAt(altitudeM: number): number {
  */
 export function cloudCoverAbove(altitudeM: number): number {
   if (!Number.isFinite(altitudeM)) return 0;
-  const span = CLOUD_TOP_ALTITUDE_M - CLOUD_DECK_ALTITUDE_M;
-  const t = (altitudeM - CLOUD_DECK_ALTITUDE_M) / span;
-  return Math.min(1, Math.max(0, t));
+  // Below this band the eye's cloud is the sky's picture of the deck; above it
+  // the eye looks down on the shell itself.
+  //
+  // The band is where the shell starts to read as a layer. Just over the deck - a
+  // few hundred metres - a shell 2.4 km up and 100 km across is a white ceiling
+  // across the whole frame, and from underneath it is outside the ground camera's
+  // far plane at every angle but straight up, so it cannot be the ground's sky at
+  // all. Handing over at the deck's own top put the changeover inside that
+  // degenerate range and left a kilometre-deep band where the picture had
+  // already faded and the shell was not yet a layer: zooming out through it showed
+  // no cloud at all before the deck appeared again. At eight to ten kilometres the
+  // deck is a sheet with a horizon, which is what a cloud layer is.
+  const handoverStartM = 6_000;
+  const handoverSpanM = 4_000;
+  return Math.min(1, Math.max(0, (altitudeM - handoverStartM) / handoverSpanM));
 }
 
 /**

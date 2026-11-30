@@ -1,3 +1,5 @@
+export * from './crater.ts';
+
 /**
  * T06 damage, uproot and tumble rules.
  *
@@ -77,6 +79,10 @@ export interface UprootConfig {
   collapseUprootRadiusM: number;
   uprootLiftM: number;
   uprootTiltDegrees: number;
+  /** Wear laid on the ground per metre of reroot crawl (ADR-091). */
+  wearPerMetreCrawled: number;
+  /** Wear laid where the body lands on an impact. */
+  wearPerImpact: number;
 }
 
 export interface TumblingConfig {

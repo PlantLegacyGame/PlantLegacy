@@ -94,7 +94,8 @@ if (uPlanetNormalAvailable > 0.5 && vFarRelief > 0.5 && uPlanetEnabled > 0.5) {
       .replace(
         'void main() {',
         `void main() {
-  if (vRing > 0.5 && fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) < uRingFade) discard;`,
+  if (vRing > 0.5 && fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) < uRingFade) discard;
+`,
       )
       .replace(
         '#include <common>',
@@ -683,9 +684,19 @@ vec3 soilBumpNormal(vec3 normal, vec2 uv, float strength) {
   // mesh, not about the surface the mesh was standing in for.
   vec3 eyeToSoil = cameraPosition - vSoilWorldPos;
   float eyeDistance = max(0.001, length(eyeToSoil));
-  float eyeCosine = max(abs(dot(eyeToSoil / eyeDistance, vSoilNormal)), 0.12);
+  // 0.2 rather than 0.12: the floor is the grazing multiplier on the footprint
+  // (1 / 0.12 = 8.3x, 1 / 0.2 = 5x), and at 0.12 a look along the ground killed
+  // every clod and grain at any distance - the surface went flat the moment the
+  // eye dropped, which read as the texture switching off.
+  float eyeCosine = max(abs(dot(eyeToSoil / eyeDistance, vSoilNormal)), 0.2);
   float footprint = max(0.001, (eyeDistance * uPixelAngle) / eyeCosine);
-  detailFade *= 1.0 - smoothstep(0.03, 0.35, footprint);
+  // 1.1 m of ground per pixel, not 0.35: the clods, the grit and the bump layers
+  // are all multiplied by this fade, and at 0.35 they were gone by about 140 m -
+  // a pixel at 300 m covers 0.73 m, so the plain was one flat brown from there to
+  // the horizon with nothing between the metre scale and the province scale. At
+  // 1.1 m they hold to roughly 450 m. (Measured: uPixelAngle 0.00235 rad/px at
+  // fov 60 and a 492-pixel buffer.)
+  detailFade *= 1.0 - smoothstep(0.03, 1.1, footprint);
   float clods = soilFbm3(soilDetail * 1.6);
   float patches = soilFbm3(soilDetail * 0.22 + 11.7);
   float grit = soilNoise3(soilDetail * 12.0);

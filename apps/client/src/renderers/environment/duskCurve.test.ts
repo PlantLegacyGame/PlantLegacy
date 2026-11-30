@@ -27,7 +27,10 @@ describe('dusk curve', () => {
     // Not zero, which is what the three-degree switch returned here. The value is
     // small because the curve is near its dark end, and that is the point: it is
     // still travelling, not arrived.
-    assert.ok(dusk.dayFactor > 0.03, `day went out at ${dusk.sunElev}: dayFactor ${dusk.dayFactor}`);
+    assert.ok(
+      dusk.dayFactor > 0.03,
+      `day went out at ${dusk.sunElev}: dayFactor ${dusk.dayFactor}`,
+    );
     assert.ok(
       updateCelestialBodies(bodies(), timeAtElevation(-0.15)).dayFactor === 0,
       'night has to be reached eventually',

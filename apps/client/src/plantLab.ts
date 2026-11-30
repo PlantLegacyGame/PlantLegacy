@@ -10,6 +10,7 @@ import {
 } from '@plant-legacy/shared/growth';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { fetchConfigDocument } from './config/configSource.js';
 import { applyGrowthGeometry } from './config/growthGeometryConfig.js';
 import type { PlantNodeData } from './renderers/plant/plantNodeData.js';
 import {
@@ -560,7 +561,7 @@ async function main(): Promise<void> {
   let costs: Record<string, number> = {};
   let branchFraction = DEFAULT_BRANCH_ATTACH_FRACTION;
   try {
-    const response = await fetch('/config/growth');
+    const response = await fetchConfigDocument('', '/config/growth');
     // A missing config is the catch block's job, like every other loader: a 404
     // body is `{ error }`, so parsing it would leave every tunable undefined
     // and draw the lab from an empty table.

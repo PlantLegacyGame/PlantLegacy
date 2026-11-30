@@ -44,9 +44,85 @@ import { CLOUD_DRIFT, CLOUD_FIELD_SCALE, CLOUD_MASK_GLSL, CLOUD_NOISE_GLSL } fro
  * face that is lit by the sun, so it now owns the range the player actually
  * orbits at, and below ~120 km the relief globe is still the ground you see.
  */
-export const ORBITAL_SHELL_FADE_START_M = 1_000_000;
+//
+// These are metres, and the reachable sky is 300 km from the centre: a band
+// written as 1,000-1,500 km could never start, so the shell's fade was 0 at
+// every altitude the camera can reach - 140 km and 200 km both measured 0 - and
+// the painted orbital face was never drawn at all. The planet from orbit was
+// therefore the bare crust, which keeps a night-brightness floor.
+export const ORBITAL_SHELL_FADE_START_M = 25_000;
+
+/**
+ * The narrowest the shore's land/water blend may be, in metres of height.
+ *
+ * The mask stores one height per texel in 8 bits over a 300 m relief span, so
+ * one stored step is 1.18 m and the sea level falls *between* two stored values.
+ * The old band was 0.6 m - half a stored step - which is narrower than the
+ * smallest height change the mask can represent: a texel at sea level could not
+ * be drawn as part water at all, it went from full land to full sea with nothing
+ * in between, and the coast was a staircase of single texels (2026-11-29).
+ *
+ * Eight metres is 6.8 stored steps: wide enough that a texel on the waterline is
+ * a blend of land and sea rather than a switch, and measured to cost nothing - a
+ * whole-frame A/B (same frame, same sun, only this number changed) moves 135 of
+ * the disc's 52,918 land pixels, 0.26%, and softens the coast instead of
+ * eroding it.
+ *
+ * It is deliberately *not* wide enough to reach the dashed line of orange squares
+ * seen across open water from orbit. That line is real relief - the crest of a
+ * ridge 20 to 60 m above the 6 m sea, sampled at about one mask texel per screen
+ * pixel - and the same A/B shows the band has to reach 40 m before it starts to
+ * blend those crests (31 dashes at 0.6 m, 29 at 8 m, 8 at 40 m) and 60 m before
+ * it mostly clears them (4), while swallowing 15% and 29% of the disc's land on
+ * the way. A shore band is the wrong tool for that line; see S57.
+ */
+export const ORBITAL_SHORE_BAND_MIN_M = 8;
+
+/**
+ * The four corner taps of a fragment's own footprint, in halves of that footprint.
+ *
+ * The sea test used to be one smoothstep on the height at the fragment's centre.
+ * A ridge 20 to 60 m above the sea and about one mask texel wide lands on crest
+ * and trough in turn at 220 km, so consecutive pixels flipped land/sea/land and
+ * the crest drew a dashed line of pale squares out at sea (S57).
+ */
+export const ORBITAL_SHORE_TAPS: ReadonlyArray<readonly [number, number]> = [
+  [-0.5, -0.5],
+  [0.5, -0.5],
+  [-0.5, 0.5],
+  [0.5, 0.5],
+];
+
+/**
+ * The share of a fragment's footprint that is land, 0..1 - the shader's
+ * `farShoreLand` in TypeScript, so the answer can be checked without a GPU.
+ *
+ * `heightAboveSeaAt` is called once per tap with offsets in units of the
+ * footprint; `centreAboveSeaM` and `bandM` are the same centre sample and shore
+ * band the shader has. Where the taps disagree the average is the answer - that
+ * is the dashed line: half a footprint of crest is half land, not a full pale
+ * square. Where they agree the footprint is not the story (a shore, a cliff,
+ * open water) and the band's smoothstep decides, exactly as it did before.
+ */
+export function orbitalShoreLandCoverage(
+  heightAboveSeaAt: (offsetX: number, offsetY: number) => number,
+  centreAboveSeaM: number,
+  bandM: number,
+): number {
+  const band = Math.max(bandM, 1e-3);
+  // GLSL smoothstep, so the CPU answer and the shader's are the same maths.
+  const t = Math.min(1, Math.max(0, (centreAboveSeaM + band) / (2 * band)));
+  const bandValue = t * t * (3 - 2 * t);
+  let land = 0;
+  for (const [x, y] of ORBITAL_SHORE_TAPS) {
+    if (heightAboveSeaAt(x, y) >= 0) land += 1;
+  }
+  const taps = land / ORBITAL_SHORE_TAPS.length;
+  return taps > 0 && taps < 1 ? taps : bandValue;
+}
+
 /** Above this altitude the patch is subpixel and the shell is fully opaque. */
-export const ORBITAL_SHELL_FADE_END_M = 1_500_000;
+export const ORBITAL_SHELL_FADE_END_M = 60_000;
 
 /**
  * How much of the orbital face to show at an eye altitude, 0..1.
@@ -92,6 +168,14 @@ export interface OrbitalShell {
    */
   setCloudCover(cover: number): void;
   /**
+   * Precipitation over the play area: 0 none, 1 fully falling, and its kind.
+   *
+   * The orbital face cannot draw falling snow at 400 km, so it shows the deck
+   * the weather has thickened, whiter for snow and greyer for rain. This is the
+   * cheap half of the choice in S50: no new geometry, no second particle field.
+   */
+  setPrecipitation(amount: number, snow: boolean): void;
+  /**
    * The sea over the whole face: one relief field, square-root warped so the
    * island cluster at the pole keeps its coast, and read at the same sea level
    * the ocean uses. Above the fade the shell stands in front of the sea, so this
@@ -122,6 +206,7 @@ const VERTEX = `
 varying vec3 vDir;
 varying vec3 vNormalW;
 varying vec3 vWorldPosition;
+varying mat3 vToWorld;
 // The mesh's own frame. The planet turns on its axis, so the baked land and sea
 // have to be looked up in the frame they were baked in - by world position the
 // coasts stayed still while the provinces turned under them.
@@ -130,6 +215,11 @@ void main() {
   vDir = normalize(position);
   vPlanetFixed = position;
   vNormalW = normalize(mat3(modelMatrix) * normal);
+  // The fragment stage needs the body's rotation to turn the mask's planet-fixed
+  // axes into world space, and modelMatrix does not exist there: reading it in
+  // the fragment shader failed to compile, so the whole orbital face - clouds,
+  // veil and all - has never been drawn. Pass the rotation instead.
+  vToWorld = mat3(modelMatrix);
   vec4 world = modelMatrix * vec4(position, 1.0);
   vWorldPosition = world.xyz;
   gl_Position = projectionMatrix * viewMatrix * world;
@@ -144,6 +234,9 @@ uniform vec3 uSunDir;
 uniform float uFade;
 uniform float uTime;
 uniform float uCloudCover;
+// Weather falling on the play area: 0 none, 1 full, and whether it is snow.
+uniform float uPrecipitation;
+uniform float uSnow;
 uniform vec3 uSoilLow;
 uniform vec3 uSoilHigh;
 uniform vec3 uVegetation;
@@ -158,11 +251,14 @@ uniform vec4 uFarSeaParams;
 // How much the mask's height gradient is allowed to tilt the lit normal. 0 turns
 // the relief shading off entirely; the renderer's own default lives below.
 uniform float uReliefShading;
+// The narrowest the shore's blend can be, in metres of height. See coastBand.
+uniform float uShoreBandM;
 uniform float uFarSeaFlag;
 varying vec3 vPlanetFixed;
 varying vec3 vDir;
 varying vec3 vNormalW;
 varying vec3 vWorldPosition;
+varying mat3 vToWorld;
 
 float hash(vec3 p) {
   p = fract(p * 0.3183099 + vec3(0.71, 0.113, 0.419));
@@ -191,6 +287,48 @@ float fbm(vec3 p) {
     amplitude *= 0.5;
   }
   return value;
+}
+
+// Height above the sea at a mask UV, in metres: the same reading main() makes
+// from uFarSeaParams, so a tap and the centre sample agree.
+float farHeightAboveSea(vec2 uv) {
+  return uFarSeaParams.y + texture2D(uFarLandMask, uv).r * uFarSeaParams.z - uFarSeaParams.w;
+}
+
+// The share of the fragment's own footprint that is land, 0..1.
+//
+// The sea used to be one smoothstep on the height at the fragment's centre. A
+// ridge 20 to 60 m above the sea and about one mask texel wide lands on crests
+// and troughs in turn at 220 km, so consecutive pixels flipped land/sea/land and
+// the crest drew a dashed line of pale squares out at sea (S57). Averaging the
+// land test over four taps on the corners of the footprint (ORBITAL_SHORE_TAPS,
+// the same maths as orbitalShoreLandCoverage) leaves one fraction per fragment.
+//
+// Where the taps agree the footprint is not the story - a shore, a cliff, open
+// water - so the band's own smoothstep decides, exactly as it did before.
+//
+// The mask's mip chain cannot do this instead. A mip averages only once the
+// footprint reaches two texels per pixel; the disc is magnified (~0.85 texel per
+// pixel at 220 km), so the sampler sits on mip 0 and bilinear filtering returns
+// the crest's own value at the crest's centre. See S57.
+float farShoreLand(vec2 uv, float centre, float band) {
+  // Not named smooth: that is a reserved word in GLSL ES 3.00, and the shader
+  // would fail to compile.
+  float bandValue = smoothstep(-band, band, centre);
+  // Clear of the band the smoothstep is already exactly 0 or 1, so the taps
+  // cannot add a fraction: skip four fetches over open sea and inland.
+  if (abs(centre) >= band) return bandValue;
+  // One pixel of UV, in half-footprint halves. Clamped because seaUV.x runs
+  // through atan() and jumps a whole turn at the seam, where the derivative is
+  // the map rather than the footprint.
+  vec2 footprint = min(fwidth(uv), vec2(0.004)) * 0.5;
+  float taps =
+    step(0.0, farHeightAboveSea(uv + vec2(-footprint.x, -footprint.y))) +
+    step(0.0, farHeightAboveSea(uv + vec2(footprint.x, -footprint.y))) +
+    step(0.0, farHeightAboveSea(uv + vec2(-footprint.x, footprint.y))) +
+    step(0.0, farHeightAboveSea(uv + vec2(footprint.x, footprint.y)));
+  taps *= 0.25;
+  return taps > 0.0 && taps < 1.0 ? taps : bandValue;
 }
 
 void main() {
@@ -240,21 +378,39 @@ void main() {
   // radial lines" an eye at 200 km saw over the play area. The world is a small
   // place on a 100 km body, so near the pole the honest sample is the one the
   // authoring put there: a single point at the play area's own longitude.
-  float maskHeight = texture2D(uFarLandMask, seaUV).r;
+  // The mask is a kilometre to a texel and 8-bit, so every boundary of it is a
+  // stair, and the disc read as blocks tiled together (2026-11-29). The stair is
+  // filtered out of the stored heights once, when the mask is baked (see
+  // ensureOrbitalFarMask), so the read here is one fetch - averaging nine texels
+  // per fragment instead measured 19 ms a frame from orbit.
+  float maskHeightSmooth = texture2D(uFarLandMask, seaUV).r;
   float polar = smoothstep(0.995, 0.9998, abs(fixedDir.y));
   if (polar > 0.0) {
     float poleV = fixedDir.y > 0.0 ? 0.002 : 0.998;
     float poleHeight = texture2D(uFarLandMask, vec2(0.5, poleV)).r;
-    maskHeight = mix(maskHeight, poleHeight, polar);
+    maskHeightSmooth = mix(maskHeightSmooth, poleHeight, polar);
   }
+  // The stored height is quantised to 1/255 of the relief span, which bands the
+  // broad flanks; a fraction of a texel of jitter breaks the bands into grain.
+  // It is added after the pole blend and it stays out of the waterline test:
+  // +/-0.003 of the span is about a metre, wider than the sub-texel band the sea
+  // edge is antialiased over, so a height that sat on the waterline flipped texel
+  // by texel across it and a shallow ridge drew a dashed line of pale squares out
+  // at sea (2026-11-29). Land tone keeps the grain; the shore is decided on the
+  // height the jitter never touches.
+  float maskHeight = maskHeightSmooth + (hash(vec3(seaUV * 917.0, 3.0)) - 0.5) * 0.006;
   float relief = uFarSeaParams.y + maskHeight * uFarSeaParams.z;
-  float aboveSea = relief - uFarSeaParams.w;
+  float aboveSea = uFarSeaParams.y + maskHeightSmooth * uFarSeaParams.z - uFarSeaParams.w;
   // The mask's own height is the land's large form. Pale dust on the high
   // ground and a cooler, darker soil in the basins give the disc a second
   // scale of province colour; the noise above is the small one.
-  float highland = smoothstep(0.58, 0.90, maskHeight);
-  float basinFloor = 1.0 - smoothstep(0.10, 0.38, maskHeight);
-  surface = mix(surface, uSoilHigh, highland * 0.22);
+  // The mask is 8-bit and a kilometre per texel, so its isolines step: a hard
+  // threshold on it painted the high ground as flat plateaus with straight edges
+  // - the blocky tiles the disc showed from orbit. The region noise breaks each
+  // boundary up so no two plateaus share one.
+  float highland = smoothstep(0.58, 0.90, maskHeight + (region - 0.5) * 0.12);
+  float basinFloor = 1.0 - smoothstep(0.10, 0.38, maskHeight + (grain - 0.5) * 0.10);
+  surface = mix(surface, uSoilHigh, highland * 0.16);
   surface = mix(surface, uSoilLow * 0.72, basinFloor * 0.20);
   // The palette has a vegetation role; the first shell declared it and never
   // read it, so the far face had one fewer earth family than the near ground.
@@ -285,12 +441,12 @@ void main() {
   // through the texel's arc on the body.
   float texelArc = uFarSeaParams.x > 0.1 ? uFarSeaParams.x : 1227.0;
   float spanM = max(1.0, uFarSeaParams.z);
-  float slopeEast =
-    (texture2D(uFarLandMask, seaUV + vec2(0.00390625, 0.0)).r - maskHeight) *
-    spanM / (texelArc * 2.0);
-  float slopeNorth =
-    (texture2D(uFarLandMask, seaUV + vec2(0.0, 0.0078125)).r - maskHeight) *
-    spanM / (texelArc * 2.0);
+  // Two texels away, both already smoothed in the bake: a continent's flank
+  // rather than the quantisation of one stored height.
+  float maskEast = texture2D(uFarLandMask, seaUV + vec2(0.00390625, 0.0)).r;
+  float maskNorth = texture2D(uFarLandMask, seaUV + vec2(0.0, 0.0078125)).r;
+  float slopeEast = (maskEast - maskHeight) * spanM / (texelArc * 2.0);
+  float slopeNorth = (maskNorth - maskHeight) * spanM / (texelArc * 2.0);
   // A continent's flank is flattened by the mask's kilometre-per-texel grid, so
   // its true slope is a few degrees and reads as nothing. Six is the smallest
   // exaggeration that makes the disc's largest forms - the basins, the ridges,
@@ -308,24 +464,39 @@ void main() {
   // the body turns between them. Using the fixed normal against the world sun put
   // the terminator a whole spin away from the sun - the lit face could be the
   // one facing away from it, and the side facing the sun dark.
-  mat3 toWorld = mat3(modelMatrix);
+  mat3 toWorld = vToWorld;
   vec3 upWorld = normalize(vNormalW);
   vec3 eastWorld = normalize(toWorld * eastAxis);
   vec3 northWorld = normalize(toWorld * northAxis);
   vec3 reliefNormal = normalize(
     upWorld - eastWorld * slopeEast * uReliefShading - northWorld * slopeNorth * uReliefShading
   );
-  // One texel of coast, not one colour per texel.
+  // Two texels of coast, not one colour per texel.
   //
   // The sea was a hard step at the sea level, and the mask is a kilometre to a
   // texel: every texel is entirely sea or entirely land, so the coast came out
   // as a staircase of single texels and every borderline texel inside a
   // continent showed as a bright square - the "rhombuses" scattered over the
-  // land from orbit. The band is the height the ground falls across one texel of
-  // the mask (its own slope times its arc), so a shelving shore fades over one
-  // texel and a cliff still cuts clean.
-  float coastBand = max(0.6, max(abs(slopeEast), abs(slopeNorth)) * texelArc * 1.5);
-  float sea = uFarSeaFlag * (1.0 - smoothstep(-coastBand, coastBand, aboveSea));
+  // land from orbit. The band is the height the ground falls across the texels
+  // the gradient above is measured over, so a shelving shore fades over that
+  // width and a cliff still cuts clean.
+  //
+  // The floor is the fix for the waterline itself (2026-11-29). The stored mask
+  // is 8-bit over the relief span, so one step is 1.18 m, and the old floor was
+  // 0.6 m - half a step, narrower than any change the mask can carry. A texel on
+  // the waterline therefore had no land/water blend available to it and flipped
+  // from full land to full sea, one texel wide: the staircase coast. A floor of
+  // several steps (see ORBITAL_SHORE_BAND_MIN_M) gives that texel a real fraction
+  // between the two. It does not reach the crests that stand tens of metres above
+  // the sea; the measurement in that constant's comment says why a band cannot.
+  // The uniform is the floor in metres, and exists so one frame can be compared
+  // at the old and the new width without a rebuild.
+  float coastBand = max(uShoreBandM, max(abs(slopeEast), abs(slopeNorth)) * texelArc * 1.8);
+  // The waterline is decided over the fragment's own footprint (see
+  // farShoreLand): a crest that flips texel by texel across a row of pixels
+  // becomes one fraction per fragment instead of a dashed line (S57).
+  float land = farShoreLand(seaUV, aboveSea, coastBand);
+  float sea = uFarSeaFlag * (1.0 - land);
   float depthBelow = max(0.0, -aboveSea);
   // Open water from orbit is never one tone. Without a slow variation the whole
   // face is a single flat colour at 300 km - the ocean read as a painted sphere
@@ -336,8 +507,31 @@ void main() {
   // Two metres of shelf, not six: at a kilometre per texel a six-metre shelf is
   // half a dozen texels wide, and around the play area's island it drew a pale
   // bullseye ring that read as an artefact rather than a coast.
-  vec3 seaColour = mix(uSeaShallow, uSeaDeep, smoothstep(0.5, 2.2, varied));
+  // Whether land is within a texel. A ridge that stops short of the surface
+  // crosses the waterline without ever reaching land, and the shelf tint below is
+  // brightest exactly at zero depth - so without this the crest of a drowned ridge
+  // was a pale line across open water (2026-11-29).
+  float crestWithinTexel = aboveSea + max(abs(slopeEast), abs(slopeNorth)) * texelArc;
+  float shoreNear = step(coastBand, crestWithinTexel);
+  vec3 seaColour = mix(
+    uSeaDeep,
+    uSeaShallow,
+    (1.0 - smoothstep(0.5, 2.2, varied)) * shoreNear
+  );
   float foam = sea * (1.0 - smoothstep(0.0, coastBand * 0.8, abs(aboveSea)));
+  // Foam belongs to a shore, where land is one texel away - not to any height
+  // contour that happens to sit at sea level. A ridge that stops a metre short of
+  // the surface crosses the waterline twice, and its crest drew a dashed line of
+  // pale squares straight across open water: the band below is under a metre wide,
+  // so the height dither flipped texel after texel across it (2026-11-29, seen as
+  // "stippling"). Adding the rise across one texel is what tells a shelving shore,
+  // which reaches land within a texel, from a crest, which reaches nothing.
+  // The margin is one whole band, not zero: the height jitter above is +/-0.003 of
+  // the span (about a metre), wider than a band of less than a metre, so a crest
+  // that only just reaches the surface was dashed texel by texel. Requiring the
+  // land to stand a band clear of the water within the texel leaves foam only
+  // where a shore really cuts the surface.
+  foam *= shoreNear;
   surface = mix(surface, seaColour, sea * 0.94);
   surface += uSeaShallow * foam * 0.10;
   // No latitude here on purpose. The play area is the planet's pole, so any
@@ -358,11 +552,20 @@ void main() {
   // The dome's and the shell's own mask, from the same function: from orbit the
   // veil over the disc is the deck the ground sees overhead.
   float cloudThreshold = mix(0.86, 0.46, clamp(uCloudCover, 0.0, 1.0));
-  float cloud =
-    cloudFieldCoverage(worldDir, cloudDrift, ${(CLOUD_FIELD_SCALE * 2.2).toFixed(1)}, cloudThreshold) *
-    uCloudCover;
+  float cloudMask =
+    cloudFieldCoverage(worldDir, cloudDrift, ${(CLOUD_FIELD_SCALE * 2.2).toFixed(1)}, cloudThreshold);
+  float cloud = cloudMask * uCloudCover;
   // The shadow is the same field a little later in its own drift: a shade of the
   // deck that is on the ground under it, rather than a second noise.
+  // A shower is not resolvable from orbit, so the honest mark of one is the deck
+  // over the region it is falling on: a whiter, denser veil where the cloud
+  // already is. Without this the orbital face of a snowing world was the face of
+  // a clear one (S50).
+  // Only the dense cores of the deck carry the mark: a veil on every wisp lifted
+  // half the disc by a few levels, which read as a haze on the planet rather than
+  // as weather falling on one region of it.
+  float precipVeil =
+    clamp(uPrecipitation, 0.0, 1.0) * uCloudCover * smoothstep(0.74, 0.97, cloudMask);
   float cloudShadow =
     cloudFieldCoverage(
       worldDir,
@@ -393,7 +596,11 @@ void main() {
   // has no air to fill the shadow and the only fill here is the trace the
   // renderer adds, so the floor is a tenth of what it was.
   vec3 colour = surface * (0.012 + 0.988 * lit) * shade;
-  colour = mix(colour, vec3(0.93, 0.94, 0.90), cloud * 0.38);
+  // The deck takes its tone from the air it hangs in, not a constant: a white
+  // constant made every cloud the same chalk whatever the sky was doing, so the
+  // disc had no time of day in it (2026-11-29).
+  vec3 cloudTone = mix(vec3(0.95, 0.96, 0.98), uHaze, 0.30);
+  colour = mix(colour, cloudTone, cloud * 0.38);
   // Air at the limb: brightest where the sphere turns away from the eye, warm
   // where the sun hits it. This is the band the sky dome cannot paint, because
   // the planet's own body covers that direction. The exponent is high on
@@ -419,6 +626,12 @@ void main() {
   vec3 air = mix(vec3(0.42, 0.62, 0.86), uHaze, 0.52);
   colour += air * rim * (0.15 + 0.85 * lit) * 0.75;
   colour = mix(colour, air, rim * 0.10 * lit);
+  // Rain greys the veil, snow whitens it; the tint is the only difference the
+  // eye can read at this range. Kept close to the deck's own tone and mixed
+  // lightly: at 0.6 with a white tint the whole disc went to the colour of a
+  // snowball, veil and deck together washing out the continents underneath.
+  vec3 precipTint = mix(vec3(0.56, 0.60, 0.64), vec3(0.90, 0.93, 0.96), clamp(uSnow, 0.0, 1.0));
+  colour = mix(colour, precipTint, precipVeil * 0.24);
   gl_FragColor = vec4(colour, uFade);
   // The palette's hexes arrive as linear-light, like every other material's,
   // so the shell has to leave through the same grade and transfer as the
@@ -476,6 +689,8 @@ export function createOrbitalShell(
     uFade: { value: 0 },
     uTime: { value: 0 },
     uCloudCover: { value: 0 },
+    uPrecipitation: { value: 0 },
+    uSnow: { value: 0 },
     // The deck's texture, so the veil on the disc is the cloud the shell draws.
     uSoilLow: { value: palette.soilLow.clone() },
     uSoilHigh: { value: palette.soilHigh.clone() },
@@ -486,6 +701,7 @@ export function createOrbitalShell(
     uFarSeaFlag: { value: 0 },
     uFarSeaParams: { value: new THREE.Vector4(1, -15, 40, 6) },
     uReliefShading: { value: 2.4 },
+    uShoreBandM: { value: ORBITAL_SHORE_BAND_MIN_M },
     uFarLandMask: { value: null as THREE.Texture | null },
   };
   const material = new THREE.ShaderMaterial({
@@ -521,6 +737,14 @@ export function createOrbitalShell(
     },
     setCloudCover(cover: number) {
       uniforms.uCloudCover.value = THREE.MathUtils.clamp(Number.isFinite(cover) ? cover : 0, 0, 1);
+    },
+    setPrecipitation(amount: number, snow: boolean) {
+      uniforms.uPrecipitation.value = THREE.MathUtils.clamp(
+        Number.isFinite(amount) ? amount : 0,
+        0,
+        1,
+      );
+      uniforms.uSnow.value = snow ? 1 : 0;
     },
     /** Metres of the body's surface per mask texel: the slope the mask implies. */
     setReliefTexelArc(metres: number) {

@@ -33,6 +33,8 @@ export interface CloudShell {
   setLighting(sunDir: THREE.Vector3, sunColor: THREE.Color, sunIntensity: number): void;
   /** The live horizon air, so the deck's shadow side belongs to this sky. */
   setHorizon(horizon: THREE.Color): void;
+  /** Whether a shower is falling on the region: 0 none, 1 full, and its kind. */
+  setPrecipitation(amount: number, snow: boolean): void;
   /** 0 clear .. 1 overcast; the same number that drives the dome's overcast. */
   setCoverage(coverage: number): void;
   /** Seconds since the world was entered: the deck drifts on the dome's clock. */
@@ -72,6 +74,8 @@ const CLOUD_SHELL_FRAGMENT = /* glsl */ `
   uniform float uSunIntensity;
   uniform float uCoverage;
   uniform float uCloudTime;
+  uniform float uPrecipitation;
+  uniform float uSnow;
   varying vec3 vCloudNormal;
   varying vec3 vCloudWorld;
   varying vec3 vCloudDir;
@@ -110,18 +114,11 @@ const CLOUD_SHELL_FRAGMENT = /* glsl */ `
     // width plus mip filtering does not.
     float lowCover =
       cloudFieldCoverage(dir, drift, ${(CLOUD_FIELD_SCALE * 2.2).toFixed(1)}, threshold);
-    // A second deck, higher and thinner, out of the same field: it drifts faster
-    // and is offset, so the two slide against each other as the eye moves. That
-    // relative motion is the depth cue a single sheet can never have - one
-    // altitude is a painted plane, two altitudes are weather with a top and a
-    // bottom.
-    float highCover = cloudFieldCoverage(
-      dir,
-      drift * 1.45 + vec2(0.37, 0.21),
-      ${(CLOUD_FIELD_SCALE * 3.1).toFixed(1)},
-      threshold + 0.05
-    );
-    float alpha = max(lowCover, highCover * 0.55) * 0.86;
+    // One deck. A second, finer sheet out of the same field (it drifted 1.45x and
+    // sat half a cell off) was composited on top, and the two edges of one cloud
+    // landing a few pixels apart is what made the disc look out of focus - a
+    // blurred double of every shape rather than two layers of weather.
+    float alpha = lowCover * 0.86;
     alpha *= mix(0.55, 1.0, smoothstep(0.28, 0.78, region));
     // A deck is faint in the dark: only its silhouette, and only where the eye
     // is high enough to see it against the ground.
@@ -135,7 +132,11 @@ const CLOUD_SHELL_FRAGMENT = /* glsl */ `
     float sunUp = smoothstep(-0.06, 0.14, sun.y);
     float day = smoothstep(-0.12, 0.28, dot(n, sun));
     vec3 shade = uHorizonColor * 0.30;
-    vec3 lit = uSunColor * (0.60 + 0.65 * clamp(uSunIntensity, 0.0, 1.0));
+    vec3 lit = mix(
+      uSunColor * (0.60 + 0.65 * clamp(uSunIntensity, 0.0, 1.0)),
+      uHorizonColor * 1.18,
+      0.35
+    );
     // Night cloud is a dark silhouette, never a pale one.
     vec3 color = mix(uHorizonColor * 0.32, lit, day * sunUp);
     color = mix(color, shade, (1.0 - day) * sunUp * 0.5);
@@ -154,12 +155,27 @@ const CLOUD_SHELL_FRAGMENT = /* glsl */ `
     vec3 toEye = normalize(cameraPosition - vCloudWorld);
     float grazing = clamp(1.0 - abs(dot(n, toEye)), 0.0, 1.0);
     color *= mix(1.0, 0.55, grazing * clamp(lowCover, 0.0, 1.0));
-    // The veil above is thinner and brighter, and its shadow falls on the deck
-    // below it. Without that tonal split the two layers are one white mass no
-    // matter how they move against each other.
-    color *= 1.0 - 0.3 * highCover * (1.0 - lowCover);
-    color = mix(color, color * 1.14 + vec3(0.04), highCover * 0.6);
-    alpha = mix(alpha, alpha * 0.7, highCover);
+    // Weather on the deck. Between the top of the flake field (about 3 km) and the
+    // orbital face's fade at 25 km this is the only thing the eye has to tell a
+    // shower from cloud, so the deck itself carries the mark - on its dense cores
+    // only, the same rule the orbital veil uses.
+    // Rain darkens the deck and snow brightens it, both strongly: the first pass
+    // mixed a grey in at 0.45 on the densest cores only and the 10 km frame with
+    // the mark on and off differed by a shade of temperature, which is not a
+    // mark anyone can read. A shower above the flakes has to change the tone.
+    // Rain darkens, snow brightens - and a brightening on a deck that is already
+    // near white is worth a few luma levels, which is no mark at all. Snow gets a
+    // cool white and the deck under it is lifted past its own tone, so the two
+    // weathers differ in colour and in level rather than only in level.
+    vec3 precipTint = mix(vec3(0.42, 0.46, 0.50), vec3(0.86, 0.92, 1.0), clamp(uSnow, 0.0, 1.0));
+    // Snow covers the deck, rain sits in its dense cores: the snow mark takes a
+    // lower cut so it covers the sheet the way snow does, instead of brightening
+    // a few cores that are already white.
+    float snowAmount = clamp(uSnow, 0.0, 1.0);
+    float markCut = mix(0.42, 0.22, snowAmount);
+    float mark = clamp(uPrecipitation, 0.0, 1.0) * smoothstep(markCut, markCut + 0.40, lowCover);
+    color = mix(color, precipTint, mark * mix(0.72, 0.90, clamp(uSnow, 0.0, 1.0)));
+    color += vec3(0.10, 0.13, 0.18) * mark * clamp(uSnow, 0.0, 1.0);
 
     gl_FragColor = vec4(color, alpha * 0.94);
   }
@@ -181,6 +197,8 @@ export function createCloudShell(options: CloudShellOptions): CloudShell {
       uSunIntensity: { value: 1 },
       uCoverage: { value: 0.35 },
       uCloudTime: { value: 0 },
+      uPrecipitation: { value: 0 },
+      uSnow: { value: 0 },
       // The body's centre, in world space: the direction the field is read from.
       uCloudCentre: { value: new THREE.Vector3(0, -radius, 0) },
     },
@@ -227,6 +245,10 @@ export function createCloudShell(options: CloudShellOptions): CloudShell {
     },
     setTime(seconds) {
       material.uniforms.uCloudTime.value = seconds;
+    },
+    setPrecipitation(amount, snow) {
+      material.uniforms.uPrecipitation.value = Math.min(1, Math.max(0, amount));
+      material.uniforms.uSnow.value = snow ? 1 : 0;
     },
     dispose() {
       geometry.dispose();

@@ -14,6 +14,7 @@
     "./events": "./src/events/index.ts",
     "./growth": "./src/growth/index.ts",
     "./ids": "./src/ids/index.ts",
+    "./legibility": "./src/legibility/index.ts",
     "./math": "./src/math/index.ts",
     "./plantGraphValidator": "./src/plantGraphValidator.ts",
     "./plantGraphRepair": "./src/plantGraphRepair.ts",

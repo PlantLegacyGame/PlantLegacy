@@ -34,10 +34,10 @@ export function loadItemsConfig(configs: Map<string, ConfigFile>): ItemsConfig {
   const values = file.values || {};
 
   const effects: ItemEffects = {
-    fertilizerMineralsGain: (values.fertilizer_minerals_gain?.value as number) ?? 0,
-    dungWaterGain: (values.dung_water_gain?.value as number) ?? 0,
-    dungMineralsGain: (values.dung_minerals_gain?.value as number) ?? 0,
-    essenceEnergyGain: (values.essence_energy_gain?.value as number) ?? 0,
+    fertilizerMineralsGain: (values.fertilizer_minerals_gain?.value as number) ?? 50,
+    dungWaterGain: (values.dung_water_gain?.value as number) ?? 30,
+    dungMineralsGain: (values.dung_minerals_gain?.value as number) ?? 20,
+    essenceEnergyGain: (values.essence_energy_gain?.value as number) ?? 500,
   };
 
   const itemDefsArray =

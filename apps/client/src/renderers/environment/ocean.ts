@@ -323,6 +323,15 @@ export function createPlanetSea(
   // 512 rings puts a facet near 1.2 km and its sag near two metres, which the
   // lift above covers; 256 was 2.4 km and seven metres of sag.
   segments = 512,
+  /**
+   * Ground under the sea near the play area, metres above the tangent plane.
+   *
+   * The vertices are 1.2 km apart and each carries one water column, so a baked
+   * column cannot resolve the play area at all: the cap stayed covered by thin
+   * water whatever the floor said. With this the shader reads the bed's own
+   * ten-metre texels instead, per fragment.
+   */
+  bedYAt?: (x: number, z: number) => number,
 ): PlanetSea {
   const radius = Math.max(1, planetRadiusM);
   const rings = Math.max(32, Math.round(segments));
@@ -399,6 +408,16 @@ export function createPlanetSea(
   // bad idea was 128 rings; at 512 the facets are 1.2 km and the coast shades
   // from pale shelf to dark basin the way every other water surface does.
   uniforms.uOceanVertexDepth.value = 1;
+  // Per-fragment bed, when there is one: this is what makes the coastline the
+  // ground's own line rather than a 1.2 km facet's average.
+  if (bedYAt) {
+    const built = buildHeightTexture(bedYAt, BED_HALF_M, BED_CELLS);
+    uniforms.uGroundHeight.value = built.texture;
+    uniforms.uGroundHeightAvailable.value = 1;
+    (uniforms.uGroundHeightOrigin.value as THREE.Vector2).set(-BED_HALF_M, -BED_HALF_M);
+    uniforms.uGroundHeightSize.value = BED_HALF_M * 2;
+    (uniforms.uGroundHeightRange.value as THREE.Vector2).set(built.min, built.span);
+  }
   uniforms.uOceanDepthM.value = 14;
   // And the shoreline the column describes has to exist in the shader. The edge
   // fade is what turns a column into a waterline - a soft ramp from zero depth, a

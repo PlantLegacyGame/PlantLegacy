@@ -11,6 +11,7 @@ import {
   parseWaterTuning,
   type WaterFieldTuning,
 } from '../renderers/environment/waterFieldTuning.ts';
+import { fetchConfigDocument } from './configSource.ts';
 
 export type WaterTuning = Partial<WaterFieldTuning>;
 
@@ -21,7 +22,7 @@ export { parseWaterTuning };
 /** Fetch `/config/water`. A failure leaves the documented defaults. */
 export async function loadWaterTuning(serverOrigin: string): Promise<WaterTuning> {
   try {
-    const response = await fetch(`${serverOrigin}/config/water`, { cache: 'no-store' });
+    const response = await fetchConfigDocument(serverOrigin, '/config/water');
     if (!response.ok) return DEFAULT_WATER_TUNING;
     return parseWaterTuning((await response.json()) as Record<string, unknown>);
   } catch {

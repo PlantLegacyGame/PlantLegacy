@@ -1,6 +1,8 @@
-import { type ConfigFile, readBoolean, readNumber } from '@plant-legacy/shared/config';
+import { type ConfigFile, readBoolean, readInteger, readNumber } from '@plant-legacy/shared/config';
 
 export interface WorldConfig {
+  /** Seeds every simulation random stream (see `rngFor`). */
+  seed: number;
   maxPlayersPerWorld: number;
   reconnectWindowMin: number;
   persistenceEnabled: boolean;
@@ -14,6 +16,8 @@ export interface WorldConfig {
   perClientEntityCap: number;
   snapshotIntervalTicks: number;
   eventLogCompactionThreshold: number;
+  /** Season rings kept per plant; the oldest is dropped when a new one opens. */
+  seasonRingsMax: number;
   nearTickRateHz: number;
   dormantStepIntervalSec: number;
   tickBudgetActiveShare: number;
@@ -27,6 +31,7 @@ export function loadWorldConfig(configs: Map<string, ConfigFile>): WorldConfig {
     | { L0: number; L1: number; L2: number }
     | undefined;
   return {
+    seed: readInteger(configs, 'world', 'seed'),
     maxPlayersPerWorld: readNumber(configs, 'world', 'max_players_per_world'),
     reconnectWindowMin: readNumber(configs, 'world', 'reconnect_window_min'),
     persistenceEnabled: readBoolean(configs, 'world', 'persistence_enabled'),
@@ -38,6 +43,7 @@ export function loadWorldConfig(configs: Map<string, ConfigFile>): WorldConfig {
     perClientEntityCap: readNumber(configs, 'world', 'per_client_entity_cap'),
     snapshotIntervalTicks: readNumber(configs, 'world', 'snapshot_interval_ticks'),
     eventLogCompactionThreshold: readNumber(configs, 'world', 'event_log_compaction_threshold'),
+    seasonRingsMax: readNumber(configs, 'world', 'season_rings_max'),
     nearTickRateHz: readNumber(configs, 'world', 'near_tick_rate_hz'),
     dormantStepIntervalSec: readNumber(configs, 'world', 'dormant_step_interval_sec'),
     tickBudgetActiveShare: readNumber(configs, 'world', 'tick_budget_active_share'),

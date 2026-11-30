@@ -50,6 +50,15 @@ export interface RainSystem {
   setMode(mode: PrecipitationMode): void;
   /** Light the weather with the hour: water is not a light source. */
   setLight(color: THREE.Color, level: number): void;
+  /**
+   * How high the eye is above the ground, in metres.
+   *
+   * The field is a 60 m column, and it stood on the soil: from 300 m up every
+   * drop was below the eye and past the distance fade, so snow disappeared
+   * between the ground and the orbital face. The column now rises with the eye,
+   * so the weather stays where the player is.
+   */
+  setViewAltitude(altitudeM: number): void;
   /** 1 while it is falling, 0 when dry: how hard the ground is being rained on. */
   intensity(): number;
 }
@@ -69,6 +78,16 @@ const RAIN_VERTEX_SHADER = /* glsl */ `
   uniform float uFallScale;
   uniform float uSizeScale;
   uniform float uSnow;
+  // The field is a 60 m column, and it used to stand on the soil: climbing left
+  // the drops 300 m below the eye, past the distance fade, so snow vanished
+  // between the ground and the orbital face. Shifting the field up to the eye's
+  // altitude keeps the weather where the player is, which is what a shower over
+  // a region means. 0 at ground level, so the shower on the soil is unchanged.
+  uniform float uEyeAltitude;
+  // Handover to the orbital face. Past the height where a flake is a pixel, the
+  // field is a screen full of noise around a camera that sees the planet, so the
+  // veil on the disc is the honest carrier and this takes the flakes away.
+  uniform float uFieldFade;
   uniform vec3 uHole;
   // World x/z of this drop's copy, and its own place in the fall cycle. The
   // anchors are rewritten on the CPU only when a drop wraps, so the field stands
@@ -94,6 +113,10 @@ const RAIN_VERTEX_SHADER = /* glsl */ `
     // lines rather than water.
     float gust = uSlant + aDrift + sin(uTime * 0.31 + aPhase * 6.2831) * 0.06;
     p.x += gust * fallen;
+    // The whole column rises with the eye, before any distance is measured: the
+    // distance fade and the view direction both have to see the drop where it is
+    // actually drawn, or a high camera fades out flakes that are right beside it.
+    p.y += uEyeAltitude;
 
     // Build the streak in world space along the fall direction and give it a
     // screen-facing width. The old shader stretched the quad in view-space XY,
@@ -118,7 +141,34 @@ const RAIN_VERTEX_SHADER = /* glsl */ `
       vec3 up = vec3(modelViewMatrix[0][1], modelViewMatrix[1][1], modelViewMatrix[2][1]);
       world = p + right * (position.x * size) + up * (position.y * size);
     } else {
-      world = p + fall * (position.y * aLength) + side * (position.x * uWidth * aWidth);
+      // A streak is a metre of fallen water, and a metre five metres from the eye
+      // is a quarter of the screen: the drops that passed close were long white
+      // scratches, not rain. Capping the length by distance keeps a drop the same
+      // angular size wherever it is, which is what a fast fall actually looks
+      // like - the eye sees a short dash near, never a stripe.
+      float streakLength = min(aLength, dist * 0.06);
+      // Width is capped the same way, and by the same clock: a drop a hand's width
+      // from the eye was a rectangle twenty pixels across, filled solid by the
+      // shader's shape, so at night a shower of those read as a scraggle of dark
+      // blocks falling down the screen. A drop is a few millimetres of water; it
+      // has no business being wider than a pixel or two at any distance.
+      float dropWidth = min(uWidth * aWidth, dist * 0.010);
+      world = p + fall * (position.y * streakLength) + side * (position.x * dropWidth);
+    }
+
+    // A drop whose vertices are not finite is not a drop. It used to be drawn
+    // anyway, and a non-finite vertex comes out of the rasteriser as a screen
+    // quad that every blend turns black - the specks mixed in with the rain, and
+    // the same thing the NaN guard in PostPipeline was written for. Cull here,
+    // before any of those numbers are used, so nothing downstream sees them.
+    if (
+      world.x != world.x || world.y != world.y || world.z != world.z ||
+      side.x != side.x || side.y != side.y || side.z != side.z
+    ) {
+      vUv = uv;
+      vFade = 0.0;
+      gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+      return;
     }
 
     // Weather ends where the ground is, and the ground is the real terrain under
@@ -139,7 +189,9 @@ const RAIN_VERTEX_SHADER = /* glsl */ `
     // them: at a bit over half, a snowfall that filled the air in the data read
     // as four crystals against a whole sky.
     bool snowThinned = uSnow > 0.5 && aPhase > 0.74;
-    if (aboveGround < 0.0 || inHole || snowThinned) {
+    // Negated so a NaN height is caught: a NaN is not "above the ground", and
+    // the plain comparison form let it through to be drawn.
+    if (!(aboveGround >= 0.0) || inHole || snowThinned) {
       vUv = uv;
       vFade = 0.0;
       gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
@@ -153,8 +205,10 @@ const RAIN_VERTEX_SHADER = /* glsl */ `
     // A field of drops should thin out with distance rather than stack into a
     // wall, and a drop a hand's width from the eye is a blur, not a bright bar.
     float near = smoothstep(0.35, 2.2, dist);
-    float far = 1.0 - smoothstep(16.0, 42.0, dist);
-    vFade = (0.4 + 0.6 * aPhase) * near * far * landing;
+    // A shower has depth. 42 m of visible field read as a handful of drops in
+    // front of the eye; 60 m gives a column of water from the ground to the deck.
+    float far = 1.0 - smoothstep(26.0, 60.0, dist);
+    vFade = (0.4 + 0.6 * aPhase) * near * far * landing * uFieldFade;
     gl_Position = projectionMatrix * modelViewMatrix * vec4(world, 1.0);
   }
 `;
@@ -192,23 +246,53 @@ const RAIN_FRAGMENT_SHADER = /* glsl */ `
       float core = 1.0 - smoothstep(0.0, 0.26, r);
       float crystal = max(max(spokeBody, branches), core * 0.9);
       float alpha = uOpacity * crystal * vFade * uLight;
-      if (alpha < 0.004) discard;
-      gl_FragColor = vec4(uColor, alpha);
+      // A comparison is false for NaN, so the negated form is what actually
+      // rejects a drop whose fade went bad.
+      if (!(alpha >= 0.004)) discard;
+      // A *finite* alpha can still be enormous, and an infinite blend factor
+      // writes a non-finite pixel into the scene target, which the grade pins to
+      // black - the black specks in S46. Measured: 21 non-finite texels with the
+      // shower drawn, 0 with it detached.
+      alpha = min(alpha, 1.0);
+      gl_FragColor = vec4(min(uColor, vec3(4.0)), alpha);
       return;
     }
     // A drop is a round head with the water it has already fallen through
     // trailing above it. The head is a circle in the quad's own space, so it
     // stays round at every distance; the tail narrows as it climbs.
-    float head = 1.0 - smoothstep(0.55, 1.0, length(vec2(x, (y - 0.12) * 4.0)));
-    float girth = mix(0.62, 0.14, y);
-    float tail = (1.0 - smoothstep(0.0, girth, abs(x))) * smoothstep(0.02, 0.24, y);
-    float shape = clamp(max(head, tail * 0.7), 0.0, 1.0);
+    // Water, not a dash.
+    //
+    // The head was a hard little circle (0.55..1.0 of the quad) with a tail half
+    // the width of it, which at a few pixels on screen is a white rectangle with
+    // square ends - the spare white dashes seen against the sky. A drop is a soft
+    // round bead with a long, thinning wake: the head now falls off from 0.30, the
+    // wake starts at three quarters of the quad's width and runs its whole height.
+    // Narrow, and round in its own space: the wide version filled most of the
+    // quad, so a capped-width quad was still a filled block rather than a bead.
+    float head = 1.0 - smoothstep(0.45, 1.0, length(vec2(x * 0.55, (y - 0.10) * 3.4)));
+    float girth = mix(0.78, 0.10, y);
+    float tail = (1.0 - smoothstep(0.0, girth, abs(x))) * smoothstep(0.0, 0.30, y);
+    float shape = clamp(max(head, tail * 0.85), 0.0, 1.0);
     // The tail is the water already passed through, not a lamp: it fades to a
     // quarter by the top of the quad, so a shower is a field of beads with faint
     // trails instead of a wall of bright stripes.
-    float alpha = uOpacity * shape * mix(0.92, 0.22, y) * vFade * uLight;
-    if (alpha < 0.004) discard;
-    gl_FragColor = vec4(uColor * mix(1.0, 0.88, y), alpha);
+    float alpha = uOpacity * shape * mix(1.0, 0.18, pow(y, 0.85)) * vFade * uLight;
+    // NaN-safe, like the snow path above: a comparison cannot answer for a NaN.
+    if (!(alpha >= 0.004)) discard;
+    // ...and a finite alpha can still be infinite-large, which is the one that
+    // reached the scene target and came out of the grade black.
+    alpha = min(alpha, 1.0);
+    // A drop is a lens, not a hole.
+    //
+    // uColor is the weather grade, and at night that grade is darker than the sky
+    // the rain falls through - so every drop composited as a dark block over a
+    // moonlit deck, and a shower read as a scraggle of black squares falling down
+    // the screen. Rain can never be darker than the air behind it: the water lit
+    // by a full moon is the brightest thing in a night frame after the moon. The
+    // colour therefore carries a luminance floor, while daylight still brightens it
+    // through uLight.
+    vec3 dropColor = max(uColor, vec3(0.30)) * mix(0.82, 1.0, clamp(uLight, 0.0, 1.0));
+    gl_FragColor = vec4(min(dropColor * mix(1.0, 0.88, y), vec3(4.0)), alpha);
   }
 `;
 
@@ -291,6 +375,8 @@ export function createRainSystem(
       uFallScale: { value: 1 },
       uSizeScale: { value: 1 },
       uSnow: { value: 0 },
+      uEyeAltitude: { value: 0 },
+      uFieldFade: { value: 1 },
       uHole: { value: new THREE.Vector3(0, 0, 0) },
     },
     vertexShader: RAIN_VERTEX_SHADER,
@@ -392,6 +478,16 @@ export function createRainSystem(
       lastEyeX = position.x;
       lastEyeZ = position.z;
       anchorField(position.x, position.z);
+    },
+    setViewAltitude(altitudeM: number) {
+      // The field follows the eye up, so a climb keeps the weather in the frame.
+      // Clamped to the air the game has: past that the orbital face is drawn.
+      const alt = Number.isFinite(altitudeM) ? Math.max(0, Math.min(60_000, altitudeM)) : 0;
+      material.uniforms.uEyeAltitude.value = alt;
+      // The handover band: flakes carry the weather up to a few hundred metres,
+      // then fade out by the height where they are below a pixel, and the deck
+      // and the veil carry it from there. 0 above the band, 1 at the ground.
+      material.uniforms.uFieldFade.value = 1 - THREE.MathUtils.smoothstep(alt, 500, 2_500);
     },
     setLight(color: THREE.Color, level: number) {
       const dim = Math.max(0.08, Math.min(1, level));

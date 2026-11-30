@@ -30,6 +30,15 @@ export interface SoilSlabOptions {
   /** How thick the earth is, in metres. */
   depthM: number;
   /**
+   * Build the body as a disc of this radius instead of a square of `extentM`.
+   *
+   * The ground the player can reach is the play disc, and its rim is a circle. A
+   * square body of the same width would put its corners a quarter of the world
+   * outside that circle, where its walls stand up beside the rim in open air. The
+   * disc body's wall follows the rim instead, all the way round.
+   */
+  discRadiusM?: number;
+  /**
    * Radius of a hole in the underside, in metres.
    *
    * The earth's bottom is a sheet, and Root Sight cuts a bowl out of the earth
@@ -60,12 +69,23 @@ export function createSoilSlab(options: SoilSlabOptions): THREE.Mesh {
   const topY = (x: number, z: number): number =>
     patchLocalSurfaceY(options.radius, x, z, options.field, options.skinM);
 
-  // One closed loop around the square, counter-clockwise from above.
+  const discRadius = Math.max(0, options.discRadiusM ?? 0);
+
+  // One closed loop for the wall's top edge, counter-clockwise from above: the
+  // square's perimeter, or the rim of the disc when the body is round.
   const loop: { x: number; z: number }[] = [];
-  for (let i = 0; i < steps; i += 1) loop.push({ x: -half + (2 * half * i) / steps, z: -half });
-  for (let i = 0; i < steps; i += 1) loop.push({ x: half, z: -half + (2 * half * i) / steps });
-  for (let i = 0; i < steps; i += 1) loop.push({ x: half - (2 * half * i) / steps, z: half });
-  for (let i = 0; i < steps; i += 1) loop.push({ x: -half, z: half - (2 * half * i) / steps });
+  if (discRadius > 0) {
+    const around = Math.max(64, steps);
+    for (let i = 0; i < around; i += 1) {
+      const angle = (Math.PI * 2 * i) / around;
+      loop.push({ x: Math.cos(angle) * discRadius, z: Math.sin(angle) * discRadius });
+    }
+  } else {
+    for (let i = 0; i < steps; i += 1) loop.push({ x: -half + (2 * half * i) / steps, z: -half });
+    for (let i = 0; i < steps; i += 1) loop.push({ x: half, z: -half + (2 * half * i) / steps });
+    for (let i = 0; i < steps; i += 1) loop.push({ x: half - (2 * half * i) / steps, z: half });
+    for (let i = 0; i < steps; i += 1) loop.push({ x: -half, z: half - (2 * half * i) / steps });
+  }
 
   const count = loop.length;
   const positions: number[] = [];
@@ -88,9 +108,48 @@ export function createSoilSlab(options: SoilSlabOptions): THREE.Mesh {
     indices.push(topA, bottomA, topB, topB, bottomA, bottomB);
   }
 
-  // Underside: a coarser grid, because it is only ever seen from inside the
-  // earth where there is no detail to lose.
+  // Underside: coarser than the wall, because it is only ever seen from inside
+  // the earth where there is no detail to lose.
   const holeRadius = Math.max(0, options.holeRadiusM ?? 0);
+  if (discRadius > 0) {
+    // A polar floor under the disc: a centre vertex, then rings out to the rim,
+    // wound to face down like the square's. No hole: a round body has no corners
+    // poking past the ground and the cavity is cut out of the soil shader.
+    const rings = Math.max(4, Math.round(discRadius / 12));
+    const around = Math.max(64, Math.round((Math.PI * 2 * discRadius) / 12));
+    const centre = positions.length / 3;
+    positions.push(0, topY(0, 0) - depth, 0);
+    const firstRing = positions.length / 3;
+    for (let ring = 1; ring <= rings; ring += 1) {
+      const radius = (discRadius * ring) / rings;
+      for (let k = 0; k < around; k += 1) {
+        const angle = (Math.PI * 2 * k) / around;
+        const x = Math.cos(angle) * radius;
+        const z = Math.sin(angle) * radius;
+        positions.push(x, topY(x, z) - depth, z);
+      }
+    }
+    // Fan the innermost ring onto the centre.
+    for (let k = 0; k < around; k += 1) {
+      const a = firstRing + k;
+      const b = firstRing + ((k + 1) % around);
+      indices.push(centre, a, b);
+    }
+    // Then quad rings outward, each facing down.
+    for (let ring = 0; ring < rings - 1; ring += 1) {
+      const inner = firstRing + ring * around;
+      const outer = inner + around;
+      for (let k = 0; k < around; k += 1) {
+        const next = (k + 1) % around;
+        const a = inner + k;
+        const b = inner + next;
+        const c = outer + k;
+        const d = outer + next;
+        indices.push(a, c, b, b, c, d);
+      }
+    }
+    return finishMesh(options, positions, indices, holeRadius);
+  }
   const underSteps = Math.max(4, Math.round(steps / 4));
   const base = positions.length / 3;
   for (let iz = 0; iz <= underSteps; iz += 1) {
@@ -128,6 +187,15 @@ export function createSoilSlab(options: SoilSlabOptions): THREE.Mesh {
     }
   }
 
+  return finishMesh(options, positions, indices, holeRadius);
+}
+
+function finishMesh(
+  options: SoilSlabOptions,
+  positions: number[],
+  indices: number[],
+  holeRadius: number,
+): THREE.Mesh {
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geometry.setIndex(indices);

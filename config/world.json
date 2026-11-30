@@ -8,6 +8,12 @@
     "notes": "World simulation config per DESIGN.md Part 13.6, 13.7, 13.9"
   },
   "values": {
+    "seed": {
+      "type": "integer",
+      "value": 20261128,
+      "range": [0, 2147483647],
+      "description": "World seed. Every simulation random stream is keyed by this seed plus the thing that needed a number (plant, tick, source), so two servers with the same seed and the same inputs replay the same world. Per-system seeds (terrain, climate) stay separate overrides."
+    },
     "max_players_per_world": {
       "type": "integer",
       "value": 10000,
@@ -73,6 +79,12 @@
       "value": 10000,
       "range": [1000, 100000],
       "description": "Event log entries before compaction"
+    },
+    "season_rings_max": {
+      "type": "integer",
+      "value": 40,
+      "range": [1, 400],
+      "description": "Season rings kept per plant, for the growth rings; the oldest is dropped when a new season opens"
     },
     "near_tick_rate_hz": {
       "type": "integer",
