@@ -174,6 +174,8 @@ pnpm build            # Vite production build -> apps/client/dist
 pnpm start            # server only
 ```
 
+`pnpm dev` also serves the Plant Lab at `/plant-lab.html`, a dev entry that is not in `pnpm build` (shipping mesh renderer, one mutation at a time, [`docs/plant-lab.md`](./docs/plant-lab.md)).
+
 CI runs the same chain in `.github/workflows/ci.yml`; add a gate to `verify`
 and to CI in the same change. `pnpm-lock.yaml` is committed; CI installs with
 `--frozen-lockfile`.
@@ -188,9 +190,11 @@ and to CI in the same change. `pnpm-lock.yaml` is committed; CI installs with
 ├── apps/
 │   ├── client/
 │   │   ├── index.html         # Vite entry; meta[name=server-origin]
+│   │   ├── plant-lab.html     # Plant Lab dev page (docs/plant-lab.md)
 │   │   ├── vite.config.ts     # dev proxy + GitHub Pages base path
 │   │   ├── scripts/           # legacy preview helpers (unused by `pnpm dev`)
 │   │   ├── src/main.ts        # Three.js scene, WebSocket client, input, hint card
+│   │   ├── src/plantLab.ts    # Plant Lab: shipping mesh renderer, one mutation at a time
 │   │   ├── src/config/clientConfig.ts    # C01 config loaders
 │   │   ├── src/config/plantRendererConfig.ts
 │   │   ├── src/config/waterConfig.ts     # T31 water tuning + the three water colours
@@ -838,6 +842,8 @@ ignoring it. Root Sight's mouth, bowl and the water cut around the opening read
 the same surface, and a terrain edit invalidates the cut's cached radius. The
 water's ground-guard textures are rebaked from the moved bed too: they are a
 snapshot of the ground, not a live query.
+
+The sparse soil height deltas the server returns with `TERRAIN_REGION` are now folded into that same surface (`apps/client/src/terrain/terrainHeightField.ts`): a shallow tunnel sink, a collapse or a displaced ring moves the drawn disc, collider, water guard and every ground query, while crater rims keep their analytic profile so the cell carve is not applied twice.
 
 ## 11. Keeping this file current
 

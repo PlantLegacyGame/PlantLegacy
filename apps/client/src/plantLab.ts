@@ -379,7 +379,7 @@ async function main(): Promise<void> {
         ]
       : [
           'PLANT LAB — shipping mesh renderer  ·  no mutation',
-          `${plain.length} vs ${mutant.length} nodes · RIGHT: neutral  ·  [ / ] pick a mutation`,
+          `${plain.length} vs ${mutant.length} nodes · LEFT: neutral  ·  [ / ] pick a mutation`,
         ];
     setHud([
       ...lines.map((line) => line.trimEnd()),

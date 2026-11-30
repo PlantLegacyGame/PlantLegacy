@@ -120,6 +120,7 @@ evidence, not current specs. Link to an owner instead of copying its detail.
 | What is this game, and how should it feel? | [`docs/game-vision.md`](./docs/game-vision.md) |
 | What works today? | [`docs/current-state.md`](./docs/current-state.md); detailed evidence in [`docs/what-works-now.md`](./docs/what-works-now.md) |
 | How does the built system work? | [`CONTEXT.md`](./CONTEXT.md), [`docs/protocol.md`](./docs/protocol.md), [`docs/data-model.md`](./docs/data-model.md) |
+| How do I look at the plant renderer close up? | [`docs/plant-lab.md`](./docs/plant-lab.md) |
 | Why was a decision made? | [`docs/decisions.md`](./docs/decisions.md) |
 | What is the value, owner or status of a tunable? | [`docs/tunables.md`](./docs/tunables.md), then `config/` |
 | What is next? | [`docs/tasks/README.md`](./docs/tasks/README.md), [`docs/improvement-plan.md`](./docs/improvement-plan.md) |

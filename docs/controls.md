@@ -3,6 +3,8 @@
 **Status:** implemented (C01 foundation, C04 settings). The named-action input abstraction is complete; bindings are loaded from `config/controls.json` (active, 7 values) and a player's rebinds are a per-device override map on top of it (`config/controlOverrides.ts`). `config/controls.json` is no longer a stub.
 **Source of truth:** DESIGN.md Part 17 (controls) and Part 18 (UI and HUD); the C01 and C04 tasks.
 
+Plant Lab is a dev page with its own keys and HUD, documented in [`plant-lab.md`](./plant-lab.md); it is not one of the bindings below.
+
 ## Current bindings (from `config/controls.json`)
 
 | Action | Binding | Notes |
