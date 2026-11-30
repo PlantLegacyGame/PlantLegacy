@@ -16,6 +16,13 @@ for the four claims marked *checked* below.
 
 **The rulings that decided most of this list.** Each entry names the one it hit.
 
+**Jump to:** [Second opinion](#second-opinion--my-ranking-not-the-lists) ·
+[Build next](#part-1--build-next-30-in-my-order) ·
+[After the demo](#part-2--after-the-demo-53) ·
+[Already built](#part-3--already-built-13-and-the-one-thing-to-improve-in-each) ·
+[Refused](#part-4--refused-and-what-replaced-them-4) ·
+[What changes](#what-this-review-actually-changes).
+
 - **Pre-alpha is a donation-supported single-player itch.io demo** — no paid
   Spores, no registration, no mobile build (ADR-079). Anything social, economic or
   account-shaped is therefore *after the demo*, not deleted.

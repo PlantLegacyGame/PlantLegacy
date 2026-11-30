@@ -1,9 +1,10 @@
 # DOC-01 — Documentation truth: quoted defaults and stale records
 
-**Status:** `[~]` — **the 24 quoted defaults are cleared (2026-11-16)** and the
-check is an error now, so they cannot come back. The remaining items are the
-non-table documentation bugs D-01, D-02, D-04 and D-05, which belong to FIX-04
-(protocol version) and FIX-05 (`pnpm verify`) in [`../bugfix-plan.md`](../bugfix-plan.md).
+**Status:** `[x]` — **the 24 quoted defaults are cleared (2026-11-16)** and the
+check is an error now, so they cannot come back. The non-table items are closed:
+D-01/D-02 by the v5 protocol docs, D-04 by a superseded note on ADR-014, and
+D-05 by the README's `pnpm verify:ci` wording. The table below is the
+2026-11-16 audit, kept as evidence.
 
 Created 2026-11-16 as the inventory that `tools/docs-check/check.mjs` already
 points at — the checker printed `... N more (docs/tasks/DOC-01.md)` for a file
@@ -113,9 +114,9 @@ Active/Near/Dormant tiers, not a damage multiplier. Delete both rows.
       table; the two `world.json` rows that no longer exist are deleted.
 - [x] The drift check is an **error**, so this cannot silently return. Proven by
       flipping `shadow_map_size` to 999 and watching `docs:check` exit 1.
-- [ ] D-01 to D-09 are corrected; D-04 is annotated rather than rewritten.
-      Done: D-03, D-06, D-07, D-08, D-09. Open: D-01, D-02, D-04, D-05
-      (protocol version and the `verify` claim).
+- [x] D-01 to D-09 are corrected; D-04 is annotated rather than rewritten.
+      Done: all nine, with D-04 kept as the historical v1 entry plus a
+      superseded note.
 
 ## Why the check did not catch its own dangling pointer
 

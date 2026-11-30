@@ -4,7 +4,8 @@ Static analysis of PlantLegacy's implicit state machines and the invariants the
 app relies on but does not enforce.
 
 - **Status:** living document. Update the status columns and the progress log as
-  items are fixed.
+  items are fixed. **Last reviewed:** 2026-11-30 (navigation/status links only;
+  the audit itself remains the 2026-11-08 source reading).
 - **Scope:** `apps/server`, `apps/client`, `packages/shared`, `config/`, and the
   persistence/account layers.
 - **Method:** source reading only (no runtime probing). Line numbers are from the
@@ -13,6 +14,12 @@ app relies on but does not enforce.
 - **Related:** `DESIGN.md` (source of truth), `docs/decisions.md` (ADR-018
   through ADR-029), `docs/what-works-now.md` (audit corrections), `CONTEXT.md`
   §6 (locked decisions) and §7 (invariants enforced today).
+
+**Jump to:** [Part 1](#part-1--implicit-state-machines) ·
+[Part 2](#part-2--invariant-catalog) ·
+[Part 3](#part-3--confirmed-defects-priority-order) ·
+[Part 4](#part-4--remediation-plan-retired) ·
+[Appendix](#appendix--audit-shortcuts).
 
 ## How to use this document
 

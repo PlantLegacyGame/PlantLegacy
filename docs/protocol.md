@@ -1,7 +1,13 @@
 # Protocol
 
-**Status:** implemented by T03P (Gate 0) and T03 (full protocol with persistence, offline tiers, interest management, event bus). T05 adds chat, emotes, blocking and reports; inventory sync/use/swap and the dev panel are wired server-side. T13/C05 add the spore purse and shop (`SHOP_PURCHASE`, `DROP_COLLECT`, `sporeBalance` in `INVENTORY_SYNC`). Transport is WebSocket + JSON at 20 Hz. Server-authoritative state with client-side camera.
+**Status:** implemented by T03P (Gate 0) and T03 (full protocol with persistence, offline tiers, interest management, event bus). T04 adds mutation state, levels and shedding; T05 adds chat, emotes, blocking and reports; inventory sync/use/swap and the dev panel are wired server-side. T13/C05 add the spore purse and shop (`SHOP_PURCHASE`, `DROP_COLLECT`, `sporeBalance` in `INVENTORY_SYNC`). Transport is WebSocket + JSON at 20 Hz. Server-authoritative state with client-side camera.
 **Source of truth:** DESIGN.md Part 13.8.
+
+**Jump to:** [Framing](#framing) · [Version](#protocol-version) ·
+[Messages](#message-types) · [Quantization](#quantization) ·
+[Payload schemas](#payload-schemas) · [Connection flow](#connection-flow) ·
+[Health and abuse](#connection-health-and-abuse-limits) ·
+[Reconnection](#reconnection--reclaim) · [Acceptance](#acceptance-t03p--t03).
 
 ---
 

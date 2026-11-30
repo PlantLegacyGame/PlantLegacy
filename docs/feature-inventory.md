@@ -9,6 +9,14 @@ Defects live in `bug-inventory.md`, values in `config/`, task scope in `DESIGN.m
 What these features are for — the verbs a player has and how each scenario is
 meant to feel — is [`game-vision.md`](./game-vision.md).
 
+**Last reviewed:** 2026-11-30.
+
+**Jump to:** [Entry](#entry-and-accounts) · [Connection](#connection-and-world) ·
+[Growth](#growth-and-resources) · [Mutations](#mutations) ·
+[Damage](#damage-and-uproot) · [Economy](#economy-and-inventory) ·
+[Social](#social) · [World](#world-and-rendering) · [Interface](#interface) ·
+[Operations](#operations-and-development) · [Partial](#approved-or-partly-built).
+
 ## How to use a row
 
 - **Status:** `✔` working and exercised, `◐` partial or a fix that has not been
@@ -111,7 +119,7 @@ meant to feel — is [`game-vision.md`](./game-vision.md).
 
 | ID | Feature | Task | Code home | Status | Open issues | Next action | Pri |
 |---|---|---|---|---|---|---|---|
-| F50 | Planet sphere, 620 m play disc, 20 km ring and global globe | T25/C03b | `environment/planetSurface.ts`, `ground.ts` | ◐ | D02: the authored arch is the only real volume; the aperture body was retired 2026-11-27 when its collar moved into the cavity bowl; the planet is still a skin, though the crust block under the player is a real volume since 2026-11-28 | T56 volume (started) | P0 |
+| F50 | Planet sphere, 620 m play disc, 20 km ring and global globe | T25/C03b | `environment/planetSurface.ts`, `ground.ts` | ◐ | D02: the authored arch is the only hand-authored volume; the aperture body was retired 2026-11-27 when its collar moved into the cavity bowl; the crust under the player has streamed in halo-welded chunks with client Rapier trimesh colliders since 2026-11-30, while the planet beyond remains a skin | T56 volume (started) | P0 |
 | F51 | Sparse soil edits, root tunnels, collapse | T25 | `terrain/terrainState.ts`, `TERRAIN_EDITS` | ◐ | Client height texture (3-A); D02 | — | P1 |
 | F52 | Spherical tile addressing and resource grid | T25 | `shared/world/sphericalGrid.ts` | ✔ | No dense planet grid (by design) | — | P3 |
 | F53 | Raymarched SDF organism renderer | C02 | `renderers/PlantRenderer.ts`, `plant/` | ✔ | — | — | P2 |
@@ -121,7 +129,7 @@ meant to feel — is [`game-vision.md`](./game-vision.md).
 | F57 | One-tick plant interpolation | P0/2-B | `render/PlantInterpolation.ts` | ◐ | Dormant visual cue | — | P2 |
 | F58 | Sky, sun/moon arcs, atmosphere and fog | C03 | `environment/atmosphere.ts`, `celestial.ts` | ✔ | A03 needs HDR/post | — | P1 |
 | F59 | Rain, snow, lightning and server strikes | C03/T07 | `rainSystem.ts`, `lightningBolt.ts` | ✔ | F16, F20, F21 closed | — | P2 |
-| F60 | Water: film, table, river, sea, underwater | T31/C03 | `environment/waterMaterial.ts`, `surfaceWaterField.ts`, `waterFieldTuning.ts`, `ocean.ts`, `underwater.ts` | ◐ | D01/D04: still surfaces | T55 water | P0 |
+| F60 | Water: solved surface, cave aquifer, sea, underwater | T31/C03 | `environment/waterMaterial.ts`, `surfaceWaterField.ts`, `surfaceWaterMesh.ts`, `waterFieldTuning.ts`, `ocean.ts`, `underwater.ts` | ◐ | D01/D04: shallow water body, not a material volume | T55 water | P0 |
 | F61 | Root Sight cutaway, aperture, bowl, occlusion | T02 | `rootSight/`, `environment/cavity/` | ◐ | A1, A8, R1–R5, U03 | D02 real geometry | P0 |
 | F62 | Surface cutaway and coverage edge | T25/C03 | `environment/ground/shaderOverrides.ts` | ◐ | D02 removes the discard | — | P1 |
 | F63 | Ink, outlines and organ shading | C02 | `plant/organShading.ts`, `plant/mutations.ts` | ✔ | C-120–C-133 closed (the hyphenated Fixed list in `bug-inventory.md`) | — | P3 |
@@ -163,14 +171,15 @@ meant to feel — is [`game-vision.md`](./game-vision.md).
 | F87 | Text catalogue and localisation | C01 | — | ✗ | Inline strings in builders | — | P3 |
 | F88 | Per-socket limits: inbound token bucket, backlog refusal, ping/pong sweep, HELLO deadline | T03P | `ops/rateLimiter.ts`, `ops/socketHeartbeat.ts`, `ops/connectionRegistry.ts` | ✔ | E25: the heartbeat interval is the one limit with no config key | — | P2 |
 
-## Approved, not built
+## Approved or partly built
 
-T54 reactive fauna, T55 material simulation, T56 volumetric terrain (one
-authored arch built; chunking/collision/persistence not built), C10 volumetric
-terrain and material rendering, T57 parametric terrain features, T58
-world-object streaming, T59 ecological succession, C11 fauna rendering, O04
-orchestration. Their specs are `DESIGN.md` Part 11; `config/` has 49 stub systems
-waiting for them (owned by `docs/tunables.md`).
+T54 reactive fauna, T55 material simulation, T56 volumetric terrain (the authored
+arch and the streamed crust with client Rapier trimesh colliders are built; per-voxel
+materials, persistence, LOD and deeper streaming are not), C10 volumetric terrain
+and material rendering, T57 parametric terrain features, T58 world-object
+streaming, T59 ecological succession, C11 fauna rendering, O04 orchestration.
+Their specs are `DESIGN.md` Part 11; `config/` has 47 stub systems waiting for
+them (owned by `docs/tunables.md`).
 
 ## Defects
 

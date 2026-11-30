@@ -13,6 +13,8 @@ written.
 
 Format: **Context → Decision → Consequences.**
 
+**Start with:** [ADR-001](#adr-001--run-typescript-directly-on-node) · [ADR-023](#adr-023--audit-fix-order-blockers-then-c02b-then-t05-then-polish) · [ADR-041](#adr-041--the-unified-renderer-waits-for-volumetric-terrain) · [ADR-049](#adr-049--documentation-is-two-documents-with-reference-only-discipline) · [ADR-076](#adr-076--the-planet-is-sized-by-its-horizon-not-by-its-orbit) · [ADR-087](#adr-087--sand-is-a-height-layer-grain-particles-are-visuals)
+
 **On `AL-nn` identifiers.** Several ADRs below name work packages such as
 `AL-08` or `AL-17`. Those ids belong to the Abyssal integration programme
 (`PlantLegacy-Abyssal-Integration-Plan.md`), deleted on 2026-11-16 because its
@@ -223,6 +225,9 @@ state before T03 builds the full protocol.
 `{ type: number, payload: object }`. `PROTOCOL_VERSION = 1`; the client sends
 `HELLO` then `INPUT` at 20 Hz. The server runs a 20 Hz `CubeWorld`, validates
 velocity, world bounds and quantization, and broadcasts `STATE` or `KEYFRAME`.
+
+**Superseded 2026-11-30.** The wire is at `PROTOCOL_VERSION = 5`; this entry
+records the Gate 0 decision at v1. See [`protocol.md`](./protocol.md).
 
 **Consequences.** Debugging is trivial and the protocol works through the
 Cloudflare tunnel. Payloads are larger than binary framing; T03 replaces this

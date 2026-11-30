@@ -41,9 +41,10 @@ design document.
 8. A partial task stays `[ ]` and its record states exactly which acceptance
    criteria are met. Do not mark a slice as the whole task.
 
-## Current priority (2026-11-23)
+## Current priority (set 2026-11-23; reviewed 2026-11-30)
 
-`pnpm verify` is green. Work order is fixed by ADR-023, amended by ADR-026
+`pnpm verify` is green. The 2026-11-30 crust and crater slices advanced T56 but
+did not reorder the list. Work order is fixed by ADR-023, amended by ADR-026
 through ADR-029, ADR-041/ADR-048 and the 2026-11-21 scope choices (ADR-080):
 
 1. **T56, volumetric terrain** — in progress. The authored arch is the only
@@ -118,10 +119,10 @@ T23, T24, T26, T40, T41, T42, T43, T44, T45, T46, T50 and T51. T60, added
 | AL-03 | GPU-band quality controller | `[x]` implemented 2026-11-15 (P0): real GPU frame time from `EXT_disjoint_timer_query_webgl2`, closed loop over measured cost | [AL-03.md](./AL-03.md) |
 | AL-05 | Determinism, soil coverage, conservation, wear | `[x]` built and tested 2026-11-28: `world.seed` and keyed random streams, tick-count tier scheduling, a 600-tick golden replay with a stored digest, soil covering the whole 620 m disc at 5 m with 1 m chunks near plants, mineral-overflow and groundwater conservation, an append-only spore ledger, and a wear value the rainfall partition reads. The fine chunks are driven by the soil step (sleep for the coarse pass, wake on the plants just stepped) and their stores are added back to every published number. Wear is raised by a reroot crawl and a tumble landing, read by the rainfall partition and decayed by regrowth. **Open:** drops and sway are not wired as wear sources, and `RESOURCE_UPDATE` does not carry wear, so no shader draws it | [AL-05.md](./AL-05.md) |
 | AL-04 | Atmosphere, sky and post | `[~]` partial, started 2026-11-15 (P1): the shared atmosphere model landed and the ground and plant materials use it; sky, water and post remain | [AL-04.md](./AL-04.md) |
-| DOC-01 | Documentation truth | `[~]` the 24 quoted defaults are cleared and `docs:check` treats them as an error; D-01, D-02, D-04 and D-05 are tracked as FIX-04/FIX-05 | [DOC-01.md](./DOC-01.md) |
+| DOC-01 | Documentation truth | `[x]` 24 quoted defaults cleared and enforced; D-01–D-09 closed (D-04 kept as historical v1 plus a superseded note) | [DOC-01.md](./DOC-01.md) |
 | W6 | Water, rebuilt on fewer surfaces | `[ ]` proposal, not built — a design to cut the stacked water surfaces, not a task in the work order | [W6-water.md](./W6-water.md) |
 
-## Approved V5.4 tasks (not started)
+## Approved V5.4 tasks (T56 started; the rest not started)
 
 These are post-alpha extensions, approved 2026-11-09. The full specs are in
 `DESIGN.md` Part 11 and the rule amendments in Part 16; create a task record
@@ -131,7 +132,7 @@ when each task starts.
 |---|---|---|---|
 | T54 | Reactive Fauna | `[ ]` approved (not started) | [DESIGN.md Part 11](../../DESIGN.md) |
 | T55 | Material Simulation | `[ ]` approved (not started) | [DESIGN.md Part 11](../../DESIGN.md) |
-| T56 | Volumetric Terrain | `[~]` **Partial, 2026-11-23; aperture slice retired 2026-11-27:** one authored region is real 3D volume — a signed-distance field meshed by surface nets (2 386 vertices, welded, gradient normals), with an underside, an arch, deterministic strata and a config-owned field. Shot from four angles in the live world on 2026-11-23; placed at (21, −11) for 1.28 m of footprint relief. The second region, the ground under the Root Sight aperture, was retired when its collar moved into the cavity bowl: its client mesh is deleted and the shared field remains but no renderer uses it. Chunking, per-voxel materials, collision, persistence, LOD and streaming are not built | [T56.md](./T56.md) |
+| T56 | Volumetric Terrain | `[~]` **Partial, 2026-11-23; aperture slice retired 2026-11-27; crust slice 2026-11-30:** one authored region is real 3D volume — a signed-distance field meshed by surface nets (2 386 vertices, welded, gradient normals), with an underside, an arch, deterministic strata and a config-owned field. Shot from four angles in the live world on 2026-11-23; placed at (21, −11) for 1.28 m of footprint relief. The second region, the ground under the Root Sight aperture, was retired when its collar moved into the cavity bowl. The crust under the player is now streamed in halo-welded chunks with client Rapier trimesh colliders; per-voxel materials, persistence, LOD and deeper streaming are not built | [T56.md](./T56.md) |
 | C10 | Volumetric Terrain and Material Rendering | `[ ]` approved (not started) | [DESIGN.md Part 11](../../DESIGN.md) |
 | T57 | Parametric Terrain Features | `[ ]` approved (not started) | [DESIGN.md Part 11](../../DESIGN.md) |
 | T58 | World Object Streaming and Behaviour | `[ ]` approved (not started) | [DESIGN.md Part 11](../../DESIGN.md) |

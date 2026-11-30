@@ -6,6 +6,15 @@
 
 **Core thesis.** Build systems, not outcomes. Build possibilities, not features. Build the sandbox; the players build the castles.
 
+## Contents
+
+| Read | Covers |
+|---|---|
+| [Part 1](#part-1--what-this-game-is) · [Part 2](#part-2--non-negotiable-rules-for-every-ai-session) · [Part 3](#part-3--vocabulary) | What the game is, the 31 rules and the shared vocabulary |
+| [Part 5](#part-5--system-specs) · [Part 11](#part-11--restored-full-beta-bucket-specs) · [Part 13](#part-13--platform-tech-stack-and-scale) | Task specs, restored beta specs, platform and scale |
+| [Part 14](#part-14--client-rendering) · [Part 16](#part-16--open-decisions-needing-approval) | Rendering architecture and the decisions still open |
+| [Part 19](#part-19--aesthetics) | Art direction and tone |
+
 ---
 
 # Part 1 — What This Game Is
@@ -548,8 +557,8 @@ here (RULE_3).
 **AI prompt.** "Build C03 environment rendering driven by T00A/T07 data. Cheap shaders. Phone budget respected. All values in render.json."
 
 ### C03b · Ground detail and relief — `config/terrain.json`, `config/render.json`
-**Status:** current disc/ring/globe shipped; the continuous detail chain and
-editable crust are the direction, not built. Added 2026-11-13 with T25; the
+**Status:** the disc/ring/globe and the local T56 crust are shipped; the
+continuous detail chain remains the direction. Added 2026-11-13 with T25; the
 original two-patch text was superseded 2026-11-27.
 **Depends on:** C03, T25, T56.
 **Must support.** One seeded field shared by server and client. The current
@@ -2122,7 +2131,7 @@ The best moments will not be designed. They will be discovered. Build the possib
 
 ## V5.4 extension tasks (approved 2026-11-09; outside the gate plan)
 
-**Status:** approved, not started. These tasks extend the existing plant-organism design rather than replacing it. Merge them into the build order and create their config files when their turn comes; the current 75-file config count is unchanged until then.
+**Status:** approved; T56 started, the rest not started. These tasks extend the existing plant-organism design rather than replacing it. Merge them into the build order and create their config files when their turn comes; the config count is unchanged (owned by [`docs/tunables.md`](./docs/tunables.md)).
 
 **Rule dependencies:** RULE_2, RULE_8, RULE_19 and RULE_22 are amended in Part 2 and approved (Part 16, items 9–14).
 
@@ -2677,7 +2686,7 @@ The **Root Sight cutaway shader is implemented by T02** and used by T02's camera
 
 > **Design Alignment:** This architecture replaces the WebGL2 SDF raymarching approach for the 10k-plant target. WebGPU compute shaders are required; a WebGL2 fallback would be a reduced L0/L1 path without compute-driven culling, **procedural impostor spheres**, or GPU skinning. The numbers below are estimates to verify in the stress test (H01).
 >
-> **Implementation status (C02b slice, 2026-11-04):** the shipped WebGPU path is a v1 compute-driven LOD renderer: a transparent WebGPU canvas over the WebGL environment, one merged branch/leaf mesh for tiers 0/1, **impostor ellipsoid sphere SDF for tier 2**, per-plant frustum culling plus hysteresis/dwell in `cull.wgsl`, and a WebGL2 fallback. Impostor sphere SDF, VRAM slot pools, GPU skinning, texture arrays, cross-fade, and the L2/L3 mutation library are designed below but **not implemented yet**.
+> **Implementation status (C02b slice, 2026-11-30):** the shipped WebGPU path is a v1 compute-driven LOD renderer: a transparent WebGPU canvas over the WebGL environment, one merged branch/leaf mesh for tiers 0/1, **impostor ellipsoid sphere SDF for tier 2**, per-plant frustum culling plus hysteresis/dwell in `cull.wgsl`, and a WebGL2 fallback. Impostor sphere SDF, VRAM slot pools, GPU skinning, texture arrays, cross-fade and mutation signatures are implemented; shared depth between the WebGPU and WebGL passes is the open item (ADR-041).
 
 ## 14.2.0 Canonical LOD Tiers (v5.3.2)
 

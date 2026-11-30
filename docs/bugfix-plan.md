@@ -15,6 +15,11 @@ into the owning task record; this page is history and should not grow.
 
 Produced by reading the tree and running the gate, not by copying older audits.
 
+**Jump to:** [Gate](#0-what-the-gate-says-today) · [Order](#1-order-at-a-glance) ·
+[Waves](#2-wave-0--green-the-gate) · [Not defects](#6-confirmed-not-defects--do-not-spend-time-here) ·
+[Ledger](#7-to-do-ledger) · [Decisions](#8-open-decisions) ·
+[Verification](#9-verification-discipline-for-every-item).
+
 ## 0. What the gate says today
 
 **2026-11-23, re-run on the current tree.** This is the shape of a green gate;
@@ -515,7 +520,7 @@ others settled first.
 | F5 `docs/tasks/T02.md` quotes 50 / 0.3 | Already fixed: the `## Config:` table in `docs/tasks/T02.md` reads `cutaway_radius` 7.0 and `soil_opacity` 0.45, and `pnpm docs:check` now compares those cells with `config/` so they cannot drift back. The inventory row is `[x]`. |
 | A6 transition direction | Already fixed: `RootSightStateMachine` derives direction from target + progress and has a test. The inventory row is `[x]` and says so. |
 | Build warning "Top-level await is not available in the configured target environment" | Checked the artefact, not the warning: `dist/assets/index-legacy-*.js` is a `System.register` module with no top-level `await` (the bootstrap was wrapped). No confirmed defect. Re-check only if `main.ts` gains another top-level `await`. |
-| A1 "no strata to reveal" | A capability limit rather than a bug, and no longer untouched: **T56 has started** (2026-11-23) — an authored arch is meshed by surface nets. The aperture body that also had per-vertex beds was removed on 2026-11-27 when its collar moved into the cavity bowl. The rest of the ground is still a heightfield skin, so the limit stands everywhere else; the inventory row is `[~]` and names the arch. |
+| A1 "no strata to reveal" | A capability limit rather than a bug, and no longer untouched: **T56 has started** (2026-11-23) — an authored arch is meshed by surface nets. The aperture body that also had per-vertex beds was removed on 2026-11-27 when its collar moved into the cavity bowl. The crust body under the player is now a streamed volume with client colliders (2026-11-30), but the planet surface is still a heightfield skin, so the limit stands everywhere else; the inventory row is `[~]` and names the arch. |
 | 5.45 MB main chunk | A size warning, not a defect. Code-splitting is a performance task (AL-01 family), not a fix. |
 
 ## 7. To-do ledger

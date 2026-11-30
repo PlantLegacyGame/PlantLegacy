@@ -1,4 +1,4 @@
-# Improvement plan (2026-11-15)
+# Improvement plan (opened 2026-11-15; reviewed 2026-11-30)
 
 A director-requested pass over everything already implemented: correctness,
 robustness, performance and playable feel. This is **not** a list of new
@@ -10,10 +10,15 @@ and each ends with its own record or a section here.
 state), RULE_20 (no rarity), RULE_23 (account-bound flags), one task at a time,
 `pnpm verify` + `pnpm docs:check` green before a task is marked done.
 
-## Open director decisions
+**Jump to:** [Audit](#audit-snapshot--verified-2026-11-15) ·
+[Wave 1](#wave-1--foundations-correctness-no-director-input-needed) ·
+[Wave 2](#wave-2--playable-feel-needs-director-eyes-for-visual-sign-off) ·
+[Wave 3](#wave-3--world-and-renderer-polish) ·
+[Wave 4](#wave-4--security-and-social) · [Tracking](#tracking).
 
-1. **Order.** Default plan runs foundations (Wave 1) before the visible HUD
-   (Wave 2). Say the word to pull C04 HUD forward.
+## Director decisions (all resolved)
+
+1. **Order.** Resolved: C04 HUD landed on 2026-11-22; no reorder is needed.
 2. **Postgres.** Resolved 2026-11-22: a local compose stack and test database
    were available. The T08A restart copy was verified by buy → restart →
    reconnect, and every pouch and purse mutation is a row-locked
@@ -41,7 +46,7 @@ lands.
 | Access tokens are checked for signature/expiry only, not against a live account/session | `accounts/service.verifyAccessToken` | A deleted/locked account keeps a valid token until expiry; `INV-AU-03` |
 | Client has no payload validation; every message is `as`-cast, and `MESSAGE_TYPE` is duplicated | `apps/client/src/main.ts` | Malformed/older server can crash or corrupt client state; `INV-NET-08/13` — **fixed**: one shared `MESSAGE_TYPE`, and `validateMessage` runs before the dispatch switch |
 | Renderer has no interpolation between 20 Hz ticks; dormant plants look identical to online plants | C02/C02b client paths | Visible stepping and no offline cue — **positions fixed in 2-B**; dormant cue still open |
-| T25 height deltas are not applied to the client ground texture | `terrainState.ts`, ground shader | Digging/collapse does not visibly sink the lit ground |
+| T25 height deltas are not applied to the client ground texture | `terrainState.ts`, ground shader | Root-tunnel/collapse deltas do not visibly sink the lit ground; **craters now lower the drawn disc and collider (2026-11-30)** |
 | T06 tumble integrates against a flat y=0 plane; crawl substrate multiplier is 1.0 | `damagePipeline.ts` | Falls ignore slopes; T02 substrate hook unbuilt |
 | CI does not run `pnpm docs:check` or the production build in the verify gate | `.github/workflows/ci.yml` | Docs drift can merge; build is only checked locally — **fixed in 1-D** |
 
@@ -196,9 +201,8 @@ camera-relative D-pad; WASD/arrow steering while uprooted; server sends
 **Acceptance:** a guest can grow, take weather damage, be uprooted, steer to soil
 and reroot without opening the Dev Panel.
 **Verification:** `PlantStatusHud.test.ts` (6); `pnpm verify`, `docs:check` and
-`build` green. **In-browser pass blocked** by the Chrome access limitation.
-**Still open:** the context dock and the wider in-browser pass (recorded in
-`docs/tasks/C04.md`).
+`build` green. **C04's UI checklist passed 2026-11-22.** **Still open:** T06's
+damage/uproot checklist and the context dock (recorded in `docs/tasks/C04.md`).
 
 ### 2-B Render interpolation and offline cue `[~]`
 **Goal:** 20 Hz server state looks smooth; dormant plants read as dormant.
@@ -233,16 +237,16 @@ Terrain-conformed tumbling, T02 substrate multiplier for the crawl, landing
 effects tied to existing impact damage. No new UI.
 
 ### 3-C Water/environment continuity `[~]`
-Surface work is done and checked by tests (sheet/table/river separation, depth
-bias, damp stain, one colour set from config). **Being in the water is in
-(W1/W3, ADR-062):** immersion state, tinted shortened fog, dimmed sun, Snell's
-window from below.
+The 2026-11-25 rebuild replaced the old sheet/table/river-ribbon stack with one
+virtual-pipe surface and a confined cave aquifer; the old renderer is deleted.
+The medium is in (W1/W3, ADR-062): immersion state, tinted shortened fog, dimmed
+sun, Snell's window from below.
 
 Remaining, in order of value:
-1. **A surface the eye can get under (W2).** River depth is 0.02–0.6 m and the
-   rain sheet is centimetres, so only burrowing, the underground table or a dev
-   flood triggers immersion. Either deepen water bodies (basin/dam model) or add a
-   wade/swim camera that lowers the eye below the surface.
+1. **A surface the eye can get under (W2).** The play-area surface is shallow in
+   most places, so only burrowing, the underground water or a dev flood triggers
+   immersion. Either deepen water bodies (basin/dam model) or add a wade/swim
+   camera that lowers the eye below the surface.
 2. **Caustics and god rays** along the sun through the surface onto the soil, and
    particle motes in the beam — the two remaining items from Abyssal Garden's
    underwater look (`abyssal-garden-source-analysis.md` §6.2 and §6.6: both reuse

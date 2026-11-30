@@ -14,6 +14,8 @@
   `apps/client/src` and `config/*.json`, not from the plan documents. Part III
   supersedes its ground and planet conclusions.
 
+**Jump to:** [Part I](#1-what-is-in-the-archive) · [Part II](#part-ii--what-this-means-for-plant-legacy) · [Part III](#part-iii--the-planet-direction-after-2026-11-27) · [What to take](#10-what-is-worth-taking-and-the-precondition-for-each).
+
 **Why this file exists:** a second opinion that can be checked line by line.
 Where this analysis and an earlier description of AG disagree, this one cites
 the source; where it and a plan document disagree about our own code, it cites
@@ -754,7 +756,9 @@ of the chain.
 to roughly 1.5 km at the limb. Detail follows the camera, not player ownership.
 - A shallow editable crust: sparse 3D chunks for caves, arches and root
   tunnels, revisioned and re-meshed locally, with collision only near the player.
-  (Not built: the T56 arch is a local proof; there are no streamed chunks yet.)
+  (Partly built: the crust under the player streams in chunks with client
+  colliders; the T56 arch is the local mesher proof, and per-voxel materials,
+  persistence and LOD are still open.)
 - Water at four scales: global sea, coarse river/hydrology field, local
   shallow-water solve and cave aquifer. AG's per-frame water texture is a
   surface trick, not a planet water model.

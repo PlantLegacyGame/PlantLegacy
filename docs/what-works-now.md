@@ -2,6 +2,14 @@
 
 Honest list. No feature promises (T42, RULE_13). Updated at every gate.
 
+**Current one-page summary:** [`current-state.md`](./current-state.md). This page
+is the detailed chronological record: newest entries first; older entries are
+evidence, not current architecture.
+
+**Jump to:** [Working](#working) · [Not built yet](#not-built-yet) ·
+[Next](#next) · [2026-11-14 reconciliation](#documentation-reconciliation-2026-11-14) ·
+[Dated passes](#drops-picking-and-the-way-out-of-the-earth-2026-11-20).
+
 ## Working
 
 Entries are chronological: a later entry supersedes an earlier one. The
@@ -1368,15 +1376,16 @@ multi-hazard director is still direction only ([`calamities.md`](./calamities.md
 ADR-078): one event per season, no natural schedule between seasons, no
 dev-panel aiming, and no burial of the dead yet.
 
-**V5.4 extension program (approved 2026-11-09, not built):** reactive fauna, material
+**V5.4 extension program (approved 2026-11-09; mostly not built):** reactive fauna, material
 simulation, volumetric terrain, parametric terrain features, streamed world
 objects, ecological succession, and cloud-native orchestration. See
-`DESIGN.md` Parts 11 and 16. Two pieces of it are in code: T56 draws an authored
-arch as real 3D volume - a signed-distance field meshed by surface nets, with an
-underside, an overhang and bed colours. Root Sight now has one cavity assembly: a
-bowl whose collar is conformed to the terrain at the cut ring, replacing the old
-separate aperture-soil body and skirt. The rest of the ground is still a
-heightfield skin, so T56's chunked volumes are not built. See
+`DESIGN.md` Parts 11 and 16. T56 is in code: the authored arch is real 3D volume
+(a signed-distance field meshed by surface nets, with an underside, an overhang
+and bed colours), and since 2026-11-30 the crust under the player streams in
+halo-welded chunks with real client Rapier trimesh colliders. Root Sight has one cavity
+assembly: a bowl whose collar is conformed to the terrain at the cut ring. The
+planet beyond that crust is still a heightfield skin; per-voxel materials,
+persistence, LOD and deeper streaming are not built. See
 [`tasks/T56.md`](./tasks/T56.md).
 
 The C02b WebGPU renderer is a v1 slice with impostor baking, VRAM pooling, GPU

@@ -11,6 +11,12 @@ Why it exists: the repo can say what the systems do and what they cost, but not
 why a player should want to be inside them. This page is that answer, in one
 place, so a system can be judged by whether it serves the feeling.
 
+**Jump to:** [Promise](#1-the-promise) · [Player](#2-what-the-player-is-in-the-games-own-terms) ·
+[Pillars](#3-experience-pillars) · [Verbs](#4-what-a-player-can-actually-do) ·
+[Loop](#5-the-loop-at-four-tempos) · [Scenarios](#6-the-atmosphere-of-each-scenario) ·
+[Guardrails](#7-tone-guardrails) · [Open questions](#9-open-questions-and-the-default-this-page-assumes) ·
+[Gaps](#11-what-each-scenario-is-missing-ranked).
+
 ## 1. The promise
 
 You are a plant on a planet that was here before you and will outlast you. You
