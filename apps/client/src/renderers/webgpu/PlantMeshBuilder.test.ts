@@ -363,6 +363,102 @@ describe('plant mesh builder junction geometry', () => {
   });
 });
 
+describe('plant mesh builder measurement filter', () => {
+  /** A seed, a stem with a shipped start, and one lateral at 0.6 of that stem. */
+  function buddedStem(): PlantNodeData[] {
+    return [
+      node({
+        id: 'seed',
+        parentId: null,
+        position: new THREE.Vector3(0, 0.05, 0),
+        radius: 0.06,
+        type: 0,
+        nodeType: 'seed',
+        isSeed: true,
+        children: ['stem'],
+      }),
+      node({
+        id: 'stem',
+        parentId: 'seed',
+        position: new THREE.Vector3(0, 0.55, 0),
+        radius: 0.03,
+        nodeType: 'stem',
+        parentAttachX: 0,
+        parentAttachY: 0.1,
+        parentAttachZ: 0,
+        children: ['lateral'],
+      }),
+      node({
+        id: 'lateral',
+        parentId: 'stem',
+        position: new THREE.Vector3(0.25, 0.37, 0),
+        radius: 0.02,
+        nodeType: 'branch',
+        attachFraction: 0.6,
+        parentAttachX: 0,
+        parentAttachY: 0.37,
+        parentAttachZ: 0,
+        children: [],
+      }),
+    ];
+  }
+
+  const lateralsOnly = (n: PlantNodeData): boolean =>
+    n.attachFraction !== undefined && n.attachFraction < 1;
+
+  it('measures only the segments the filter accepts', () => {
+    const nodes = buddedStem();
+    assert.equal(measureDrawnPlant(nodes).segmentCount, 2);
+    const buds = measureDrawnPlant(nodes, { include: lateralsOnly });
+    assert.equal(buds.segmentCount, 1, 'the stem must drop out of the bud measurement');
+    assert.ok(buds.maxShippedAttachGap < 1e-9, 'a bud placed by the rule has no shipped gap');
+
+    // The lab's own predicate branches on the parent (it skips seed-coat joints),
+    // so the second argument has to be the bud's real parent: a filter that
+    // accepted nothing would make its guard read a serene zero.
+    assert.equal(
+      measureDrawnPlant(nodes, { include: (_n, parent) => parent.id === 'stem' }).segmentCount,
+      1,
+      'the filter should be handed the bud’s parent',
+    );
+    assert.equal(
+      measureDrawnPlant(nodes, { include: (_n, parent) => parent.id === 'lateral' }).segmentCount,
+      0,
+      'a filter matching no parent should measure nothing',
+    );
+  });
+
+  it('reports a stale lateral attach that the drawn gap cannot show', () => {
+    const nodes = buddedStem();
+    const before = measureDrawnPlant(nodes, { include: lateralsOnly });
+    const lateral = nodes.find((n) => n.id === 'lateral');
+    assert.ok(lateral);
+    const attachY = lateral.parentAttachY;
+    assert.ok(attachY !== undefined, 'the fixture must ship the lateral an attach point');
+    lateral.parentAttachY = attachY + 0.005;
+    const after = measureDrawnPlant(nodes, { include: lateralsOnly });
+
+    assert.ok(
+      Math.abs(after.maxShippedAttachGap - 0.005) < 1e-9,
+      `a 5 mm stale attach read ${after.maxShippedAttachGap}`,
+    );
+    // Why this field exists: a lateral's drawn start is recomputed from its
+    // parent's segment, so `maxAnchorGap` is the socket inset either way.
+    assert.ok(before.maxAnchorGap > 0, 'the drawn gap should carry the socket inset');
+    assert.ok(Math.abs(after.maxAnchorGap - before.maxAnchorGap) < 1e-9);
+  });
+
+  it('keeps the whole-plant reading above the bud-only one', () => {
+    const nodes = buddedStem();
+    const all = measureDrawnPlant(nodes);
+    const buds = measureDrawnPlant(nodes, { include: lateralsOnly });
+    assert.ok(
+      all.maxShippedAttachGap > buds.maxShippedAttachGap,
+      'the seed-coat joint should still count in the unfiltered measurement',
+    );
+  });
+});
+
 describe('plant mesh builder chain sampling', () => {
   it('gives a short segment more rings when it bends', () => {
     // Length alone would floor a 10 cm segment at the minimum, so the bend has
