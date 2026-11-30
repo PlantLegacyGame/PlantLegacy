@@ -1,6 +1,6 @@
 # Art bible
 
-**Status:** in use (T00). Owned by the C-series rendering tasks; updated at every gate. The pillars, the organism anatomy, the mutation-signature rules and the water rules are populated; audio direction (C06) and the sky/weather palette notes (C03) are still open.
+**Status:** in use (T00). Owned by the C-series rendering tasks; updated at every gate. The pillars, the organism anatomy, the mutation-signature rules, the water rules and the audio routing are populated; the sky/weather palette notes (C03) are still open.
 **Source of truth:** DESIGN.md Part 19. This file exists so every AI session shares
 one visual language; it is not a second spec. The experience these pillars are in
 service of — how each place and moment is meant to feel — is
@@ -161,9 +161,9 @@ Plants in Plant Legacy are living organisms, not collections of intersecting geo
 ## To be filled by
 
 - **C01** — quality tiers, dynamic resolution, debug overlay budget. *(landed; see `render/QualityController.ts`)*
-- **C02 / C02b** — plant materials, mutation visual signatures, LOD appearance. *(landed; see `docs/tasks/C02.md`, `C02b.md`)*
-- **C03** — sky, weather, terrain, cutaway reuse. *(landed; see `docs/tasks/C03.md`)*
-- **C06** — audio direction. *(open)*
+- **C02 / C02b** — plant materials, mutation visual signatures, LOD appearance. *(landed; see `docs/archive/tasks/C02.md`, `C02b.md`)*
+- **C03** — sky, weather, terrain, cutaway reuse. *(landed; see `docs/archive/tasks/C03.md`)*
+- **C06** — audio direction. *(written in §Audio direction; the engine is not built — F86)*
 
 ## Asset policy (D-19)
 
@@ -209,3 +209,128 @@ Rule: **water has no straight edge.** The sheets are square grids, so their alph
 falls off radially as well as with distance (`sheet_edge_fade`); a lid of water
 that stops on a line is a texture, and from a high camera it read as a square of
 water in the middle of the world.
+
+## Audio direction
+
+The world is one planet, filled with other players' plants, under calamities that
+do not stop. That is the brief the mix has to serve: a field that is never empty,
+weather that is always somewhere, and a warning a player has to be able to hear
+over both. DESIGN.md §19.9 says what it should sound like — sparse, organic,
+synthesised from the same simulation the picture uses; this section says how it is
+*routed*, so a new cue cannot invent a third reverb. `config/audio.json` is the
+file; nothing here is a literal.
+
+The numbers are a starting set from a reference implementation (NACRE, MIT; see
+`nacre-source-analysis.md` Part II), not measurements of ours. They belong in
+`config/audio.json` so C06 can tune them against a real mix. The routing itself was
+re-cut where that game's shape does not match ours: there are no footsteps because
+the player is rooted, no narration, and the room a sound sits in is the medium —
+open air, water, or the inside of the crust — not a building.
+
+### The chain
+
+Four source buses — **music**, **bed**, **sfx**, **voice** — each with one gain,
+feeding **master**, then a `DynamicsCompressor` (threshold −10 dB, ratio 4,
+attack 4 ms, release 220 ms), then a limiter (threshold −6 dB, ratio 20,
+attack 2 ms) and out. Master is what the mute switch and the hidden-tab rule
+address.
+
+`voice` is reserved: nothing speaks yet. It exists so that a spoken notice, if one
+is ever made, arrives with a gain of its own and a place in the ducking rule, rather
+than as a fourth thing invented at the last minute.
+
+Rule: **the limiter is the only place a peak is caught.** No cue pre-limits itself
+and no bus carries its own compressor, so a loud moment is one decision and not
+four. Each bus gain is persisted with the other settings (C04); no cue writes a
+bus gain.
+
+Rule: **nothing plays on a hidden tab.** `visibilitychange` zeroes master rather
+than pausing sources, so a tab that comes back is in the state the mix says it is
+in and not the state it was left in.
+
+### Ducking is a rule, not an animation
+
+When something the player *must* hear plays — a `CALAMITY_WARNING` read-out, the
+season-end notice, an uproot or repair a player triggered — music drops 7.5 dB and
+bed 4.4 dB at a 0.5 s constant, and both come back the same way. `sfx` and `voice`
+never duck themselves.
+
+Rule: **ducking reads one flag**, `mustHear`, set by the message handler that
+delivers the news — not by the cue. A cue that checks "is a warning up" is a second
+answer to the question and one of the two is stale; a cue that never plays cannot be
+allowed to leave the mix quiet.
+
+Rule: **a warning is never only a sound.** `calamities.md` §7 requires a text
+alternative for every sound cue, so the mix may make a warning louder but must not
+be the channel that carries it.
+
+### The medium is a filter, not a mute
+
+One low-pass sits on **music and bed**: 20 kHz in open air, 620 Hz underwater, and
+the same sweep when the eye goes under the soil in Root Sight. `sfx` and `voice`
+pass through, so a neighbouring plant tearing loose is still audible from the bottom
+of a pond. The sweep is 0.12 s — fast enough that the crossing is part of the
+sensation, slow enough not to click.
+
+Rule: the filter sits on the shared bus, so a cue cannot be exempt from it by
+accident and a new bed cannot arrive with its own brightness. The medium is the same
+state the renderer already holds (`underwater.ts`, the buried-eye clamp), never a
+second depth test written for audio. If we add an attention state, it drives this
+filter rather than a second one.
+
+### One space, generated at boot
+
+Reverb is a single stereo impulse built from filtered noise — 4.5 s, a `(1−t)^2.8`
+tail, a 700-sample fade-in so it starts as air rather than a click — into one
+`ConvolverNode`. `sfx` and `voice` send to it; music and bed do not. Its return gain
+follows enclosure: 0.28 in the open, up to 1.1 under the crust, driven by the same
+buried factor the fog and the sky read.
+
+Rule: **there is one space.** Under the ground is the same impulse louder, not a
+second one authored for caves; there is no third room for a pond, because a bright
+tail is the one thing that breaks the illusion of standing under a lid of water
+(§Water). A cue that needs its own reverb is a cue that has not decided where it is.
+Underwater, the return closes to 0.1 — the medium is already in front of the bed,
+and the tail is what would give it away.
+
+### Beds are weights, not tracks
+
+A bed is a map of id → 0..1 recomputed each frame from the simulation: hour,
+weather, water and depth, the phase of the nearest calamity (`forecast`, `active`,
+`aftermath` — `calamities.md` §3.1), and the field's own density where the client
+already knows it, from the plants interest management has sent. Entering a place, a
+storm, or the forecast of an event is a weight change, never a track change, which
+is why the mix does not grow with the number of places or the number of events.
+
+Rule: **a bed is a function of the simulation.** If it needs a file, it is a
+one-shot and belongs in `sfx`, not in `bed`. Content is synthesised per §19.9 —
+wind from the wind field, rain from precipitation, rustle from wind times canopy
+mass — so a crowded field is a louder field without anyone authoring a track for
+"crowded".
+
+### Contact sounds are read off the ground
+
+Nothing here walks, so the cue is not a footstep: it is **contact** — a radicle
+pushing into soil, a reroot, an uproot, a drop landing, a plant settling after a
+crater. The material is queried, not authored: the same surface function the ground
+mesh and its collider are built from (`terrain/deformedSurface.ts`, the one surface
+function), plus the water state, decides soil, stone, wet or shore, and the palette
+role `soil_wet` is already the name for the damp case.
+
+Rule: **the sound of the ground is derived from the ground.** A per-biome table of
+contact sounds is a second copy of the terrain, and it will disagree with the picture
+the first time a crater lowers the surface under a plant — which, in a game whose
+seasons end in impacts, is every season. Volume comes from the force the event
+already carries (the creak's `forceNow()` is the model), never from a fixed gain per
+cue.
+
+### What a cue owes
+
+`ui/title/plantSound.ts` is the standard, and it is the only shipped sound. Its
+docstring states the physical model (stick-slip, not noise), where each number
+came from, and what was deliberately removed after listening — a negative result
+is part of the design. A cue that cannot say why it sounds like that is taste, and
+taste does not survive the second session.
+
+*Built:* the title plant's creak. *Owed:* the engine, the beds, the one-shots and
+the music — F86, C06, `config/audio.json` is still a stub.

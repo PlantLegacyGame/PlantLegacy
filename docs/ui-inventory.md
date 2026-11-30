@@ -61,6 +61,57 @@ Positioning is done per element with `position: fixed` and hand-picked `top` /
 `right` / `bottom`, which is why `styles.css` carries phone and landscape
 overrides for individual ids.
 
+### What a single system would have to publish
+
+Not a migration plan — the list a component can be judged against, so the next
+panel does not add a fourth way. The palette already names most of this by role
+(`art-bible.md` §Palette), so the target is a mapping, not new colours:
+
+- a **surface** and a **panel ground** (the two darks a panel may sit on);
+- **ink**, **dim ink** and **hairline** — three text weights, no fourth;
+- one **accent** for the living/primary case and one **hazard** for harm;
+- one type scale, driven by `text_scale`, with tabular numerals for anything that
+  changes (a value that jitters is a layout bug, not a font choice);
+- one focus ring, one reduced-motion block, one phone breakpoint.
+
+If a component needs a token that is not on that list, the list is wrong and
+should be fixed once — not extended in a `<style>` block.
+
+## Text: the shape to build against
+
+Known gaps says it in one line: text is inline strings inside builders. Nothing
+below runs; it is the shape a catalogue has to have, written down before the first
+person adds one and invents a seventh place a sentence can live. The surfaces it
+serves are all ours: a hint, a toast, the damage log, a calamity forecast, the
+death card, chat's system lines. Reference: `nacre-source-analysis.md` Part II.
+
+- **One table, keyed by id, with named slots.** `lines[id] = { template, values }`
+  where the template names its numbers (`"Low ground below {depth} m."`). No builder
+  concatenates a sentence: a value is passed, formatted once (tabular numerals) and
+  a wording change is one edit.
+- **A source per line.** Each line says who is speaking — world, system, another
+  player — resolved to a label and a colour by one map. A missing source is a build
+  error, not a blank prefix.
+- **Tags are display-time only.** Emphasis and pause markers are stripped by one
+  function before anything measures or draws the text; no surface parses markup.
+- **A duration only where a line is timed.** A toast or a hint has a dwell
+  (`max(floor, characters × per-char)`); the log and the death card do not, because
+  they stay until they are read. A line that vanishes mid-sentence is a bug the
+  catalogue should make impossible.
+- **The log is the record, the toast is the glance.** Two lines arriving together
+  must both survive: `NotificationLog` keeps the history and the toast shows the
+  newest, both fed from the same entry.
+- **One surface per role.** Hint, toast and notice share one element and one polite
+  live region (`aria-live="polite"`), and take their size from `text_scale` — a
+  second size knob is a second thing to keep in sync with the settings panel.
+
+Rule: **if a sentence can appear in two places, it has two copies.** The catalogue
+exists to make that impossible, not to tidy the source.
+
+Rule: **a forecast is a fact, not a mood** (`calamities.md` §7, RULE_13). Its
+numbers come from the same `CALAMITY_WARNING` the zones are drawn from, so the line
+and the world cannot disagree, and no adjective is added to make it scarier.
+
 ## Known gaps
 
 - The title screen is built; its story is not. The mascot has no holiday variants

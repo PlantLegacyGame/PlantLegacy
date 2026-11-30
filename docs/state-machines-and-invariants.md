@@ -134,7 +134,7 @@ seed -> germinating -> germinated | failed_conditions | failed_energy | seed_des
      -> growing -> mature -> dead/removed
 ```
 
-Germination itself is explicit (`seedGerminationStateMachine`). The surrounding
+Germination itself is explicit, in `PlantWorld.handleGermination`; the surrounding
 lifecycle and every death transition are implicit.
 
 **Resolved 2026-11-09:**
@@ -286,7 +286,19 @@ today but will drift when that config changes.
 `transitionDurationS`, and a `timeOfDay` that is set from the server broadcast
 and only extrapolated locally between broadcasts.
 
-**Related:** INV-RS-09, INV-RS-10, INV-NET-12.
+**Shape (2026-11-30):** three fields, not two — `current`, `target`, `rate` — with
+`set(target, rate)` and `snap(target)` as the only writers, and one rule that does
+the work: **no consumer may read the target.** Rain particles, lightning, the sky,
+the fog, the plant's wind, the light and a calamity's presentation all read
+`current`, so an event's sky, ground shake, ash and zone boundary arrive together
+instead of one of them leading (`calamities.md` §7 lists them as one ensemble), and
+nothing can start before the blend finishes. The smoothing can be an exponential rate
+(`x += (t − x)·(1 − exp(−dt·k))`) rather than an elapsed/duration pair; what
+matters is that the value a system reacts to and the value the player sees are the
+same value. Reference: `nacre-source-analysis.md` Part II, "the environment
+contract".
+
+**Related:** INV-RS-09, INV-RS-10, INV-NET-12, INV-RS-17.
 
 ## SM-09 — Quality, LOD, and animation state
 
@@ -579,6 +591,7 @@ machine's `progress`.
 | INV-CAM-05 | The look-up pitch is a held view: it holds with no input, and returns when the framing moves on or the player drags down. | ENFORCED (2026-11-22) | `stepLookUpPitch` (`player/cameraOrbit.ts`) unwinds the extra pitch at `LOOK_UP_PITCH_RETURN_RAD_PER_S` when the orbit target has travelled `LOOK_UP_PITCH_RELEASE_TRAVEL_M` (1 m) horizontally from where the pitch was last given back, and on a downward drag once the orbit is free. `main.ts` pins the anchor while no pitch is held and measures travel from it every frame. A timer released the pose with no input, so the camera re-aimed itself whenever the player stood still near the plant looking up (2026-11-22). | Gating the release on "the orbit is free" left the view tilted at the sky after walking away, because the eye stays near the soil and the orbit can stay on its ceiling; decaying with no grace period unwound a held pitch during a yaw, which is the re-aim-at-the-plant bug. |
 | INV-CAM-04 | The orbit's ground ceiling is one horizon per direction. | ENFORCED (2026-11-22) | `solveGroundCeiling` (`player/cameraOrbit.ts`) walks up from `minPolarAngle` and stops at the first angle whose whole ray fails to clear the ground by 2.5 x `camera_ground_touch_m`, then bisects inside that step. The clear side is returned, so `clampEyeToGround` is a no-op in the solved pose and the arm is never shortened below what the player zoomed to. | A closed form per probe has two answers past horizontal (the ray's horizontal is `r sin(polar)`, which shrinks after 90 degrees), so on a slope it hopped between them and could answer past a crest. That permissive answer is what shortened the arm into the plant in U05. |
 | INV-RS-16 | Root Sight opens something on every plant. | ENFORCED (2026-11-17) | A seed with no roots contributes one crown bubble; the mouth is capped at `ROOT_CAVITY_SEED_PIT_RADII` seed radii, so a seedling gets a seed-sized hollow rather than a crater. | The eye may only leave the ground while `rootSightHoldsACavity()` is true. |
+| INV-RS-17 | A camera cut, teleport or respawn invalidates every history buffer, and the frames after it are not presented until the buffers are warm. | UNENFORCED (2026-11-30) — no temporal pass exists in the client yet | There is nothing to reset today: no TAA, no screen-space GI, no eye adaptation. The rule is written before the first pass lands so it inherits it rather than learning it from a smear after a teleport. Four flags cover the families: history (TAA/GI/reflections), exposure (jump instead of adapt), luminance (reset the average) and probe (recapture the environment cube), plus one key that changes on every cut so a caller cannot forget to set them. | When a temporal pass lands, it must take its validity from one reset flag owned by the camera, not from `dt` or a frame counter; the frames used to warm it must be drawn but not presented. Reference: `nacre-source-analysis.md` Part II. |
 
 ## E. Protocol and client mirror (`INV-NET`)
 

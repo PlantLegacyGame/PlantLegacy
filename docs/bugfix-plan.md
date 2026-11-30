@@ -129,18 +129,18 @@ row-by-row list (24 rows: C01 6, T00A 6, T01 6, T03 4, T03P 2) is in
 
 **Where and what:**
 
-- `docs/tasks/C01.md` — 6 rows (`config/render.json`):
+- `docs/archive/tasks/C01.md` — 6 rows (`config/render.json`):
   `fps_warning_threshold` 0.85→0.7, `resolution_floor` 0.25→0.5,
   `camera_min_distance` 10.0→1, `camera_max_distance` 200.0→2000,
   `camera_max_polar_angle` 1.52→3.1, `shadow_map_size` 2048→1024.
-- `docs/tasks/T00A.md` — 6 rows (`config/resources.json`):
+- `docs/archive/tasks/T00A.md` — 6 rows (`config/resources.json`):
   `tile_moisture_base` 40→150, `rain_gain_per_s` 0.5→1.5,
   `evaporation_per_s` 0.1→0.025, `absorption_per_s` 0.2→2.4,
   `photosynthesis_rate` 0.1→1, `diffusion_rate` 0.01→0.03.
-- `docs/tasks/T01.md` — 3 rows (`config/growth.json`):
+- `docs/archive/tasks/T01.md` — 3 rows (`config/growth.json`):
   `root_growth_speed` 0.5→0.85, `canopy_growth_speed` 0.5→0.95,
   `node_cost_base` 10→20.
-- `docs/tasks/T01.md` — heading `## Config: config/plant_world.json` names a
+- `docs/archive/tasks/T01.md` — heading `## Config: config/plant_world.json` names a
   file **that has never existed**; 11 of its 12 keys are in
   `config/growth.json`, so **done by deleting the second table** and folding its
   live rows into the real `config/growth.json` table above it; two tables for
@@ -148,18 +148,18 @@ row-by-row list (24 rows: C01 6, T00A 6, T01 6, T03 4, T03P 2) is in
   gone (replaced by `energy_capacity_per_biomass` / `energy_capacity_floor`)
   and `root_overlap_pressure_damage` is gone (deleted by INV-TM-06 — roots may
   touch for symbiosis and grafting).
-- `docs/tasks/T01.md` — the `config/persistence.json` table quotes
+- `docs/archive/tasks/T01.md` — the `config/persistence.json` table quotes
   `save_interval_ms` and `event_log_max_entries`; neither key exists and
   `config/persistence.json` is a stub (`values: {}`). The live keys are
   `config/world.json` `plant_save_interval_s` and
   `event_log_compaction_threshold`. **Done by deleting the table** — those
-  timings are `world` tunables and `docs/tasks/T03.md` owns them.
-- `docs/tasks/T03.md` — delete the `tick_rate_hz` row (removed by plan item 1-A;
+  timings are `world` tunables and `docs/archive/tasks/T03.md` owns them.
+- `docs/archive/tasks/T03.md` — delete the `tick_rate_hz` row (removed by plan item 1-A;
   the one tick rate is `net_proto.tick_rate_hz`) and the
   `offline_damage_multiplier` row (no such key; offline behaviour is the
   Active/Near/Dormant tiers). Fix `detailed_plant_budget` 100→256 and
   `per_client_entity_cap` 200→1000.
-- `docs/tasks/T03P.md` — `protocol_version` 1→3 and
+- `docs/archive/tasks/T03P.md` — `protocol_version` 1→3 and
   `max_velocity_units_per_tick` 0.5→5.
 
 **Rule applied:** `config/` owns the default, the record quotes it. Where a key
@@ -210,7 +210,7 @@ makes every client fail to connect.
 `DROP_COLLECT` and the spore balance in `INVENTORY_SYNC`.)
 
 **Drift to correct:** `CONTEXT.md:382` (says 2), `docs/protocol.md:350` (config
-table row says 2), `docs/tasks/T03P.md:20` and `:53` (say 1),
+table row says 2), `docs/archive/tasks/T03P.md:20` and `:53` (say 1),
 `docs/decisions.md:213` (says 1 — historical, so leave the decision text and
 append "superseded: the version is now 3" rather than rewriting history).
 
@@ -517,7 +517,7 @@ others settled first.
 | Item | Why it is not a bug |
 |---|---|
 | E4 "drought shrinks node radii" | The shrink is deliberate and documented in the code: `plantWorld.ts:1855-1863` says every part's radius is recomputed after losing mass "so the renderer actually draws the decline". `shedTissueMass` drains leaves, then canopy stems, and reaches roots only after the canopy is gone. As written the entry is false; if the complaint is really "root thinning looks wrong", that is an art decision, not a defect. |
-| F5 `docs/tasks/T02.md` quotes 50 / 0.3 | Already fixed: the `## Config:` table in `docs/tasks/T02.md` reads `cutaway_radius` 7.0 and `soil_opacity` 0.45, and `pnpm docs:check` now compares those cells with `config/` so they cannot drift back. The inventory row is `[x]`. |
+| F5 `docs/archive/tasks/T02.md` quotes 50 / 0.3 | Already fixed: the `## Config:` table in `docs/archive/tasks/T02.md` reads `cutaway_radius` 7.0 and `soil_opacity` 0.45, and `pnpm docs:check` now compares those cells with `config/` so they cannot drift back. The inventory row is `[x]`. |
 | A6 transition direction | Already fixed: `RootSightStateMachine` derives direction from target + progress and has a test. The inventory row is `[x]` and says so. |
 | Build warning "Top-level await is not available in the configured target environment" | Checked the artefact, not the warning: `dist/assets/index-legacy-*.js` is a `System.register` module with no top-level `await` (the bootstrap was wrapped). No confirmed defect. Re-check only if `main.ts` gains another top-level `await`. |
 | A1 "no strata to reveal" | A capability limit rather than a bug, and no longer untouched: **T56 has started** (2026-11-23) — an authored arch is meshed by surface nets. The aperture body that also had per-vertex beds was removed on 2026-11-27 when its collar moved into the cavity bowl. The crust body under the player is now a streamed volume with client colliders (2026-11-30), but the planet surface is still a heightfield skin, so the limit stands everywhere else; the inventory row is `[~]` and names the arch. |

@@ -174,7 +174,7 @@ so do not read an imperative here as work still waiting.
   and at 144 Hz lands within a small tolerance of the same baseline. *Done:*
   `EnvironmentRenderer` applies `1 - exp(-dt / ambient_fade_tau_s)` (0.35 s) and
   `celestial.test.ts` steps it at different rates.
-- **Docs drift (F5). `[x]`** `docs/tasks/T02.md` quoted `cutaway_radius` 50/0.3;
+- **Docs drift (F5). `[x]`** `docs/archive/tasks/T02.md` quoted `cutaway_radius` 50/0.3;
   corrected to 7/0.45. The older entries for `controls.md` and `tunables.md`
   counts were stale and were removed from the inventory.
 - **`docs:check` cannot catch a wrong statement. `[x]`** It verifies links, config
@@ -202,7 +202,7 @@ camera-relative D-pad; WASD/arrow steering while uprooted; server sends
 and reroot without opening the Dev Panel.
 **Verification:** `PlantStatusHud.test.ts` (6); `pnpm verify`, `docs:check` and
 `build` green. **C04's UI checklist passed 2026-11-22.** **Still open:** T06's
-damage/uproot checklist and the context dock (recorded in `docs/tasks/C04.md`).
+damage/uproot checklist and the context dock (recorded in `docs/archive/tasks/C04.md`).
 
 ### 2-B Render interpolation and offline cue `[~]`
 **Goal:** 20 Hz server state looks smooth; dormant plants read as dormant.
@@ -220,9 +220,15 @@ required; no change to server authority.
 **Goal:** no dead ends around connect, refresh, reconnect and failure.
 **Changes:** loading/error states on the entry screen, reconnect countdown,
 readable server error mapping, focus-visible and keyboard navigation for the
-entry/chat/growth panels, `prefers-reduced-motion` for shakes/toasts.
+entry/chat/growth panels, `prefers-reduced-motion` for shakes/toasts. Reduced
+motion also defaults flash softening on, any caption or hint takes its size from
+`text_scale` instead of a second knob, and a choice is answerable with number keys
+and with a gamepad's d-pad plus A — four items a reference pass found we already
+ship in components and never listed as acceptance
+(`nacre-source-analysis.md` Part III).
 **Acceptance:** every network failure produces a readable next action; keyboard
-only path reaches sign-in/guest play.
+only path reaches sign-in/guest play; reduced motion and text scale are reachable
+from Settings and honoured by every surface that already implements them.
 **Verification:** director browser pass; component tests where the logic is pure.
 
 ## Wave 3 — World and renderer polish
@@ -304,7 +310,7 @@ make `DEV_RESPONSE` dispatch meaningful or remove it.
   field and edits/voids persist.
 - **5-C Measurement baseline (AL-01)** — landed 2026-11-15: six poses, GPU
   timing, zero-alloc audit, so renderer changes are judged against numbers rather
-  than eye checks. Record: [`tasks/AL-01.md`](./tasks/AL-01.md).
+  than eye checks. Record: [`archive/tasks/AL-01.md`](./archive/tasks/AL-01.md).
 
 ## Explicitly deferred
 

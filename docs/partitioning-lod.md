@@ -124,6 +124,42 @@ Draw calls therefore scale with organs rather than plants. What to do about it i
 ranked, with effort, in
 [`abyssal-garden-source-analysis.md`](./abyssal-garden-source-analysis.md) Part II.
 
+#### What to count
+
+A change to this path is only reviewable if it can be attributed. Four counters,
+one line each, are enough: **draw calls**, **instances**, **triangles submitted**
+and **time per mesh per LOD** — the fourth is what turns "the frame got slower"
+into "the canopy level at 80 px did". The reference implementation keeps the same
+four behind a key of `mesh:lod`, with 400 000 triangles as a visibility cap
+(`nacre-source-analysis.md` Part II); treat that cap as a starting budget, not a
+measurement of this hardware.
+
+Rule: **the runtime knob is resolution, not feature set.** `max_render_pixels`
+(3.7 MP) and the resolution floor already say this: a slow frame lowers pixels and
+leaves tiers, shadows and the far plane alone, because a feature that switches
+itself off mid-session reads as a bug. Tiers change at load, or when a player
+changes a setting, and never because of a dropped frame.
+
+#### LOD by generator input, not by decimation
+
+When this path gains a second detail level, the contract should be a quality scalar
+into the same generator rather than a decimated copy of the high mesh: segment
+counts, leaf density and micro-detail round through it; silhouette, placement,
+colour and collision do not. Then every level is the same form at a lower
+resolution, and a level's bounds come from the mesh it actually generated instead of from the one it was reduced from. NACRE ships three levels per character this
+way (`nacre-source-analysis.md` Part II); the transferable part is the contract,
+not the counts.
+
+One rule is ours and not theirs, because our field is made of other players' plants:
+**a tier may not drop mutation information.** Glow, variegation, bark thickness,
+thorn density and tint are how a player reads what another plant *is* and how much
+trouble it is — the mutation signature rules in [`art-bible.md`](./art-bible.md) are
+gameplay, not decoration. A level may lower segment counts, leaf density and
+micro-detail; it may not remove a signature the simulation reports, and that includes
+the impostor tiers, which have a silhouette to lose. At any distance a plant must
+read as a plant and not as a smudge, because the field is a crowd being read for
+threat.
+
 ## Config Tunables
 
 | Config | Default | Notes |

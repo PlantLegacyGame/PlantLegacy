@@ -496,8 +496,10 @@ else {
   const live = configFiles.length;
   const records = /at T00|Observed at|at the time|Observed:|shipped with|--dir|<temp>/i;
   for (const doc of [...docs, path.join(root, 'README.md'), path.join(root, 'CONTEXT.md')]) {
-    // A task record quotes the count it saw the day it ran.
-    if (rel(doc).startsWith('docs/tasks/')) continue;
+    // A task record quotes the count it saw the day it ran, and a shelved record
+    // is frozen by the shelf rule (`docs/archive/README.md`): checking currency on
+    // it would either fail forever or force edits to history.
+    if (rel(doc).startsWith('docs/tasks/') || rel(doc).startsWith('docs/archive/')) continue;
     if (!fs.existsSync(doc)) continue;
     const lines = fs.readFileSync(doc, 'utf8').split(/\r?\n/);
     lines.forEach((line, i) => {

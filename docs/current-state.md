@@ -36,7 +36,13 @@ does not replace a task record or a test.
 
 ## Read next
 
-- Evidence and older passes: [`what-works-now.md`](./what-works-now.md).
+- Direction written 2026-11-30, not yet built: audio and the mix
+  ([`art-bible.md`](./art-bible.md) §Audio direction), the text catalogue and
+  "a forecast is a fact" ([`ui-inventory.md`](./ui-inventory.md)), camera states
+  and junction framing ([`controls.md`](./controls.md)), LOD by generator input
+  ([`partitioning-lod.md`](./partitioning-lod.md)).
+- Evidence and older passes: [`what-works-now.md`](./what-works-now.md); shelved
+  history: [`archive/`](./archive/README.md).
 - Current defects: [`bug-inventory.md`](./bug-inventory.md).
 - Task order and records: [`tasks/README.md`](./tasks/README.md).
 - Values and ownership: [`tunables.md`](./tunables.md).

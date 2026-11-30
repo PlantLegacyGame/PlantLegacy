@@ -136,6 +136,50 @@ plant itself, so nothing about the cursor has to change.
 - **Reset to the config.** The sheet can drop every override for the device in
   one action.
 
+## Camera feel
+
+The table above says what moves the camera; this says how it is allowed to move.
+Every number here is a key in `config/render.json`, not a literal.
+
+- **Framing is per state, and a state change is a settle.** A recenter frames the
+  player's plant at `camera_start_distance` (6 m — "close enough to read a
+  seedling"); Root Sight lowers the floor to `camera_min_distance_root` (0.15 m) so
+  a root tip is readable, while the world floor stays `camera_min_distance` (1 m)
+  and the ceiling `camera_max_distance` (2,000 m). A move between two framings must
+  interpolate: a camera that cuts reads as a bug even when it is faster.
+- **One damping, and it is a time constant.** `camera_smoothing` is
+  `OrbitControls.dampingFactor` (0.14). Its own note is the reason this is a rule:
+  damping is applied per frame, so a value tuned at 60 fps becomes a longer glide at
+  27 fps. A second rig must convert it to `1 − exp(−dt · k)` rather than copy the
+  number.
+- **The arm snaps in and eases out.** The pull-back in the dev-camera row above is
+  a spring arm. The asymmetry is the rule: when something crosses between the eye
+  and the target, the distance is taken in the same frame and only given back over
+  time. A symmetric approach spends frames inside a neighbour's canopy, which is the
+  one case a player reports as "the camera went inside a plant". (The pull-back
+  exists; the asymmetry is stated here for the first time, so read it as the contract
+  the rig has to meet rather than a description of it.)
+- **Straight down stays level.** `camera_pole_lock_angle` (0.35 rad) keeps the
+  previous screen-up near the poles instead of taking the surface normal; without
+  it, a 180 px sideways drag at the top of the orbit rolled the picture 84°.
+- **The planet is a camera state too.** Local view and the planet view are two
+  framings of the same orbit, reached from the dev panel today
+  (`cam.setPlanetView()`); the orbit caps are per size class, and a move between
+  them settles like any other state rather than cutting.
+- **The eye only leaves the surface on purpose.** The camera may not enter the soil
+  except in Root Sight, and only while that mode holds a cavity
+  (`state-machines-and-invariants.md` INV-RS-14, INV-RS-15). The camera never sees
+  through dirt, so it must not be flown into it: a neighbour's roots are information
+  a player has to be in a mode to read.
+- **Framing a part keeps its junction in view.** Clicking a node frames that node,
+  but a mutation is read at the collar it grew from, so the framing has to hold the
+  parent as well. A close-up of a limb with no joint in frame is a close-up of a
+  texture.
+- **Nothing shakes the camera.** Harm is carried by the damage vignette
+  ([`ui-inventory.md`](./ui-inventory.md)), not by the eye: on a third-person orbit
+  a shake moves the frame the player is aiming in, and the vignette already says
+  "that was you".
+
 ## Not built yet
 
 - **Growth aiming on touch** beyond tap-to-pick: the aim still follows a drag

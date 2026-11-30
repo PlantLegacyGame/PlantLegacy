@@ -33,30 +33,30 @@ scan, run 2026-11-16 against the working tree.
 
 | # | Document | Key | Quoted | Config |
 |---|---|---|---|---|
-| 1 | `docs/tasks/C01.md` | `fps_warning_threshold` | 0.85 | 0.7 |
-| 2 | `docs/tasks/C01.md` | `resolution_floor` | 0.25 | 0.5 |
-| 3 | `docs/tasks/C01.md` | `camera_min_distance` | 10.0 | 1 |
-| 4 | `docs/tasks/C01.md` | `camera_max_distance` | 200.0 | 2000 |
-| 5 | `docs/tasks/C01.md` | `camera_max_polar_angle` | 1.52 | 3.1 |
-| 6 | `docs/tasks/C01.md` | `shadow_map_size` | 2048 | 1024 |
-| 7 | `docs/tasks/T00A.md` | `tile_moisture_base` | 40 | 150 |
-| 8 | `docs/tasks/T00A.md` | `rain_gain_per_s` | 0.5 | 1.5 |
-| 9 | `docs/tasks/T00A.md` | `evaporation_per_s` | 0.1 | 0.025 |
-| 10 | `docs/tasks/T00A.md` | `absorption_per_s` | 0.2 | 2.4 |
-| 11 | `docs/tasks/T00A.md` | `photosynthesis_rate` | 0.1 | 1 |
-| 12 | `docs/tasks/T00A.md` | `diffusion_rate` | 0.01 | 0.03 |
-| 13 | `docs/tasks/T01.md` | `root_growth_speed` | 0.5 | 0.85 |
-| 14 | `docs/tasks/T01.md` | `canopy_growth_speed` | 0.5 | 0.95 |
-| 15 | `docs/tasks/T01.md` | `node_cost_base` | 10 | 20 |
-| 16 | `docs/tasks/T01.md` | *(heading)* `config/plant_world.json` | — | file does not exist |
-| 17 | `docs/tasks/T01.md` | `save_interval_ms` | — | no such key |
-| 18 | `docs/tasks/T01.md` | `event_log_max_entries` | — | no such key |
-| 19 | `docs/tasks/T03.md` | `tick_rate_hz` | — | no such key (moved to `net_proto`) |
-| 20 | `docs/tasks/T03.md` | `offline_damage_multiplier` | — | no such key |
-| 21 | `docs/tasks/T03.md` | `detailed_plant_budget` | 100 | 256 |
-| 22 | `docs/tasks/T03.md` | `per_client_entity_cap` | 200 | 1000 |
-| 23 | `docs/tasks/T03P.md` | `protocol_version` | 1 | 3 |
-| 24 | `docs/tasks/T03P.md` | `max_velocity_units_per_tick` | 0.5 | 5 |
+| 1 | `docs/archive/tasks/C01.md` | `fps_warning_threshold` | 0.85 | 0.7 |
+| 2 | `docs/archive/tasks/C01.md` | `resolution_floor` | 0.25 | 0.5 |
+| 3 | `docs/archive/tasks/C01.md` | `camera_min_distance` | 10.0 | 1 |
+| 4 | `docs/archive/tasks/C01.md` | `camera_max_distance` | 200.0 | 2000 |
+| 5 | `docs/archive/tasks/C01.md` | `camera_max_polar_angle` | 1.52 | 3.1 |
+| 6 | `docs/archive/tasks/C01.md` | `shadow_map_size` | 2048 | 1024 |
+| 7 | `docs/archive/tasks/T00A.md` | `tile_moisture_base` | 40 | 150 |
+| 8 | `docs/archive/tasks/T00A.md` | `rain_gain_per_s` | 0.5 | 1.5 |
+| 9 | `docs/archive/tasks/T00A.md` | `evaporation_per_s` | 0.1 | 0.025 |
+| 10 | `docs/archive/tasks/T00A.md` | `absorption_per_s` | 0.2 | 2.4 |
+| 11 | `docs/archive/tasks/T00A.md` | `photosynthesis_rate` | 0.1 | 1 |
+| 12 | `docs/archive/tasks/T00A.md` | `diffusion_rate` | 0.01 | 0.03 |
+| 13 | `docs/archive/tasks/T01.md` | `root_growth_speed` | 0.5 | 0.85 |
+| 14 | `docs/archive/tasks/T01.md` | `canopy_growth_speed` | 0.5 | 0.95 |
+| 15 | `docs/archive/tasks/T01.md` | `node_cost_base` | 10 | 20 |
+| 16 | `docs/archive/tasks/T01.md` | *(heading)* `config/plant_world.json` | — | file does not exist |
+| 17 | `docs/archive/tasks/T01.md` | `save_interval_ms` | — | no such key |
+| 18 | `docs/archive/tasks/T01.md` | `event_log_max_entries` | — | no such key |
+| 19 | `docs/archive/tasks/T03.md` | `tick_rate_hz` | — | no such key (moved to `net_proto`) |
+| 20 | `docs/archive/tasks/T03.md` | `offline_damage_multiplier` | — | no such key |
+| 21 | `docs/archive/tasks/T03.md` | `detailed_plant_budget` | 100 | 256 |
+| 22 | `docs/archive/tasks/T03.md` | `per_client_entity_cap` | 200 | 1000 |
+| 23 | `docs/archive/tasks/T03P.md` | `protocol_version` | 1 | 3 |
+| 24 | `docs/archive/tasks/T03P.md` | `max_velocity_units_per_tick` | 0.5 | 5 |
 
 By document: C01 6, T00A 6, T01 6, T03 4, T03P 2 — 24. Rows 1-15 and 21-24 are
 one-line edits: make the quoted cell equal the config value. Rows 16-20 need a
@@ -83,7 +83,7 @@ existed. Eleven of the twelve keys under it live in `config/growth.json`
 stub (`values: {}`); neither `save_interval_ms` nor `event_log_max_entries` exists
 anywhere in `config/`. The live keys are `config/world.json`
 `plant_save_interval_s` and `event_log_compaction_threshold`. Re-point the table
-at `config/world.json`, or delete it and let `docs/tasks/T03.md` own persistence
+at `config/world.json`, or delete it and let `docs/archive/tasks/T03.md` own persistence
 timings.
 
 **19-20 — `config/world.json` keys in T03.md.** `tick_rate_hz` was removed in
@@ -97,10 +97,10 @@ Active/Near/Dormant tiers, not a damage multiplier. Delete both rows.
 |---|---|---|---|
 | D-01 | `CONTEXT.md:382` | "`PROTOCOL_VERSION = 2` (v2 adds the T04 mutation messages)" | `PROTOCOL_VERSION = 3`; v2 added `MUTATION_STATE`/`MUTATION_SHED`, v3 adds `MUTATION_LEVEL` and levels in `MUTATION_STATE` |
 | D-02 | `docs/protocol.md:350` | config table row says `protocol_version` default 2 | 3 (and see FIX-04: the key may be removed entirely) |
-| D-03 | `docs/tasks/T03P.md:20`, `:53` | say version 1 | 3 |
+| D-03 | `docs/archive/tasks/T03P.md:20`, `:53` | say version 1 | 3 |
 | D-04 | `docs/decisions.md:213` | records `PROTOCOL_VERSION = 1` for the T03P decision | leave the historical record, append "superseded — the wire is at 3" so the decision log stays honest about when it was true |
 | D-05 | `README.md` Quick start | "To run the checks CI runs: `pnpm verify`" — CI also runs `docs:check` and `build` | either add both to `verify` (FIX-05) or say so |
-| D-06 | `docs/bug-inventory.md` F5 | marked `[ ]` and re-states the old 50 / 0.3 | it is fixed; `docs/tasks/T02.md:51,53` reads 7.0 / 0.45 |
+| D-06 | `docs/bug-inventory.md` F5 | marked `[ ]` and re-states the old 50 / 0.3 | it is fixed; `docs/archive/tasks/T02.md:51,53` reads 7.0 / 0.45 |
 | D-07 | `docs/bug-inventory.md` A6 | marked `[ ]` while its own text and test describe the fix | move to **Fixed** |
 | D-08 | `docs/bug-inventory.md` E4 | claims drought shrinking node radii is a defect | the code does it deliberately (`plantWorld.ts:1855-1863`) and drains canopy before roots; withdraw or restate |
 | D-09 | `tools/docs-check/check.mjs:1-10` | header lists four checks and says "Exit 1 on any failure", but the drift check is a fifth that never fails | after FIX-03, list five and make drift fatal |
