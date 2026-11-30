@@ -1197,6 +1197,17 @@ export interface PlantGeometryMetrics {
    * it only grows while a parent is still animating.
    */
   maxAnchorGap: number;
+  /**
+   * Largest distance between a segment's **shipped** attach point and the point
+   * its parent's segment defines.
+   *
+   * `maxAnchorGap` cannot show a stale lateral attach: a lateral's drawn start is
+   * recomputed from its parent's segment plus a socket inset, so bad attach data
+   * leaves the drawing unchanged and the gap constant at that inset. This is the
+   * measurement of the data itself, which is what a caller checking authorship
+   * of the joint needs.
+   */
+  maxShippedAttachGap: number;
   /** Largest distance between a node's server position and where it is drawn. */
   maxDrawnOffset: number;
   /** Largest angle between a segment and its parent segment, in degrees. */
@@ -1220,9 +1231,24 @@ export interface PlantGeometryMetrics {
  * Measure a plant with the renderer's own placement and radius rules.
  *
  * Plant Lab uses this instead of a hand-copied model, so the numbers describe
- * what the real mesh pass would draw. Run it on any `PlantNodeData[]`.
+ * what the real mesh pass would draw. Run it on any `PlantNodeData[]`, and pass
+ * `include` to measure one kind of joint: the lab asks for laterals only, because
+ * a whole-plant anchor gap carries a seed-coat baseline that could hide their
+ * drift.
  */
-export function measureDrawnPlant(nodes: PlantNodeData[]): PlantGeometryMetrics {
+export interface DrawnPlantMeasureOptions {
+  /**
+   * Measure only the segments this accepts. The walk still descends through
+   * every node, so an included child of an excluded parent is measured against
+   * that parent's own frame; an excluded segment simply adds nothing.
+   */
+  include?: (node: PlantNodeData, parent: PlantNodeData) => boolean;
+}
+
+export function measureDrawnPlant(
+  nodes: PlantNodeData[],
+  options: DrawnPlantMeasureOptions = {},
+): PlantGeometryMetrics {
   const byId = new Map<string, PlantNodeData>();
   for (const node of nodes) byId.set(node.id, node);
 
@@ -1238,6 +1264,7 @@ export function measureDrawnPlant(nodes: PlantNodeData[]): PlantGeometryMetrics 
     nodeCount: nodes.length,
     segmentCount: 0,
     maxAnchorGap: 0,
+    maxShippedAttachGap: 0,
     maxDrawnOffset: 0,
     maxAngleDiscontinuityDeg: 0,
     maxRadiusRatio: 0,
@@ -1258,71 +1285,90 @@ export function measureDrawnPlant(nodes: PlantNodeData[]): PlantGeometryMetrics 
         parentFrame?.animated,
         parentFrame?.startRadius,
       );
-      metrics.segmentCount += 1;
-      const expectedStart = nodeAttachmentPoint(
-        {
-          x: parent.position.x,
-          y: parent.position.y,
-          z: parent.position.z,
-          nodeType: parent.nodeType,
-          radius: parent.radius,
-          biomass: parent.biomass,
-          segmentStart:
-            parent.parentAttachX !== undefined &&
-            parent.parentAttachY !== undefined &&
-            parent.parentAttachZ !== undefined
-              ? {
-                  x: parent.parentAttachX,
-                  y: parent.parentAttachY,
-                  z: parent.parentAttachZ,
-                }
-              : undefined,
-        },
-        frame.target.clone().sub(parent.position),
-        node.attachFraction ?? 1,
-      );
-      metrics.maxAnchorGap = Math.max(
-        metrics.maxAnchorGap,
-        frame.start.distanceTo(
-          new THREE.Vector3(expectedStart.x, expectedStart.y, expectedStart.z),
-        ),
-      );
-      metrics.maxDrawnOffset = Math.max(
-        metrics.maxDrawnOffset,
-        frame.target.distanceTo(node.position),
-      );
+      const measured = options.include ? options.include(node, parent) : true;
 
-      const drawn = resolveDrawnRadius(node.nodeType, node.radius, node.biomass);
-      if (drawn > 1e-5) {
-        metrics.maxJointToShankRatio = Math.max(
-          metrics.maxJointToShankRatio,
-          frame.startRadius / drawn,
+      if (measured) {
+        metrics.segmentCount += 1;
+        const expectedStart = nodeAttachmentPoint(
+          {
+            x: parent.position.x,
+            y: parent.position.y,
+            z: parent.position.z,
+            nodeType: parent.nodeType,
+            radius: parent.radius,
+            biomass: parent.biomass,
+            segmentStart:
+              parent.parentAttachX !== undefined &&
+              parent.parentAttachY !== undefined &&
+              parent.parentAttachZ !== undefined
+                ? {
+                    x: parent.parentAttachX,
+                    y: parent.parentAttachY,
+                    z: parent.parentAttachZ,
+                  }
+                : undefined,
+          },
+          frame.target.clone().sub(parent.position),
+          node.attachFraction ?? 1,
         );
-      }
-      const reference = nodeRenderRadius(node.nodeType, node.biomass);
-      if (reference > 0) {
-        metrics.maxRadiusRatio = Math.max(metrics.maxRadiusRatio, drawn / reference);
-      }
-      metrics.drawnRadiusRange[0] = Math.min(metrics.drawnRadiusRange[0], drawn);
-      metrics.drawnRadiusRange[1] = Math.max(metrics.drawnRadiusRange[1], drawn);
-
-      // Angle to the parent segment, when both have a real direction.
-      if (parentFrame) {
-        const parentDir = parentFrame.target.clone().sub(parentFrame.start);
-        const childDir = frame.target.clone().sub(frame.start);
-        if (parentDir.lengthSq() > 1e-8 && childDir.lengthSq() > 1e-8) {
-          const dot = THREE.MathUtils.clamp(parentDir.normalize().dot(childDir.normalize()), -1, 1);
-          metrics.maxAngleDiscontinuityDeg = Math.max(
-            metrics.maxAngleDiscontinuityDeg,
-            (Math.acos(dot) * 180) / Math.PI,
+        metrics.maxAnchorGap = Math.max(
+          metrics.maxAnchorGap,
+          frame.start.distanceTo(
+            new THREE.Vector3(expectedStart.x, expectedStart.y, expectedStart.z),
+          ),
+        );
+        if (
+          node.parentAttachX !== undefined &&
+          node.parentAttachY !== undefined &&
+          node.parentAttachZ !== undefined
+        ) {
+          metrics.maxShippedAttachGap = Math.max(
+            metrics.maxShippedAttachGap,
+            Math.hypot(
+              node.parentAttachX - expectedStart.x,
+              node.parentAttachY - expectedStart.y,
+              node.parentAttachZ - expectedStart.z,
+            ),
           );
+        }
+        metrics.maxDrawnOffset = Math.max(
+          metrics.maxDrawnOffset,
+          frame.target.distanceTo(node.position),
+        );
+
+        const drawn = resolveDrawnRadius(node.nodeType, node.radius, node.biomass);
+        if (drawn > 1e-5) {
+          metrics.maxJointToShankRatio = Math.max(
+            metrics.maxJointToShankRatio,
+            frame.startRadius / drawn,
+          );
+        }
+        const reference = nodeRenderRadius(node.nodeType, node.biomass);
+        if (reference > 0) {
+          metrics.maxRadiusRatio = Math.max(metrics.maxRadiusRatio, drawn / reference);
+        }
+        metrics.drawnRadiusRange[0] = Math.min(metrics.drawnRadiusRange[0], drawn);
+        metrics.drawnRadiusRange[1] = Math.max(metrics.drawnRadiusRange[1], drawn);
+
+        // Angle to the parent segment, when both have a real direction.
+        if (parentFrame) {
+          const parentDir = parentFrame.target.clone().sub(parentFrame.start);
+          const childDir = frame.target.clone().sub(frame.start);
+          if (parentDir.lengthSq() > 1e-8 && childDir.lengthSq() > 1e-8) {
+            const dot = THREE.MathUtils.clamp(
+              parentDir.normalize().dot(childDir.normalize()),
+              -1,
+              1,
+            );
+            metrics.maxAngleDiscontinuityDeg = Math.max(
+              metrics.maxAngleDiscontinuityDeg,
+              (Math.acos(dot) * 180) / Math.PI,
+            );
+          }
         }
       }
 
-      // The chord angle above is a real fork angle, not a defect. What must be
-      // continuous is the **drawn** tangent: the direction the curve leaves its
-      // start, which is `control - start`. Compare it with the direction the
-      // parent's curve arrives, which is `end - control`.
+      // Recorded for excluded segments too: their children compare against it.
       const parentCurve = parentFrame ? drawnCurves.get(parent.id) : undefined;
       const control = segmentControlPoint(
         node,
@@ -1333,15 +1379,18 @@ export function measureDrawnPlant(nodes: PlantNodeData[]): PlantGeometryMetrics 
           : undefined,
       );
       drawnCurves.set(node.id, { start: frame.start.clone(), control });
-      const outgoing = control.clone().sub(frame.start);
-      const incoming =
-        parentCurve && parentFrame ? parentFrame.target.clone().sub(parentCurve.control) : null;
-      if (incoming && incoming.lengthSq() > 1e-8 && outgoing.lengthSq() > 1e-8) {
-        const dot = THREE.MathUtils.clamp(incoming.normalize().dot(outgoing.normalize()), -1, 1);
-        metrics.maxTangentKinkDeg = Math.max(
-          metrics.maxTangentKinkDeg,
-          (Math.acos(dot) * 180) / Math.PI,
-        );
+
+      if (measured) {
+        const outgoing = control.clone().sub(frame.start);
+        const incoming =
+          parentCurve && parentFrame ? parentFrame.target.clone().sub(parentCurve.control) : null;
+        if (incoming && incoming.lengthSq() > 1e-8 && outgoing.lengthSq() > 1e-8) {
+          const dot = THREE.MathUtils.clamp(incoming.normalize().dot(outgoing.normalize()), -1, 1);
+          metrics.maxTangentKinkDeg = Math.max(
+            metrics.maxTangentKinkDeg,
+            (Math.acos(dot) * 180) / Math.PI,
+          );
+        }
       }
 
       walk(node, frame);

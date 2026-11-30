@@ -40,6 +40,7 @@ import {
   type MutationVisualStyle,
 } from './renderers/plant/mutations.ts';
 import type { PlantNodeData } from './renderers/plant/plantNodeData.ts';
+import { measureDrawnPlant } from './renderers/webgpu/PlantMeshBuilder.ts';
 
 // ---------- scene ----------
 const scene = new THREE.Scene();
@@ -311,36 +312,24 @@ async function main(): Promise<void> {
   // exactly `branchFraction` along its parent's own segment, so laterals are
   // measured on their own against the shared rule the server ships.
   const allNodes = [...plain, ...mutant];
+  const isBud = (node: PlantNodeData, parent: PlantNodeData): boolean =>
+    node.attachFraction !== undefined &&
+    node.attachFraction < 1 &&
+    (parent.nodeType ?? '').toLowerCase() !== 'seed';
+
   const budReport = (): { buds: number; gap: number; fractionError: number } => {
-    const byId = new Map(allNodes.map((node) => [node.id, node]));
-    let buds = 0;
-    let gap = 0;
+    const metrics = measureDrawnPlant(allNodes, { include: isBud });
     let fractionError = 0;
     for (const node of allNodes) {
       const fraction = node.attachFraction;
       if (fraction === undefined || fraction >= 1) continue;
-      const parent = node.parentId ? byId.get(node.parentId) : undefined;
-      if (!parent || parent.nodeType === 'seed') continue;
-      buds += 1;
       fractionError = Math.max(fractionError, Math.abs(fraction - branchFraction));
-      // Deliberately not `attachPoint`: the guard has to resolve the rule on its
-      // own, or a new offset in the builder would move both readings together.
-      const expected = nodeAttachmentPoint(
-        attachmentPart(parent),
-        // Ignored for a non-seed parent: the fraction walks its own segment.
-        { x: 0, y: 1, z: 0 },
-        fraction,
-      );
-      gap = Math.max(
-        gap,
-        Math.hypot(
-          expected.x - (node.parentAttachX ?? expected.x),
-          expected.y - (node.parentAttachY ?? expected.y),
-          expected.z - (node.parentAttachZ ?? expected.z),
-        ),
-      );
     }
-    return { buds, gap, fractionError };
+    // `maxAnchorGap` is the drawn start against the rule, and a lateral's drawn
+    // start is recomputed from its parent's segment, so it reports the socket
+    // inset no matter what the data says. The shipped attach is what this guard
+    // is about.
+    return { buds: metrics.segmentCount, gap: metrics.maxShippedAttachGap, fractionError };
   };
   const report = budReport();
   const gapText =
