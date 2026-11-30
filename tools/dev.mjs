@@ -85,21 +85,22 @@ function isPortInUse(port) {
  * its response, so the exit has nothing to interrupt.
  */
 function probeHttp(url, timeoutMs = 1500) {
+  // A Promise settles once, so every branch may resolve freely: an event that
+  // fires after the answer changes nothing.
   return new Promise((resolveStatus) => {
-    let settled = false;
-    const settle = (status) => {
-      if (settled) return;
-      settled = true;
-      resolveStatus(status);
-    };
     const request = http.get(url, { agent: false, timeout: timeoutMs }, (response) => {
       // Drain the body: the socket only closes once the response ends.
       response.resume();
-      response.on('end', () => settle(response.statusCode ?? null));
-      response.on('error', () => settle(null));
+      response.on('end', () => resolveStatus(response.statusCode ?? null));
+      response.on('error', () => resolveStatus(null));
     });
-    request.on('timeout', () => request.destroy());
-    request.on('error', () => settle(null));
+    // The `timeout` option only arms the socket timer; aborting is ours. Settle
+    // here instead of trusting `destroy()` to surface an error event.
+    request.on('timeout', () => {
+      request.destroy();
+      resolveStatus(null);
+    });
+    request.on('error', () => resolveStatus(null));
   });
 }
 
