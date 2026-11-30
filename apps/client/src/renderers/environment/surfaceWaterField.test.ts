@@ -38,6 +38,24 @@ test('the texture carries the water surface above the ground it covers', () => {
   assert.ok((data[index + 1] ?? 0) > 0);
 });
 
+test('a lake the terrain already holds is drawn and does not drain away', () => {
+  const field = createSurfaceWaterField({ cells: 24, extentM: 12, dampHaloCells: 0 });
+  field.setTerrainSampler(bowl);
+  field.setLakeSurfaceSampler((x, z) => (x * x + z * z < 9 ? 0.2 : Number.NaN));
+  field.update(STEP, 0, 0, 0);
+  const depth = field.depthAt(0.5, 0.5);
+  assert.ok(Math.abs(depth - 0.4) < 1e-4, `the basin starts full (got ${depth})`);
+  assert.ok(field.volumeM3() > 0);
+
+  const data = field.texture.image.data as Float32Array;
+  const index = (12 * field.cells + 12) * 4;
+  assert.ok(Math.abs((data[index] ?? 0) - 0.2) < 1e-5);
+  assert.ok((data[index + 2] ?? 0) > 0.3);
+
+  for (let i = 0; i < 400; i += 1) field.update(STEP, 0, 0, 0);
+  assert.ok(Math.abs(field.depthAt(0.5, 0.5) - 0.4) < 1e-4, 'clear weather does not empty a lake');
+});
+
 test('snow settles where it falls instead of running downhill', () => {
   const field = createSurfaceWaterField({ cells: 24, extentM: 12, dampHaloCells: 0 });
   field.setTerrainSampler(bowl);

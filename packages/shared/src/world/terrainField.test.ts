@@ -8,6 +8,7 @@ import {
   terrainHeightAt,
   terrainMaterialAt,
   terrainNormalAt,
+  terrainReliefAt,
   terrainRimScale,
   terrainSlopeAt,
   terrainUnitAt,
@@ -173,6 +174,28 @@ describe('river surveyed from the terrain', () => {
       }
     }
     assert.ok(shallowest > 0.3, `channel pinches to ${shallowest.toFixed(3)} m deep`);
+  });
+
+  it('surveys lake basins on the relief before the channel is cut', () => {
+    const path = riverPath(river);
+    assert.ok(path);
+    const station = path.stations[Math.floor(path.stations.length / 2)];
+    assert.ok(
+      terrainReliefAt(river, station.x, station.z) >
+        terrainHeightAt(river, station.x, station.z) + 0.1,
+      'the lake survey sees the channel as a hole',
+    );
+    const dry = { ...river, riverEnabled: false };
+    for (const [x, z] of [
+      [0, 0],
+      [40, -20],
+      [-90, 65],
+    ]) {
+      assert.equal(
+        terrainReliefAt(dry, x as number, z as number),
+        terrainHeightAt(dry, x as number, z as number),
+      );
+    }
   });
 
   it('runs downhill: the route drops from head to outlet', () => {

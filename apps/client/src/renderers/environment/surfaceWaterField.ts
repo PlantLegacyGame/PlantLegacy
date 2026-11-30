@@ -120,6 +120,15 @@ export interface SurfaceWaterField {
   readonly revision: number;
   /** Terrain the field is solved against, or null for a flat test world. */
   setTerrainSampler(sample: ((x: number, z: number) => number) | null): void;
+  /**
+   * Water surface height the terrain already holds, in metres, or NaN for dry.
+   *
+   * This is the lake survey's surface (see lakeField.ts). A lake is a level, not
+   * a depth per cell: storing a depth would make its surface follow every carved
+   * channel it crosses. It is drawn but not routed - the basin is already at its
+   * spill level - and rain still adds depth on top.
+   */
+  setLakeSurfaceSampler(sample: ((x: number, z: number) => number) | null): void;
   /** Fall this many metres of rain over the whole field. */
   addRain(depthM: number): void;
   setMode(mode: SurfaceWaterMode): void;
@@ -155,6 +164,9 @@ export function createSurfaceWaterField(
 
   const heights = new Float32Array(count);
   const damp = new Float32Array(count);
+  /** Lakes the terrain already holds, from the shared basin survey. */
+  const baseSurface = new Float32Array(count).fill(Number.NaN);
+  const baseDepth = new Float32Array(count);
   const grid = new SurfaceWaterGrid(heights, cells, cells, cellSizeM);
 
   // The cave river: the same solver on a bed two metres under this one, capped
@@ -196,6 +208,7 @@ export function createSurfaceWaterField(
   caveTexture.needsUpdate = true;
 
   let sampler: ((x: number, z: number) => number) | null = null;
+  let baseSampler: ((x: number, z: number) => number) | null = null;
   let originX = Number.NaN;
   let originZ = Number.NaN;
   let mode: SurfaceWaterMode = 'rain';
@@ -230,6 +243,9 @@ export function createSurfaceWaterField(
         const i = z * cells + x;
         const ground = sampler ? sampler(wx, wz) : 0;
         heights[i] = ground;
+        const surface = baseSampler ? baseSampler(wx, wz) : Number.NaN;
+        baseSurface[i] = surface;
+        baseDepth[i] = Number.isFinite(surface) ? Math.max(0, surface - ground) : 0;
         caveHeights[i] = ground - opts.undergroundDepthM;
         caveRoof[i] = ground - opts.undergroundRoofM;
         springMask[i] = isSpring(wx, wz) ? 1 : 0;
@@ -281,15 +297,25 @@ export function createSurfaceWaterField(
         }
       }
     }
+    // The base water is world-stationary, so a move does not carry it: it is
+    // re-sampled, and the texture has to show it even when no rain is falling.
+    packTexture();
   };
 
   const packTexture = (): void => {
     let wet = false;
     for (let i = 0; i < count; i += 1) {
-      const depth = grid.depth[i] ?? 0;
-      if (depth > 1e-6) wet = true;
-      data[i * 4 + 0] = (heights[i] ?? 0) + depth;
-      data[i * 4 + 1] = damp[i] ?? 0;
+      const solved = grid.depth[i] ?? 0;
+      const base = baseDepth[i] ?? 0;
+      // Lakes are part of the surface, but they do not keep the solver awake:
+      // `wet` is the rain the solver has to route, not water that is already in
+      // equilibrium.
+      if (solved > 1e-6) wet = true;
+      const depth = Math.max(solved, base);
+      const solvedSurface = (heights[i] ?? 0) + solved;
+      data[i * 4 + 0] =
+        base > 0 ? Math.max(solvedSurface, baseSurface[i] ?? solvedSurface) : solvedSurface;
+      data[i * 4 + 1] = base > 0 ? Math.max(damp[i] ?? 0, 0.8) : (damp[i] ?? 0);
       data[i * 4 + 2] = depth;
     }
     hasWater = wet;
@@ -339,6 +365,13 @@ export function createSurfaceWaterField(
         packTexture();
       }
     },
+    setLakeSurfaceSampler(sample) {
+      baseSampler = sample;
+      if (Number.isFinite(originX)) {
+        sampleHeights();
+        packTexture();
+      }
+    },
     addRain(depthM) {
       if (!(depthM > 0)) return;
       grid.addRain(depthM, { maxDepthM: opts.maxDepthM });
@@ -348,16 +381,25 @@ export function createSurfaceWaterField(
       mode = next;
     },
     volumeM3() {
-      return grid.totalVolumeM3();
+      let total = grid.totalVolumeM3();
+      const cellArea = cellSizeM * cellSizeM;
+      for (let i = 0; i < count; i += 1) total += (baseDepth[i] ?? 0) * cellArea;
+      return total;
     },
     depthAt(worldX: number, worldZ: number) {
       // The grid's own lookup is centred on its origin; this field's origin is
       // its lower-left corner, so the centre is half a side away.
-      return grid.depthAt(worldX, worldZ, originX + extentM, originZ + extentM);
+      const solved = grid.depthAt(worldX, worldZ, originX + extentM, originZ + extentM);
+      const x = Math.floor((worldX - originX) / cellSizeM);
+      const z = Math.floor((worldZ - originZ) / cellSizeM);
+      if (x < 0 || z < 0 || x >= cells || z >= cells) return solved;
+      return Math.max(solved, baseDepth[z * cells + x] ?? 0);
     },
     coverage() {
       let total = 0;
-      for (let i = 0; i < count; i += 1) total += grid.depth[i] ?? 0;
+      for (let i = 0; i < count; i += 1) {
+        total += Math.max(grid.depth[i] ?? 0, baseDepth[i] ?? 0);
+      }
       return Math.min(1, total / count / Math.max(0.01, opts.maxDepthM));
     },
     mode() {

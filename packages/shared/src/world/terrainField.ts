@@ -742,6 +742,19 @@ function carvedHeightAt(
 }
 
 /**
+ * Relief before the river is cut into it.
+ *
+ * Lake basins have to be surveyed on this surface: a channel is an open drain,
+ * and treating its cut as a closed hollow floods the whole valley up to the
+ * first spill. The water then samples the carved ground as usual, so a channel
+ * crossing a lake still carries the lake's level.
+ */
+export function terrainReliefAt(params: TerrainFieldParams, x: number, z: number): number {
+  if (!(params.amplitudeM > 0)) return 0;
+  return Math.max(0, reliefAt(params, x, z));
+}
+
+/**
  * Height above the base surface in metres.
  *
  * The river channel is the only thing that cuts below the surrounding relief,

@@ -16,6 +16,7 @@
 
 import {
   buildCrustChunkMesh,
+  buildLakeField,
   type CrustChunkCoord,
   type CrustChunkMesh,
   crustChunkCoordsAround,
@@ -23,6 +24,7 @@ import {
   crustChunkSizeM,
   riverPath,
   type TerrainVolumeParams,
+  terrainReliefAt,
 } from '@plant-legacy/shared/world';
 import * as THREE from 'three';
 import type { RenderConfig } from '../config/clientConfig.js';
@@ -125,6 +127,7 @@ import {
   createPlayDiskSurfaceUpdate,
   createSurfaceRing,
   createSurfaceRingUpdate,
+  farFieldRelief,
   HORIZON_RING_OUTER_M,
   planetSurfaceY,
   planetTerrainY,
@@ -927,6 +930,22 @@ export class EnvironmentRenderer {
     this.surfaceWater.setTerrainSampler((x, z) =>
       planetTerrainY(this.planetRadiusM, x, z, getTerrainParams()),
     );
+    // 4a. Basins the terrain already closes hold water before it rains. The
+    // survey is the same priority flood the river uses, so the lakes sit in the
+    // hollows the drainage defines instead of being placed by hand.
+    const terrainParams = getTerrainParams();
+    // The same ground the water is drawn against, minus the river cut: a channel
+    // is a drain, and a lake surveyed through one would flood its whole valley.
+    const groundWithoutRiver = (x: number, z: number): number =>
+      planetSurfaceY(this.planetRadiusM, x, z) +
+      TERRAIN_SKIN_M +
+      terrainReliefAt(terrainParams, x, z) +
+      farFieldRelief(x, z, terrainParams);
+    const lakes = buildLakeField(groundWithoutRiver, {
+      radiusM: config.terrainRadius + 24,
+      cellM: 4,
+    });
+    this.surfaceWater.setLakeSurfaceSampler((x, z) => lakes.surfaceAt(x, z));
     // 4b. The same field as a surface. The soil shader can paint water into the
     // ground, but a tint has no top: this mesh is the water's level in geometry,
     // so the pool has a surface that reflects the sky and a shoreline that ends
