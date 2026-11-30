@@ -51,12 +51,7 @@ export {
   planetCurveDrop,
   wrapLongitude,
 } from './geodetic.ts';
-export {
-  buildLakeField,
-  DEFAULT_LAKE_FIELD,
-  type LakeField,
-  type LakeFieldOptions,
-} from './lakeField.ts';
+export { buildLakeField, type LakeField, type LakeFieldOptions } from './lakeField.ts';
 export {
   angleOfReposeRad,
   bulkDensityKgM3,

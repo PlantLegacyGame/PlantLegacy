@@ -56,6 +56,34 @@ test('a lake the terrain already holds is drawn and does not drain away', () => 
   assert.ok(Math.abs(field.depthAt(0.5, 0.5) - 0.4) < 1e-4, 'clear weather does not empty a lake');
 });
 
+test('a lake holds one level across a carved channel', () => {
+  // The bed is a basin with a deep strip cut through it. The lake surface is a
+  // fixed level, as the basin survey supplies it; if the field stored a depth
+  // per cell instead, the surface would follow the cut down and the lake would
+  // have a trench in it.
+  const bed = (x: number, z: number): number =>
+    (x * x + z * z < 36 ? -1 : 0.5) - (Math.abs(x) < 1 ? 1.5 : 0);
+  const lakeLevel = (x: number, z: number): number => (x * x + z * z < 36 ? 0.5 : Number.NaN);
+  const field = createSurfaceWaterField({ cells: 24, extentM: 12, dampHaloCells: 0 });
+  field.setTerrainSampler(bed);
+  field.setLakeSurfaceSampler(lakeLevel);
+  field.update(STEP, 0, 0, 0);
+
+  const data = field.texture.image.data as Float32Array;
+  const cell = (worldX: number, worldZ: number): number =>
+    (Math.floor((worldZ - field.originZ) / field.cellSizeM) * field.cells +
+      Math.floor((worldX - field.originX) / field.cellSizeM)) *
+    4;
+  const channel = cell(0.5, 0.5);
+  const bank = cell(4.5, 0.5);
+  assert.ok(
+    Math.abs((data[channel] ?? 0) - 0.5) < 1e-5,
+    'the channel surface stays at the lake level',
+  );
+  assert.ok(Math.abs((data[bank] ?? 0) - 0.5) < 1e-5, 'the bank surface is the same level');
+  assert.ok((data[channel + 2] ?? 0) > (data[bank + 2] ?? 0), 'the channel is deeper');
+});
+
 test('snow settles where it falls instead of running downhill', () => {
   const field = createSurfaceWaterField({ cells: 24, extentM: 12, dampHaloCells: 0 });
   field.setTerrainSampler(bowl);

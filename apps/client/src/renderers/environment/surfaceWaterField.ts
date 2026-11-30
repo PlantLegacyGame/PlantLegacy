@@ -166,7 +166,6 @@ export function createSurfaceWaterField(
   const damp = new Float32Array(count);
   /** Lakes the terrain already holds, from the shared basin survey. */
   const baseSurface = new Float32Array(count).fill(Number.NaN);
-  const baseDepth = new Float32Array(count);
   const grid = new SurfaceWaterGrid(heights, cells, cells, cellSizeM);
 
   // The cave river: the same solver on a bed two metres under this one, capped
@@ -234,6 +233,13 @@ export function createSurfaceWaterField(
     return v > 1.12;
   };
 
+  /** Depth of the fixed lake surface above this cell's ground, or 0. */
+  const baseDepthAt = (index: number): number => {
+    const surface = baseSurface[index];
+    if (surface === undefined || !Number.isFinite(surface)) return 0;
+    return Math.max(0, surface - (heights[index] ?? 0));
+  };
+
   /** Sample the terrain under every cell, and the cave bed under that. */
   const sampleHeights = (): void => {
     for (let z = 0; z < cells; z += 1) {
@@ -243,9 +249,7 @@ export function createSurfaceWaterField(
         const i = z * cells + x;
         const ground = sampler ? sampler(wx, wz) : 0;
         heights[i] = ground;
-        const surface = baseSampler ? baseSampler(wx, wz) : Number.NaN;
-        baseSurface[i] = surface;
-        baseDepth[i] = Number.isFinite(surface) ? Math.max(0, surface - ground) : 0;
+        baseSurface[i] = baseSampler ? baseSampler(wx, wz) : Number.NaN;
         caveHeights[i] = ground - opts.undergroundDepthM;
         caveRoof[i] = ground - opts.undergroundRoofM;
         springMask[i] = isSpring(wx, wz) ? 1 : 0;
@@ -306,7 +310,7 @@ export function createSurfaceWaterField(
     let wet = false;
     for (let i = 0; i < count; i += 1) {
       const solved = grid.depth[i] ?? 0;
-      const base = baseDepth[i] ?? 0;
+      const base = baseDepthAt(i);
       // Lakes are part of the surface, but they do not keep the solver awake:
       // `wet` is the rain the solver has to route, not water that is already in
       // equilibrium.
@@ -383,7 +387,7 @@ export function createSurfaceWaterField(
     volumeM3() {
       let total = grid.totalVolumeM3();
       const cellArea = cellSizeM * cellSizeM;
-      for (let i = 0; i < count; i += 1) total += (baseDepth[i] ?? 0) * cellArea;
+      for (let i = 0; i < count; i += 1) total += baseDepthAt(i) * cellArea;
       return total;
     },
     depthAt(worldX: number, worldZ: number) {
@@ -393,12 +397,12 @@ export function createSurfaceWaterField(
       const x = Math.floor((worldX - originX) / cellSizeM);
       const z = Math.floor((worldZ - originZ) / cellSizeM);
       if (x < 0 || z < 0 || x >= cells || z >= cells) return solved;
-      return Math.max(solved, baseDepth[z * cells + x] ?? 0);
+      return Math.max(solved, baseDepthAt(z * cells + x));
     },
     coverage() {
       let total = 0;
       for (let i = 0; i < count; i += 1) {
-        total += Math.max(grid.depth[i] ?? 0, baseDepth[i] ?? 0);
+        total += Math.max(grid.depth[i] ?? 0, baseDepthAt(i));
       }
       return Math.min(1, total / count / Math.max(0.01, opts.maxDepthM));
     },

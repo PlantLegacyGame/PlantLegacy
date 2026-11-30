@@ -3,9 +3,9 @@
  *
  * The server and the client must agree on where the surface is, or roots grow
  * through hills and plants stand in the air. This module is the single source
- * of that answer. It is pure and imports nothing (no THREE, no DOM), so the
- * server can call it inside the simulation tick and the client can call it per
- * vertex.
+ * of that answer. It is pure and imports no runtime packages (no THREE, no DOM),
+ * so the server can call it inside the simulation tick and the client can call
+ * it per vertex.
  *
  * Coordinates are the simulation's pole-local metres: x/z measured across the
  * surface from the planet's pole, y measured from the tangent plane there. The
@@ -17,6 +17,8 @@
  * guaranteed to be bit-identical across JavaScript engines, and the client and
  * server build separate mesh/height arrays from this function.
  */
+
+import { priorityFlood } from './priorityFlood.ts';
 
 /** All terrain tunables. Values come from `config/terrain.json`. */
 export interface TerrainFieldParams {
@@ -388,79 +390,12 @@ function buildRiverPath(params: TerrainFieldParams): RiverPath | null {
     }
   }
 
+  // Fill every hollow to its spill level first, so the accumulation below is a
+  // real drainage tree instead of the river ending in the first basin.
+  const { filled, downstream } = priorityFlood(heights, nx, nz, { spillEpsilonM: 1e-4 });
+
   const neighbourX = [-1, 0, 1, -1, 1, -1, 0, 1];
   const neighbourZ = [-1, -1, -1, 0, 0, 1, 1, 1];
-
-  // Priority-Flood: a noise field is full of closed hollows, and every one of
-  // them swallows the flow, which leaves the "river" ending in the first basin.
-  // Filling each hollow up to its spill level first makes every cell drain to
-  // the edge of the corridor, so the accumulation below is a real drainage tree.
-  const filled = new Float32Array(count);
-  const downstream = new Int32Array(count).fill(-1);
-  const visited = new Uint8Array(count);
-  const heapCells: number[] = [];
-  const heapKeys: number[] = [];
-  const heapPush = (cell: number, key: number): void => {
-    heapCells.push(cell);
-    heapKeys.push(key);
-    let child = heapCells.length - 1;
-    while (child > 0) {
-      const parent = (child - 1) >> 1;
-      if (heapKeys[parent] <= heapKeys[child]) break;
-      [heapKeys[parent], heapKeys[child]] = [heapKeys[child], heapKeys[parent]];
-      [heapCells[parent], heapCells[child]] = [heapCells[child], heapCells[parent]];
-      child = parent;
-    }
-  };
-  const heapPop = (): number => {
-    const top = heapCells[0];
-    const lastCell = heapCells.pop() as number;
-    const lastKey = heapKeys.pop() as number;
-    if (heapCells.length > 0) {
-      heapCells[0] = lastCell;
-      heapKeys[0] = lastKey;
-      let parent = 0;
-      for (;;) {
-        const left = parent * 2 + 1;
-        const right = left + 1;
-        let smallest = parent;
-        if (left < heapCells.length && heapKeys[left] < heapKeys[smallest]) smallest = left;
-        if (right < heapCells.length && heapKeys[right] < heapKeys[smallest]) smallest = right;
-        if (smallest === parent) break;
-        [heapKeys[parent], heapKeys[smallest]] = [heapKeys[smallest], heapKeys[parent]];
-        [heapCells[parent], heapCells[smallest]] = [heapCells[smallest], heapCells[parent]];
-        parent = smallest;
-      }
-    }
-    return top;
-  };
-
-  for (let j = 0; j < nz; j += 1) {
-    for (let i = 0; i < nx; i += 1) {
-      if (i > 0 && j > 0 && i < nx - 1 && j < nz - 1) continue;
-      const k = j * nx + i;
-      visited[k] = 1;
-      filled[k] = heights[k];
-      heapPush(k, filled[k]);
-    }
-  }
-  const spillEpsilon = 1e-4;
-  while (heapCells.length > 0) {
-    const current = heapPop();
-    const i = current % nx;
-    const j = Math.floor(current / nx);
-    for (let n = 0; n < 8; n += 1) {
-      const ii = i + neighbourX[n];
-      const jj = j + neighbourZ[n];
-      if (ii < 0 || jj < 0 || ii >= nx || jj >= nz) continue;
-      const next = jj * nx + ii;
-      if (visited[next]) continue;
-      visited[next] = 1;
-      filled[next] = Math.max(heights[next], filled[current] + spillEpsilon);
-      downstream[next] = current;
-      heapPush(next, filled[next]);
-    }
-  }
 
   // Accumulate downstream: every cell contributes to the one it drains into.
   const order = Array.from({ length: count }, (_, k) => k).sort((a, b) => filled[b] - filled[a]);
@@ -764,7 +699,7 @@ export function terrainReliefAt(params: TerrainFieldParams, x: number, z: number
  */
 export function terrainHeightAt(params: TerrainFieldParams, x: number, z: number): number {
   if (!(params.amplitudeM > 0)) return 0;
-  const relief = terrainUnitAt(params, x, z) * params.amplitudeM * terrainRimScale(params, x, z);
+  const relief = reliefAt(params, x, z);
   const channel = riverChannelAt(params, x, z);
   if (!channel) return Math.max(0, relief);
   const path = riverPath(params);
