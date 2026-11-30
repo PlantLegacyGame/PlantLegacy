@@ -13,7 +13,7 @@ Two bodies stand side by side: the **left** is neutral, the **right** carries th
 pnpm dev      # server on 8080, Vite on 4173
 ```
 
-then open `http://127.0.0.1:4173/plant-lab.html` (4173 is `apps/client/vite.config.ts`).
+then open `http://127.0.0.1:4173/plant-lab.html` (4173 is `apps/client/vite.config.ts`). `pnpm dev` prints that URL as `dev: Plant Lab: …` when it starts a stack and when it reuses one that is already running.
 
 The page fetches everything that decides appearance from the server, on every load: `/config/growth`, `/config/palette`, `/config/mutation_visuals`, `/config/mutations`. With no server on 8080 it loads the scene but draws nothing useful, so check the server before blaming the renderer.
 

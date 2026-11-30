@@ -17,12 +17,17 @@
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
+import http from 'node:http';
 import net from 'node:net';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(join(dirname(fileURLToPath(import.meta.url)), '..'));
 const CLIENT_PORT = 4173;
+// A dev page beside the game, and the only way to see the shipping mesh
+// renderer one mutation at a time. It has no importer, so it is invisible in
+// the app; printing it here is how it gets found (docs/plant-lab.md).
+const PLANT_LAB_URL = `http://localhost:${CLIENT_PORT}/plant-lab.html`;
 
 // PORT=0 is treated as unset by the server (it cannot bind a zero port for a
 // fixed client URL), so the port the server will actually use is what matters.
@@ -71,18 +76,31 @@ function isPortInUse(port) {
  * Used to tell "a stack is already up" from "something unrelated owns the
  * port". A busy port used to be reported as an error even when the thing on it
  * was this very project, already running.
+ *
+ * `node:http` with `agent: false`, not `fetch`: undici keeps its sockets in a
+ * keep-alive pool, and this process exits as soon as the answer is in, which
+ * tore a closing socket down and tripped a libuv assertion on Windows
+ * (`UV_HANDLE_CLOSING`) - `pnpm dev` then reported exit 127 after correctly
+ * deciding to reuse the running stack. A fresh connection per probe closes with
+ * its response, so the exit has nothing to interrupt.
  */
-async function probeHttp(url, timeoutMs = 1500) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const response = await fetch(url, { signal: controller.signal });
-    return response.status;
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
+function probeHttp(url, timeoutMs = 1500) {
+  return new Promise((resolveStatus) => {
+    let settled = false;
+    const settle = (status) => {
+      if (settled) return;
+      settled = true;
+      resolveStatus(status);
+    };
+    const request = http.get(url, { agent: false, timeout: timeoutMs }, (response) => {
+      // Drain the body: the socket only closes once the response ends.
+      response.resume();
+      response.on('end', () => settle(response.statusCode ?? null));
+      response.on('error', () => settle(null));
+    });
+    request.on('timeout', () => request.destroy());
+    request.on('error', () => settle(null));
+  });
 }
 
 /** True when both ports are answering as this project's own stack. */
@@ -218,6 +236,7 @@ process.on('SIGTERM', () => stop('SIGTERM'));
 if ((await isPortInUse(SERVER_PORT)) || (await isPortInUse(CLIENT_PORT))) {
   if (await stackAlreadyServing()) {
     console.log(`dev: already serving - server on ${SERVER_PORT}, client on ${CLIENT_PORT}.`);
+    console.log(`dev: Plant Lab: ${PLANT_LAB_URL}`);
     console.log('dev: reusing the running stack; nothing new was started.');
     console.log('dev: restart it from its own terminal if it needs new env or config.');
     process.exit(0);
@@ -235,3 +254,4 @@ setTimeout(() => {
 }, 3000);
 
 console.log(`dev: server on http://127.0.0.1:${SERVER_PORT}, client on http://localhost:4173`);
+console.log(`dev: Plant Lab: ${PLANT_LAB_URL}`);
