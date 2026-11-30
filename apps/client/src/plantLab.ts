@@ -36,10 +36,10 @@ import { applyOrganPalette, MeshPlantRenderer } from './renderers/MeshPlantRende
 import {
   configureMutationVisuals,
   lookFromMutations,
+  type MutationLookStack,
   type MutationVisualStyle,
 } from './renderers/plant/mutations.ts';
 import type { PlantNodeData } from './renderers/plant/plantNodeData.ts';
-import { measureDrawnPlant } from './renderers/webgpu/PlantMeshBuilder.ts';
 
 // ---------- scene ----------
 const scene = new THREE.Scene();
@@ -107,11 +107,46 @@ interface GrowthPayload {
  * target decides which of them it paints (`foliage`, `woody`, `seed`, `bloom`)
  * and a lab missing the family would draw the style as "nothing happened".
  */
+/**
+ * The parent as the shared attach rule wants it: its live position, and the
+ * start of its own segment when it shipped one. The builder and the HUD's guard
+ * both read a parent through here, so neither can describe it differently.
+ */
+const attachmentPart = (parent: PlantNodeData) => ({
+  x: parent.position.x,
+  y: parent.position.y,
+  z: parent.position.z,
+  nodeType: parent.nodeType,
+  radius: parent.radius,
+  biomass: parent.biomass,
+  segmentStart:
+    parent.parentAttachX !== undefined &&
+    parent.parentAttachY !== undefined &&
+    parent.parentAttachZ !== undefined
+      ? { x: parent.parentAttachX, y: parent.parentAttachY, z: parent.parentAttachZ }
+      : undefined,
+});
+
+/** Where a child leaves `parent`: the shared rule, never an offset invented here. */
+const attachPoint = (
+  parent: PlantNodeData,
+  dir: THREE.Vector3,
+  fraction: number,
+): THREE.Vector3 => {
+  const point = nodeAttachmentPoint(
+    attachmentPart(parent),
+    { x: dir.x, y: dir.y, z: dir.z },
+    fraction,
+  );
+  return new THREE.Vector3(point.x, point.y, point.z);
+};
+
 function buildPlant(
   lengths: Record<string, number>,
   costs: Record<string, number>,
   plantId: string,
   offsetX: number,
+  branchFraction: number,
 ): PlantNodeData[] {
   const length = (type: string) => lengths[type] ?? 0.2;
   const cost = (type: string) => costs[type] ?? 1;
@@ -128,37 +163,11 @@ function buildPlant(
     attachFraction = 1,
   ): PlantNodeData => {
     const dir = direction.clone().normalize();
-    // The attach point is the shared rule, not an offset invented here: for a
-    // lateral it is `attachFraction` along the parent's **own segment** (its
-    // shipped start to its position), and for a seed it is the coat surface.
-    // This used to add a fixed 2 cm upward vector, which put every lateral at
-    // the parent's tip plus 2 cm whatever the fraction said - the branch sat off
-    // the trunk instead of on it, and nothing in the HUD could show it because
-    // the lab had stopped measuring the gap.
-    const parentPart = parent
-      ? {
-          x: parent.position.x,
-          y: parent.position.y,
-          z: parent.position.z,
-          nodeType: parent.nodeType,
-          radius: parent.radius,
-          biomass: parent.biomass,
-          segmentStart:
-            parent.parentAttachX !== undefined &&
-            parent.parentAttachY !== undefined &&
-            parent.parentAttachZ !== undefined
-              ? {
-                  x: parent.parentAttachX,
-                  y: parent.parentAttachY,
-                  z: parent.parentAttachZ,
-                }
-              : undefined,
-        }
-      : null;
-    const attach = parentPart
-      ? nodeAttachmentPoint(parentPart, { x: dir.x, y: dir.y, z: dir.z }, attachFraction)
-      : origin;
-    const start = new THREE.Vector3(attach.x, attach.y, attach.z);
+    // A lateral leaves `attachFraction` along the parent's **own segment** (its
+    // shipped start to its position); a seed's child leaves the coat surface.
+    // This used to be the parent's tip plus a fixed 2 cm, whatever the fraction
+    // said, so a branch at 0.6 hung beside the trunk instead of budding from it.
+    const start = parent ? attachPoint(parent, dir, attachFraction) : origin.clone();
     const position = start.clone().addScaledVector(dir, length(type));
     const node: PlantNodeData = {
       id: `${plantId}:${type}:${nodes.length}`,
@@ -191,7 +200,6 @@ function buildPlant(
     return node;
   };
 
-  const branchFraction = resolveAttachFraction('branch', undefined);
   const seed = add('seed', null, new THREE.Vector3(0, 1, 0));
   const radicle = add('radicle', seed, new THREE.Vector3(0, -1, 0));
   add('lateral_root', radicle, new THREE.Vector3(1, -0.35, 0.2), branchFraction);
@@ -268,13 +276,11 @@ async function main(): Promise<void> {
   const growth = (growthDoc ?? {}) as GrowthPayload;
   applyGrowthGeometry(growth);
 
-  if (visualsDoc) {
-    const parsed = parseMutationVisuals(visualsDoc as Record<string, unknown>);
-    configureMutationVisuals(parsed.styles, parsed.caps);
-  }
-  const styles: MutationVisualStyle[] = visualsDoc
-    ? parseMutationVisuals(visualsDoc as Record<string, unknown>).styles
-    : [];
+  const parsedVisuals = visualsDoc
+    ? parseMutationVisuals(visualsDoc as Record<string, unknown>)
+    : null;
+  if (parsedVisuals) configureMutationVisuals(parsedVisuals.styles, parsedVisuals.caps);
+  const styles: MutationVisualStyle[] = parsedVisuals?.styles ?? [];
   const mutations = (mutationsDoc ?? {}) as MutationsPayload;
 
   // The palette must be installed before the renderer exists: the constructor
@@ -283,8 +289,9 @@ async function main(): Promise<void> {
 
   const lengths = growth.node_lengths ?? {};
   const costs = growth.node_costs ?? {};
-  const plain = buildPlant(lengths, costs, 'plain', -0.85);
-  const mutant = buildPlant(lengths, costs, 'mutant', 0.85);
+  const branchFraction = resolveAttachFraction('branch', undefined);
+  const plain = buildPlant(lengths, costs, 'plain', -0.85, branchFraction);
+  const mutant = buildPlant(lengths, costs, 'mutant', 0.85, branchFraction);
 
   const plantRenderer = new MeshPlantRenderer(scene);
   plantRenderer.setGroundMesh(ground);
@@ -296,21 +303,59 @@ async function main(): Promise<void> {
   );
   plantRenderer.updatePlantData([...plain, ...mutant]);
 
-  // The readout that makes the attach rule impossible to drift again: every
-  // child's shipped attach point against the start the resolver actually draws
-  // from, measured by the renderer's own geometry pass. Zero means the laterals
-  // bud on their parent's segment; anything above a millimetre is a bug, and the
-  // line says so instead of looking fine.
-  const metrics = measureDrawnPlant([...plain, ...mutant]);
-  const gapText = `anchorGap ${metrics.maxAnchorGap.toFixed(4)} m${
-    metrics.maxAnchorGap > 0.01 ? '  ⚠ attach off the parent segment' : ''
-  }`;
+  // The guard that made the fixed-offset bug visible, narrowed to the joints it
+  // can occur at. A whole-plant gap is not enough: the seed-coat children sit
+  // ~5 mm from their recomputed point by construction (a short cotyledon gives
+  // the seed-to-child direction a wider angle than a long stem does), and that
+  // baseline would swallow a 5 mm lateral drift. A bud's expected point is
+  // exactly `branchFraction` along its parent's own segment, so laterals are
+  // measured on their own against the shared rule the server ships.
+  const allNodes = [...plain, ...mutant];
+  const budReport = (): { buds: number; gap: number; fractionError: number } => {
+    const byId = new Map(allNodes.map((node) => [node.id, node]));
+    let buds = 0;
+    let gap = 0;
+    let fractionError = 0;
+    for (const node of allNodes) {
+      const fraction = node.attachFraction;
+      if (fraction === undefined || fraction >= 1) continue;
+      const parent = node.parentId ? byId.get(node.parentId) : undefined;
+      if (!parent || parent.nodeType === 'seed') continue;
+      buds += 1;
+      fractionError = Math.max(fractionError, Math.abs(fraction - branchFraction));
+      // Deliberately not `attachPoint`: the guard has to resolve the rule on its
+      // own, or a new offset in the builder would move both readings together.
+      const expected = nodeAttachmentPoint(
+        attachmentPart(parent),
+        // Ignored for a non-seed parent: the fraction walks its own segment.
+        { x: 0, y: 1, z: 0 },
+        fraction,
+      );
+      gap = Math.max(
+        gap,
+        Math.hypot(
+          expected.x - (node.parentAttachX ?? expected.x),
+          expected.y - (node.parentAttachY ?? expected.y),
+          expected.z - (node.parentAttachZ ?? expected.z),
+        ),
+      );
+    }
+    return { buds, gap, fractionError };
+  };
+  const report = budReport();
+  const gapText =
+    `buds ${report.buds} · budGap ${report.gap.toFixed(4)} m · fraction ${branchFraction.toFixed(2)}` +
+    (report.gap > 0.0005 || report.fractionError > 1e-9
+      ? '  ⚠ lateral off the parent segment'
+      : '');
 
   let index = -1;
   let level = 1;
 
-  const describe = (style: MutationVisualStyle): string => {
-    const look = lookFromMutations([{ id: style.id, level }]);
+  const lookFor = (style: MutationVisualStyle | null): MutationLookStack =>
+    lookFromMutations(style ? [{ id: style.id, level }] : []);
+
+  const describe = (look: MutationLookStack): string => {
     const family = look.looks;
     const summarise = (name: string, l: (typeof family)[keyof typeof family]) =>
       `${name.padEnd(7)} tint=${l.tintStrength.toFixed(2)} glow=${l.glow.toFixed(2)} ` +
@@ -323,6 +368,38 @@ async function main(): Promise<void> {
     ].join('\n');
   };
 
+  const shapeOf = (style: MutationVisualStyle): string => {
+    const effects = effectsFor(mutations, style.id);
+    return [
+      effects.petal_count !== undefined ? `petals=${effects.petal_count}` : '',
+      effects.leaf_scale_multiplier !== undefined ? `leaf×=${effects.leaf_scale_multiplier}` : '',
+      effects.seed_scale_multiplier !== undefined ? `seed×=${effects.seed_scale_multiplier}` : '',
+    ]
+      .filter(Boolean)
+      .join('  ');
+  };
+
+  /** One HUD, built from the state that is actually current. */
+  const renderHud = (style: MutationVisualStyle | null, look: MutationLookStack): void => {
+    const lines = style
+      ? [
+          `PLANT LAB — shipping mesh renderer  ·  mutation ${index + 1}/${styles.length}  [${level}] ${style.id}`,
+          `target=${style.target}  pattern=${style.pattern}  ${shapeOf(style)}`,
+          '',
+          describe(look),
+        ]
+      : [
+          'PLANT LAB — shipping mesh renderer  ·  no mutation',
+          `${plain.length} vs ${mutant.length} nodes · RIGHT: neutral  ·  [ / ] pick a mutation`,
+        ];
+    setHud([
+      ...lines.map((line) => line.trimEnd()),
+      gapText,
+      '',
+      '[ / ] step · 1-3 level · 0 clear · G ground · drag to orbit',
+    ]);
+  };
+
   /**
    * Show style `next`, or neutral when it is negative.
    *
@@ -330,61 +407,34 @@ async function main(): Promise<void> {
    * `styles.length + 1` positions; a plain modulo over the styles themselves
    * skips whichever style sits next to neutral.
    */
-  const select = (next: number): void => {
+  const apply = (next: number): void => {
     index = styles.length === 0 ? -1 : Math.max(-1, Math.min(styles.length - 1, next));
-    if (index < 0) {
-      plantRenderer.setPlantLook('mutant', lookFromMutations([]));
-      plantRenderer.setPlantAppearance('mutant', appearanceFrom({}));
-      setHud([
-        'PLANT LAB — shipping mesh renderer, no mutation',
-        `${plain.length} vs ${mutant.length} nodes · palette + growth from the server`,
-        gapText,
-        '',
-        'RIGHT: neutral.  [ / ] pick a mutation',
-        `level ${level}  ·  1-3 sets it  ·  0 clears  ·  G ground`,
-      ]);
-      return;
-    }
-    const style = styles[index];
-    const effects = effectsFor(mutations, style.id);
-    plantRenderer.setPlantLook('mutant', lookFromMutations([{ id: style.id, level }]));
-    plantRenderer.setPlantAppearance('mutant', appearanceFrom(effects));
-    const shape = [
-      effects.petal_count !== undefined ? `petals=${effects.petal_count}` : '',
-      effects.leaf_scale_multiplier !== undefined ? `leaf×=${effects.leaf_scale_multiplier}` : '',
-      effects.seed_scale_multiplier !== undefined ? `seed×=${effects.seed_scale_multiplier}` : '',
-    ]
-      .filter(Boolean)
-      .join('  ');
-    setHud([
-      `PLANT LAB — shipping mesh renderer`,
-      `mutation ${index + 1}/${styles.length}  [${level}] ${style.id}`,
-      `target=${style.target}  pattern=${style.pattern}  ${shape}`,
-      '',
-      describe(style),
-      '',
-      gapText,
-      '',
-      '[ / ] step · 1-3 level · 0 clear · G ground · drag to orbit',
-    ]);
+    const style = index >= 0 ? styles[index] : null;
+    const look = lookFor(style);
+    plantRenderer.setPlantLook('mutant', look);
+    plantRenderer.setPlantAppearance(
+      'mutant',
+      appearanceFrom(style ? effectsFor(mutations, style.id) : {}),
+    );
+    renderHud(style, look);
   };
 
-  select(-1);
+  apply(-1);
 
   const step = (delta: number): void => {
     if (styles.length === 0) return;
     const states = styles.length + 1;
     const current = index + 1;
-    select(((((current + delta) % states) + states) % states) - 1);
+    apply(((((current + delta) % states) + states) % states) - 1);
   };
 
   window.addEventListener('keydown', (event) => {
     if (event.key === '[') step(-1);
     else if (event.key === ']') step(1);
-    else if (event.key === '0') select(-1);
+    else if (event.key === '0') apply(-1);
     else if (event.key === '1' || event.key === '2' || event.key === '3') {
       level = Number(event.key);
-      select(index);
+      apply(index);
     } else if (event.key === 'g' || event.key === 'G') {
       ground.visible = !ground.visible;
       grid.visible = ground.visible;
@@ -412,7 +462,8 @@ async function main(): Promise<void> {
     camera,
     renderer: plantRenderer,
     styles,
-    select,
+    select: apply,
+    budReport,
     plants: { plain, mutant },
   };
 }
