@@ -24,6 +24,9 @@ jobs:
       - name: Lint and format check
         run: pnpm lint
 
+      - name: Baked client config up to date
+        run: pnpm bake:check
+
       - name: Typecheck
         run: pnpm typecheck
 
@@ -36,8 +39,11 @@ jobs:
       - name: Palette
         run: pnpm palette:check
 
-      - name: Unit tests
-        run: pnpm test
+      - name: Unit tests (non-server)
+        run: node --test "tools/**/*.test.mjs" && pnpm -r --filter '!@plant-legacy/server' --if-present test
+
+      - name: Server suite
+        run: pnpm --filter @plant-legacy/server test
 
       - name: Documentation guardrail
         run: pnpm docs:check
