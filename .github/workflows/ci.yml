@@ -50,3 +50,8 @@ jobs:
 
       - name: Build
         run: pnpm build
+
+      # The release gate needs a real build: `pnpm verify` runs before it, so
+      # there is no dist/ to scan and the scan skips. This is the run that counts.
+      - name: Release folder gate
+        run: pnpm patch:scan --require
