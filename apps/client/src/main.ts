@@ -287,8 +287,9 @@ import {
 import { GROWTH_PART_INFO, growthTypeOrder } from './ui/growthPartInfo.js';
 import { createHotbar, type HotbarAPI } from './ui/Hotbar.js';
 import { createLoadingScreen, type LoadingScreenAPI } from './ui/LoadingScreen.js';
-import { cardPreviewLines, traitLabels } from './ui/legibility.js';
+import { cardPreviewLines, type MutationBaseline, traitLabels } from './ui/legibility.js';
 import { MainMenu, type MainMenuAccount, type MainMenuCallbacks } from './ui/MainMenu.js';
+import { trackMutationAcquisitions } from './ui/mutationReceipts.js';
 import { cooldownRemainingS, type MutationStateView } from './ui/mutationState.js';
 import { createNotificationLog, type NotificationLogAPI } from './ui/NotificationLog.js';
 import { pickNodeHit } from './ui/nodePick.js';
@@ -859,6 +860,8 @@ let settingsPanel: SettingsPanelAPI | null = null;
 let mutationState: MutationStateView | null = null;
 /** When that snapshot arrived: `shedCooldownRemainingS` counts down from here. */
 let mutationStateAtMs = 0;
+/** Last mutation-id set for the current plant; never a first-state receipt. */
+let mutationReceiptBaseline: MutationBaseline | null = null;
 let inventorySlots: Array<{ itemId: string; count: number } | null> = [];
 let inventoryMaxSlots = 10;
 // Definitions arrive with INVENTORY_SYNC. The dev panel grants items by id, so
@@ -9030,6 +9033,7 @@ function handleOwnPlantLoss(
   plantMutationBiomassUpkeep = 0;
   mutationState = null;
   mutationStateAtMs = 0;
+  mutationReceiptBaseline = null;
   conditionLatch = null;
   conditionLatchPlantId = null;
   plantPhase = 'rooted';
@@ -11636,6 +11640,8 @@ scene.add(hemisphereLight);
 async function handleWelcome(payload: unknown): Promise<void> {
   // Already schema-validated before dispatch (INV-NET-08).
   const message = payload as WelcomePayload;
+  // A welcome is the baseline for a new or reclaimed plant, not an acquisition.
+  mutationReceiptBaseline = null;
   // The session this socket connected with; connect() stored it before HELLO.
   const reconnectData = loadReconnectData();
   uiShell?.setToastsEnabled(true);
@@ -12478,6 +12484,13 @@ function handleMutationState(payload: unknown): void {
   const state = payload as MutationStateView & {
     appearance?: { petalCount: number; leafScale: number; seedScale: number };
   };
+  const nextPlantId = state.plantId ?? plantId ?? '';
+  mutationReceiptBaseline = trackMutationAcquisitions(
+    uiShell,
+    mutationReceiptBaseline,
+    { plantId: nextPlantId, mutations: state.mutations ?? [] },
+    geneticLegibilityConfig,
+  );
   mutationState = state;
   mutationStateAtMs = performance.now();
   plantMutationCount = state.mutations?.length ?? 0;

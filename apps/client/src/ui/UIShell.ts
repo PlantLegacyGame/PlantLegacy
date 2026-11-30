@@ -33,22 +33,25 @@ type PanelListener = (panelId: string, open: boolean, title?: string) => void;
 type ToastListener = (options: ToastOptions) => void;
 
 export class UIShell {
+  private readonly config: UIConfig;
   private readonly root: HTMLElement;
   private readonly layers = new Map<string, HTMLElement>();
   private readonly toasts: HTMLElement[] = [];
   private readonly panelListeners = new Set<PanelListener>();
   private readonly toastListeners = new Set<ToastListener>();
+  private readonly liveRegion: HTMLElement;
+  private pendingAnnouncement = '';
+  private announcementFrame = 0;
   private textScale = 1.0;
   private toastsEnabled = true;
 
-  constructor(
-    private readonly config: UIConfig,
-    root: HTMLElement = document.body,
-  ) {
+  constructor(config: UIConfig, root: HTMLElement = document.body) {
+    this.config = config;
     this.root = root;
     this.textScale = config.textScale;
     this.applyTextScale();
     this.createLayers();
+    this.liveRegion = this.createLiveRegion();
   }
 
   // ---- Scale ---------------------------------------------------------
@@ -104,6 +107,15 @@ export class UIShell {
   // ---- Toasts --------------------------------------------------------
 
   toast(options: ToastOptions): void {
+    this.showToast(options, false);
+  }
+
+  /** Show a toast and send the same message through the polite live region. */
+  announceToast(options: ToastOptions): void {
+    this.showToast(options, true);
+  }
+
+  private showToast(options: ToastOptions, announce: boolean): void {
     if (!this.toastsEnabled) return;
     for (const listener of this.toastListeners) listener(options);
     const el = document.createElement('div');
@@ -129,6 +141,7 @@ export class UIShell {
       box-shadow: var(--hud-shadow);
     `;
     this.root.appendChild(el);
+    if (announce) this.announce(options.message);
     requestAnimationFrame(() => {
       el.style.opacity = '1';
       el.style.transform = 'translateX(-50%) translateY(0)';
@@ -152,6 +165,49 @@ export class UIShell {
         }, 200);
       }, duration);
     }
+  }
+
+  /** A persistent, visually hidden polite live region for important updates. */
+  private createLiveRegion(): HTMLElement {
+    const el = document.createElement('div');
+    el.id = 'pl-live-status';
+    el.setAttribute('role', 'status');
+    el.setAttribute('aria-live', 'polite');
+    el.style.cssText = `
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 1px;
+      height: 1px;
+      margin: -1px;
+      padding: 0;
+      border: 0;
+      overflow: hidden;
+      clip: rect(0 0 0 0);
+      clip-path: inset(50%);
+      white-space: nowrap;
+      pointer-events: none;
+    `;
+    this.root.appendChild(el);
+    return el;
+  }
+
+  /**
+   * Queue an announcement for the next frame. Clearing first makes a repeated
+   * receipt a fresh change; batching keeps simultaneous receipts readable.
+   */
+  private announce(message: string): void {
+    this.pendingAnnouncement = this.pendingAnnouncement
+      ? `${this.pendingAnnouncement}. ${message}`
+      : message;
+    if (this.announcementFrame !== 0) return;
+    this.liveRegion.textContent = '';
+    this.announcementFrame = requestAnimationFrame(() => {
+      this.announcementFrame = 0;
+      const announcement = this.pendingAnnouncement;
+      this.pendingAnnouncement = '';
+      this.liveRegion.textContent = announcement;
+    });
   }
 
   /** Called for every toast the shell actually shows; history lives elsewhere. */
