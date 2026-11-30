@@ -19,6 +19,27 @@ The page fetches everything that decides appearance from the server, on every lo
 
 It is a Vite entry only. `apps/client/index.html` is the game; Plant Lab is a second page nothing imports, and `build.rollupOptions.input` does not list it.
 
+## Real plants
+
+Add `?plant=<id>` and the lab draws that plant's live node array instead of its skeleton:
+
+```
+http://127.0.0.1:4173/plant-lab.html?plant=p_60ba9419-613a-4d3a-8122-6a4ad4ee2bfe
+```
+
+The id comes from the server's dev route, which also lists what exists:
+
+```sh
+curl -s http://127.0.0.1:8080/dev/plant
+curl -s "http://127.0.0.1:8080/dev/plant?id=<id>"
+```
+
+Both are behind the same gate as `/dev/config` and are absent outside the allowed environments. The second returns the node fields `PLANT_SYNC` carries, built by `nodeWireFields`, so the lab draws what the game would draw rather than a second description of a plant. The HUD names the plant it loaded; with no id, or an id the server does not know, it draws the skeleton and says which of the two it is doing.
+
+The camera, fog, ground and shadow box are fitted to the plant's own bounds, so a real plant is framed at its size rather than the skeleton's.
+
+There is no persistence locally: a plant is removed when its last connection drops, so keep a client - or the simulation bot, `pnpm bot` - connected while you inspect one.
+
 ## Keys
 
 | Key | Effect |

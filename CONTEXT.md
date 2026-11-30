@@ -361,6 +361,7 @@ preflight. Other methods are `405`. Responses carry
 | GET | `/metrics` | 200 (outside production) | `world.getMetrics()` — the tick window the tick card draws. Path is `ops.metrics_path` |
 | GET | `/dev/config` | 200 (outside production) | the dev switches D01 exposes, with their config defaults |
 | POST | `/dev/config` | 200, 403 | `{ key, value }`-shaped switch writes; an accepted change is pushed into the live simulation, not only the map |
+| GET | `/dev/plant` | 200 (outside production) | the ids in the world, or one plant's node array with `?id=` - what Plant Lab draws |
 | * | anything else | 404 | `{ error: "not_found" }` |
 
 The `/config/*` routes read the file from `CONFIG_DIR` on each request and fall

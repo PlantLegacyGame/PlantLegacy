@@ -1,6 +1,33 @@
 import type * as THREE from 'three';
 
 /**
+ * The legacy numeric organ class a server node type is drawn as.
+ *
+ * `type` predates `nodeType`: the visual tables index by these five classes
+ * while the server speaks exact organ names. The mapping lived as a copy in
+ * `main.ts` (four of them) and again in Plant Lab, and a copy that drifts is
+ * how a flower becomes a stem only in one renderer. This is the one table; the
+ * fallback is the root class, matching every existing caller.
+ */
+const WIRE_NODE_CLASS: Record<string, number> = {
+  seed: 4,
+  radicle: 0,
+  root: 0,
+  lateral_root: 0,
+  stem: 1,
+  branch: 1,
+  vine: 2,
+  leaf: 3,
+  cotyledon: 3,
+  flower: 3,
+  spore_sac: 3,
+};
+
+export function wireNodeClass(type: string | undefined): number {
+  return type === undefined ? 0 : (WIRE_NODE_CLASS[type] ?? 0);
+}
+
+/**
  * PlantNodeData represents a single node in a plant's graph as the client
  * receives it.
  *

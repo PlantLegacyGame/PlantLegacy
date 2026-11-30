@@ -39,7 +39,7 @@ import {
   type MutationLookStack,
   type MutationVisualStyle,
 } from './renderers/plant/mutations.ts';
-import type { PlantNodeData } from './renderers/plant/plantNodeData.ts';
+import { type PlantNodeData, wireNodeClass } from './renderers/plant/plantNodeData.ts';
 import { measureDrawnPlant } from './renderers/webgpu/PlantMeshBuilder.ts';
 
 // ---------- scene ----------
@@ -219,6 +219,187 @@ function buildPlant(
   return nodes;
 }
 
+// ---------- a real plant, from the server ----------
+
+/** The subset of a wire node the lab draws. `nodeWireFields` sends more. */
+interface WireNode {
+  id: string;
+  type: string;
+  layer?: 'root' | 'canopy';
+  x: number;
+  y: number;
+  z: number;
+  biomass: number;
+  health?: number;
+  age?: number;
+  parentId: string | null;
+  children?: string[];
+  radius?: number;
+  growthProgress?: number;
+  isSeed?: boolean;
+  mutationFlags?: number;
+  parentAttachX?: number;
+  parentAttachY?: number;
+  parentAttachZ?: number;
+  attachFraction?: number;
+  targetX?: number;
+  targetY?: number;
+  targetZ?: number;
+}
+
+interface PlantInspection {
+  plantId: string;
+  nodeCount: number;
+  nodes: WireNode[];
+}
+
+/**
+ * One live plant's node array, from `/dev/plant`.
+ *
+ * The route is the server's own dev-only read of `PlantWorld` and serializes
+ * with `nodeWireFields`, so this is the geometry `PLANT_SYNC` would carry - not
+ * a second description of a plant that only the lab believes in.
+ */
+async function loadRealPlant(plantId: string): Promise<PlantInspection | null> {
+  try {
+    const response = await fetch(`/dev/plant?id=${encodeURIComponent(plantId)}`);
+    if (!response.ok) return null;
+    const body = (await response.json()) as {
+      ok?: boolean;
+      plant?: { id: string; nodeCount: number; nodes: WireNode[] };
+    };
+    if (!body.ok || !body.plant) return null;
+    return {
+      plantId: body.plant.id,
+      nodeCount: body.plant.nodeCount,
+      nodes: body.plant.nodes,
+    };
+  } catch {
+    return null;
+  }
+}
+
+interface Bounds {
+  centerX: number;
+  centerZ: number;
+  baseY: number;
+  height: number;
+  width: number;
+  depth: number;
+}
+
+function boundsOf(nodes: WireNode[]): Bounds {
+  let minX = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  let minZ = Number.POSITIVE_INFINITY;
+  let maxZ = Number.NEGATIVE_INFINITY;
+  for (const node of nodes) {
+    minX = Math.min(minX, node.x);
+    maxX = Math.max(maxX, node.x);
+    minY = Math.min(minY, node.y);
+    maxY = Math.max(maxY, node.y);
+    minZ = Math.min(minZ, node.z);
+    maxZ = Math.max(maxZ, node.z);
+  }
+  return {
+    centerX: (minX + maxX) / 2,
+    centerZ: (minZ + maxZ) / 2,
+    baseY: minY,
+    height: maxY - minY,
+    width: maxX - minX,
+    depth: maxZ - minZ,
+  };
+}
+
+/**
+ * Map one live plant into draw space at `offsetX`.
+ *
+ * Positions are simulation-frame metres; the lab has no planet transform, so
+ * the only change is the recentring and the side offset that puts two copies
+ * side by side. Ids carry the copy's plant id so both can live in one renderer.
+ */
+function nodesFromWire(
+  wire: WireNode[],
+  plantId: string,
+  offsetX: number,
+  bounds: Bounds,
+): PlantNodeData[] {
+  const idOf = (id: string) => `${plantId}:${id}`;
+  const placeX = (x: number) => x - bounds.centerX + offsetX;
+  const placeY = (y: number) => y - bounds.baseY;
+  const placeZ = (z: number) => z - bounds.centerZ;
+  return wire.map((node) => {
+    const attach =
+      node.parentAttachX !== undefined &&
+      node.parentAttachY !== undefined &&
+      node.parentAttachZ !== undefined
+        ? {
+            parentAttachX: placeX(node.parentAttachX),
+            parentAttachY: placeY(node.parentAttachY),
+            parentAttachZ: placeZ(node.parentAttachZ),
+            attachFraction: node.attachFraction,
+          }
+        : {};
+    const target =
+      node.targetX !== undefined && node.targetY !== undefined && node.targetZ !== undefined
+        ? {
+            targetX: placeX(node.targetX),
+            targetY: placeY(node.targetY),
+            targetZ: placeZ(node.targetZ),
+          }
+        : {};
+    return {
+      id: idOf(node.id),
+      plantId,
+      position: new THREE.Vector3(placeX(node.x), placeY(node.y), placeZ(node.z)),
+      type: wireNodeClass(node.type),
+      nodeType: node.type,
+      radius: node.radius ?? nodeRenderRadius(node.type, node.biomass),
+      parentId: node.parentId === null ? null : idOf(node.parentId),
+      children: (node.children ?? []).map(idOf),
+      age: node.age ?? 0,
+      health: node.health ?? 1,
+      mutationFlags: node.mutationFlags ?? 0,
+      biomass: node.biomass,
+      isOwnPlant: false,
+      growthProgress: node.growthProgress ?? 1,
+      isSeed: node.isSeed ?? node.type === 'seed',
+      // Same rule as `main.ts`: an absent layer stays absent rather than
+      // defaulting a canopy part into the root pass.
+      layer: node.layer === 'canopy' ? 'canopy' : node.layer === 'root' ? 'root' : undefined,
+      ...attach,
+      ...target,
+    };
+  });
+}
+
+/** Fit the camera, fog, ground and shadow box to a plant of real size. */
+function frameRealPlant(bounds: Bounds, spacing: number): void {
+  const span = Math.max(bounds.width, bounds.depth, bounds.height, 0.6);
+  const height = Math.max(bounds.height, 0.2);
+  camera.position.set(spacing * 0.8, height * 0.62, span * 1.5);
+  camera.near = Math.max(0.01, span / 2000);
+  camera.far = Math.max(60, span * 40);
+  camera.updateProjectionMatrix();
+  controls.target.set(0, height * 0.45, 0);
+  controls.minDistance = Math.max(0.05, span * 0.12);
+  controls.maxDistance = Math.max(12, span * 8);
+  controls.update();
+  scene.fog = new THREE.Fog('#8fb6c9', Math.max(6, span * 1.8), Math.max(16, span * 5));
+  const groundScale = Math.max(1, (span * 2.4) / 5);
+  ground.scale.setScalar(groundScale);
+  grid.scale.setScalar(groundScale);
+  const extent = Math.max(span, height) * 1.1;
+  sun.shadow.camera.left = -extent;
+  sun.shadow.camera.right = extent;
+  sun.shadow.camera.top = extent;
+  sun.shadow.camera.bottom = -extent;
+  sun.shadow.camera.far = extent * 6;
+  sun.shadow.camera.updateProjectionMatrix();
+}
+
 // ---------- HUD ----------
 const hud = document.createElement('div');
 hud.style.cssText =
@@ -291,8 +472,31 @@ async function main(): Promise<void> {
   const lengths = growth.node_lengths ?? {};
   const costs = growth.node_costs ?? {};
   const branchFraction = resolveAttachFraction('branch', undefined);
-  const plain = buildPlant(lengths, costs, 'plain', -0.85, branchFraction);
-  const mutant = buildPlant(lengths, costs, 'mutant', 0.85, branchFraction);
+
+  // `?plant=<id>` draws a live plant from the server. Without it (or when the
+  // id is unknown) the lab falls back to its skeleton and says so, because a
+  // hand-built plant is fine for checking a colour and useless for checking a
+  // joint: it is not the geometry the game ships.
+  const requestedPlantId = new URLSearchParams(window.location.search).get('plant');
+  const inspection = requestedPlantId ? await loadRealPlant(requestedPlantId) : null;
+  let plain: PlantNodeData[];
+  let mutant: PlantNodeData[];
+  let sourceLine: string;
+
+  if (inspection) {
+    const bounds = boundsOf(inspection.nodes);
+    const spacing = Math.max(bounds.width, bounds.depth, 0.6) * 0.7 + 0.4;
+    plain = nodesFromWire(inspection.nodes, `${inspection.plantId}:neutral`, -spacing / 2, bounds);
+    mutant = nodesFromWire(inspection.nodes, `${inspection.plantId}:mutant`, spacing / 2, bounds);
+    frameRealPlant(bounds, spacing);
+    sourceLine = `plant ${inspection.plantId} · ${inspection.nodeCount} nodes from the server`;
+  } else {
+    plain = buildPlant(lengths, costs, 'plain', -0.85, branchFraction);
+    mutant = buildPlant(lengths, costs, 'mutant', 0.85, branchFraction);
+    sourceLine = requestedPlantId
+      ? `plant ${requestedPlantId} not found — synthetic skeleton`
+      : 'synthetic skeleton · add ?plant=<id> for a real plant';
+  }
 
   const plantRenderer = new MeshPlantRenderer(scene);
   plantRenderer.setGroundMesh(ground);
@@ -381,6 +585,7 @@ async function main(): Promise<void> {
           'PLANT LAB — shipping mesh renderer  ·  no mutation',
           `${plain.length} vs ${mutant.length} nodes · LEFT: neutral  ·  [ / ] pick a mutation`,
         ];
+    lines.splice(2, 0, sourceLine);
     setHud([
       ...lines.map((line) => line.trimEnd()),
       gapText,
@@ -453,6 +658,7 @@ async function main(): Promise<void> {
     styles,
     select: apply,
     budReport,
+    source: { requestedPlantId, inspection },
     plants: { plain, mutant },
   };
 }

@@ -37,6 +37,7 @@ import {
 } from './dev/rivalCommands.ts';
 import { handleWorldCommand, type WorldCommandPorts } from './dev/worldCommands.ts';
 import { handleConfigRequest } from './http/configRoutes.ts';
+import { handlePlantInspection, type PlantInspectionSource } from './http/plantInspectionRoute.ts';
 import { loadAccountsConfig } from './ops/accounts/config.ts';
 import { createAccountsHandlers, createAuthMiddleware } from './ops/accounts/http.ts';
 import { AccountsService } from './ops/accounts/service.ts';
@@ -4178,6 +4179,19 @@ class World {
     tickClockStop(this.tickClock);
   }
 
+  /**
+   * Dev-only read shape for the Plant Lab (`/dev/plant`).
+   *
+   * The lab draws a real plant rather than a hand-built skeleton, so it needs
+   * exactly what the world already holds; this exposes no new state.
+   */
+  plantInspection(): PlantInspectionSource {
+    return {
+      getPlant: (plantId) => this.plantWorld.getPlant(plantId),
+      getAllPlants: () => this.plantWorld.getAllPlants(),
+    };
+  }
+
   /** The tick timing window, served by the metrics route and asserted in tests. */
   getMetrics(): TickMetricsSnapshot & {
     /**
@@ -5036,6 +5050,16 @@ async function main(): Promise<void> {
       for (const change of applied ?? []) {
         world.applyDevConfig(change.key, change.value);
       }
+      return;
+    }
+    if (url.pathname === '/dev/plant' && request.method === 'GET') {
+      await handlePlantInspection(
+        request,
+        response,
+        world.plantInspection(),
+        runtime.nodeEnv,
+        runtime.devAllowedEnvironments,
+      );
       return;
     }
 
