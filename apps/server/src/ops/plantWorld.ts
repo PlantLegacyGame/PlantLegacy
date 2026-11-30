@@ -819,6 +819,8 @@ export class PlantWorld {
       levelBlocked?: string;
     }>;
     totalUpkeepEnergyPerSecond: number;
+    /** Authoritative biomass total; the per-mutation rows sum to it. */
+    totalUpkeepBiomassPerSecond: number;
     /** Plant-wide look parameters the client renderer consumes. */
     appearance: { petalCount: number; leafScale: number; seedScale: number };
     pressure: Record<string, number>;
@@ -889,6 +891,7 @@ export class PlantWorld {
       plantId,
       mutations,
       totalUpkeepEnergyPerSecond: maintenance.energyPerSecond,
+      totalUpkeepBiomassPerSecond: maintenance.biomassPerSecond,
       appearance: this.appearanceOf(plant),
       pressure: { ...(plant.mutationPressure ?? {}) },
       signature: plant.mutationSignature ?? dominantSignature(plant, config),

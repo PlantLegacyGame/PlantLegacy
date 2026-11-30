@@ -3,6 +3,9 @@ import test from 'node:test';
 import {
   describeItemUse,
   formatAge,
+  mutationSummaryLine,
+  mutationUpkeepLine,
+  mutationUpkeepTotals,
   type PlantStatsSummary,
   plantStatRows,
   prettyItemId,
@@ -47,6 +50,31 @@ test('unknown health and rate say so instead of inventing a number', () => {
   const unknown = { ...stats, healthFraction: null, biomassRatePerSecond: null };
   assert.equal(row(unknown, 'Health'), 'Unknown');
   assert.equal(row(unknown, 'Growth rate'), 'Unknown');
+});
+
+test('Inspect totals prefer the server values when rows disagree', () => {
+  const rows = [{ biomassPerSecond: 8 }, { biomassPerSecond: 8 }];
+  const serverTotals = {
+    ...stats,
+    mutationCount: 2,
+    mutationUpkeepPerSecond: 0.4,
+    mutationBiomassUpkeepPerSecond: 0.07,
+  };
+
+  assert.deepEqual(mutationUpkeepTotals(serverTotals, rows), {
+    energyPerSecond: 0.4,
+    biomassPerSecond: 0.07,
+  });
+  assert.equal(mutationUpkeepLine(serverTotals), '2 mutations \u00B7 0.40 E/s \u00B7 0.07 B/s');
+  assert.equal(
+    mutationSummaryLine(serverTotals, rows),
+    '2 held \u00B7 0.40 E/s \u00B7 0.07 B/s \u00B7 0.17% biomass/s',
+  );
+  assert.equal(
+    mutationSummaryLine(serverTotals, rows, 12),
+    '2 held \u00B7 0.40 E/s \u00B7 0.07 B/s \u00B7 0.17% biomass/s \u00B7 shed cooldown 12s',
+  );
+  assert.equal(mutationSummaryLine(serverTotals, [], 12), 'None held');
 });
 
 test('every row has a label and a non-empty value', () => {

@@ -97,8 +97,15 @@ function checkValue(
       } else if (rule.items) {
         const items = rule.items;
         value.forEach((item, index) => {
-          if (items.fields && isRecord(item)) {
-            validateObject(item, items.fields, `${path}[${index}]`, issues);
+          const itemPath = `${path}[${index}]`;
+          if (items.fields) {
+            if (!isRecord(item)) {
+              push(issues, itemPath, 'message.field_type', `expected object, got ${typeof item}`);
+            } else {
+              validateObject(item, items.fields, itemPath, issues);
+            }
+          } else {
+            checkValue(issues, itemPath, item, items);
           }
         });
       }
@@ -320,6 +327,68 @@ const spawnWire: FieldRule = {
     altitudeM: { type: 'number', required: true },
     label: { type: 'string', required: true },
     areaId: { type: 'string', required: false, nullable: true },
+  },
+};
+
+// T60: one held mutation row. `effectTags` is optional for a client paired with
+// an older server; when present it must be an array of strings, because the
+// client formats each tag with string methods.
+const mutationRow: FieldRule = {
+  type: 'object',
+  required: true,
+  fields: {
+    id: { type: 'string', required: true },
+    name: { type: 'string', required: true },
+    kind: { type: 'string', required: true },
+    visualSignature: { type: 'number', required: true },
+    visualParams: { type: 'array', required: false, items: { type: 'number' } },
+    visualTarget: { type: 'string', required: false },
+    energyPerSecond: { type: 'number', required: true },
+    biomassPerSecond: { type: 'number', required: true },
+    effectTags: { type: 'array', required: false, items: { type: 'string' } },
+    level: { type: 'integer', required: true },
+    maxLevel: { type: 'integer', required: true },
+    levelCostEnergy: { type: 'number', required: true },
+    levelCostBiomass: { type: 'number', required: true },
+    levelBlocked: { type: 'string', required: false },
+  },
+};
+
+const mutationCardPreview: FieldRule = {
+  type: 'object',
+  required: false,
+  fields: {
+    key: { type: 'string', required: true },
+    before: { type: 'number', required: true },
+    after: { type: 'number', required: true },
+    capped: { type: 'boolean', required: true },
+    upkeepBeforeEnergyPerSecond: { type: 'number', required: true },
+    upkeepAfterEnergyPerSecond: { type: 'number', required: true },
+    upkeepBeforeBiomassPerSecond: { type: 'number', required: true },
+    upkeepAfterBiomassPerSecond: { type: 'number', required: true },
+  },
+};
+
+const mutationCard: FieldRule = {
+  type: 'object',
+  required: true,
+  fields: {
+    id: { type: 'string', required: true },
+    label: { type: 'string', required: true },
+    step: { type: 'number', required: true },
+    preview: mutationCardPreview,
+  },
+};
+
+const mutationLevelOffer: FieldRule = {
+  type: 'object',
+  required: false,
+  nullable: true,
+  fields: {
+    mutationId: { type: 'string', required: true },
+    level: { type: 'integer', required: true },
+    targetLevel: { type: 'integer', required: false },
+    cards: { type: 'array', required: true, items: mutationCard },
   },
 };
 
@@ -688,6 +757,27 @@ export const MESSAGE_SCHEMAS: Record<number, Record<string, FieldRule>> = {
     // TERRAIN_EDITS (server -> client)
     revision: { type: 'number', required: true },
     edits: { type: 'array', required: true },
+  },
+  35: {
+    // MUTATION_STATE (server -> client): the held set, billed per-mutation
+    // upkeep, level/cost fields and the optional level-up preview. The biomass
+    // total is optional for a client paired with an older server.
+    plantId: { type: 'string', required: true },
+    mutations: { type: 'array', required: true, items: mutationRow },
+    totalUpkeepEnergyPerSecond: { type: 'number', required: true },
+    totalUpkeepBiomassPerSecond: { type: 'number', required: false },
+    appearance: {
+      type: 'object',
+      required: false,
+      fields: {
+        petalCount: { type: 'number', required: true },
+        leafScale: { type: 'number', required: true },
+        seedScale: { type: 'number', required: true },
+      },
+    },
+    pressure: { type: 'object', required: false },
+    shedCooldownRemainingS: { type: 'number', required: true },
+    levelOffer: mutationLevelOffer,
   },
   28: {
     // INVENTORY_SLOT_UPDATE

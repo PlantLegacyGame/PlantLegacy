@@ -163,6 +163,48 @@ describe('validateMessage', () => {
     assert.ok(codes(19, { plant: { ...plant, ownerName: null } }).includes('message.field_type'));
   });
 
+  it('validates MUTATION_STATE and its effect tags', () => {
+    const mutation = {
+      id: 'm1',
+      name: 'Glassleaf',
+      kind: 'cosmetic',
+      visualSignature: 1,
+      visualParams: [0.5, 1, 0],
+      visualTarget: 'whole',
+      energyPerSecond: 0.12,
+      biomassPerSecond: 0.004,
+      effectTags: ['photosynthesis', 'leaf_size'],
+      level: 1,
+      maxLevel: 3,
+      levelCostEnergy: 10,
+      levelCostBiomass: 2,
+    };
+    const state = {
+      plantId: 'p1',
+      mutations: [mutation],
+      totalUpkeepEnergyPerSecond: 0.12,
+      totalUpkeepBiomassPerSecond: 0.004,
+      appearance: { petalCount: 6, leafScale: 1, seedScale: 1 },
+      pressure: { leaf: 0.5 },
+      shedCooldownRemainingS: 0,
+      levelOffer: null,
+    };
+    assert.deepEqual(validateMessage(35, state).issues, []);
+    assert.ok(
+      codes(35, { ...state, mutations: [{ ...mutation, effectTags: [7] }] }).includes(
+        'message.field_type',
+      ),
+    );
+    assert.ok(
+      codes(35, { ...state, mutations: [{ ...mutation, effectTags: 'photosynthesis' }] }).includes(
+        'message.field_type',
+      ),
+    );
+    assert.ok(
+      codes(35, { ...state, totalUpkeepBiomassPerSecond: '0.004' }).includes('message.field_type'),
+    );
+  });
+
   it('shapes the three client messages that used to be object-only', () => {
     // E22: MUTATION_SHED, REROOT_INTENT and MUTATION_LEVEL had no schema, so
     // validateMessage only proved the payload was an object and each handler

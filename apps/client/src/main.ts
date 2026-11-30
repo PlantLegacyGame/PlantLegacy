@@ -8701,7 +8701,6 @@ function refreshPlayerPanels(): void {
     peakNodeCount,
     mutationCount: plantMutationCount,
     mutationUpkeepPerSecond: plantMutationUpkeep,
-    mutationEnergyUpkeepPerSecond: plantMutationEnergyUpkeep,
     mutationBiomassUpkeepPerSecond: plantMutationBiomassUpkeep,
     ageSeconds: plantFirstSeenAtMs > 0 ? (now - plantFirstSeenAtMs) / 1000 : 0,
     dayNumber: weatherDayNumber,
@@ -8831,7 +8830,6 @@ function updatePlantStatusHud(): void {
     structure: plantStructure ?? undefined,
     mutationCount: plantMutationCount,
     mutationUpkeepPerSecond: plantMutationUpkeep,
-    mutationEnergyUpkeepPerSecond: plantMutationEnergyUpkeep,
     mutationBiomassUpkeepPerSecond: plantMutationBiomassUpkeep,
     energy: plantEnergy,
     storedWater: plantWater,
@@ -9006,7 +9004,6 @@ function handleOwnPlantLoss(
     peakNodeCount: Math.max(peakNodeCount, report?.nodeCount ?? 0),
     mutationCount: plantMutationCount,
     mutationUpkeepPerSecond: plantMutationUpkeep,
-    mutationEnergyUpkeepPerSecond: plantMutationEnergyUpkeep,
     mutationBiomassUpkeepPerSecond: plantMutationBiomassUpkeep,
     ageSeconds: plantFirstSeenAtMs > 0 ? (performance.now() - plantFirstSeenAtMs) / 1000 : 0,
     dayNumber: weatherDayNumber,
@@ -12502,6 +12499,7 @@ function handleMutationState(payload: unknown): void {
     (sum, mutation) => sum + (mutation.biomassPerSecond ?? 0),
     0,
   );
+  plantMutationBiomassUpkeep = state.totalUpkeepBiomassPerSecond ?? plantMutationBiomassUpkeep;
   plantMutationUpkeep = state.totalUpkeepEnergyPerSecond ?? plantMutationEnergyUpkeep;
   updatePlantStatusHud();
   if (state.appearance) {

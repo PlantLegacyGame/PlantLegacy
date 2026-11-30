@@ -946,17 +946,25 @@ html[data-pl-entry-step]:not([data-pl-entry-step="world"]) #cinematic-overlay {
   gap: 6px;
   width: fit-content;
   max-width: 100%;
+  min-width: 0;
   pointer-events: auto;
   animation: cozyFadeIn 0.18s ease;
 }
 
 /* The heading, in words: the arrow is a line in three dimensions and an orbit
-   can hide which way it points, so the aim says it out loud. */
+   can hide which way it points, so the aim says it out loud. It wraps rather
+   than running off a phone: the panel is 96vw there, and a nowrap line was
+   433px wide inside a 390px viewport, clipping both ends. */
 #growth-aim-compass {
+  max-width: 100%;
+  min-width: 0;
   font-size: 0.66rem;
   letter-spacing: 0.06em;
+  line-height: 1.35;
   color: var(--ink-muted);
-  white-space: nowrap;
+  text-align: center;
+  white-space: normal;
+  overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
 }
 

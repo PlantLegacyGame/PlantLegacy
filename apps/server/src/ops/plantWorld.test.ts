@@ -2308,6 +2308,13 @@ describe('T04 mutation effects on growth', () => {
         1e-9,
       'the preview and the real level bill agree',
     );
+    assert.ok(
+      Math.abs(
+        (after?.totalUpkeepBiomassPerSecond ?? -1) -
+          (after?.mutations.reduce((sum, mutation) => sum + mutation.biomassPerSecond, 0) ?? NaN),
+      ) < 1e-9,
+      'the biomass total is the sum of the server rows',
+    );
     assert.equal(after?.levelOffer, null, 'the deal closes once it is taken');
   });
 

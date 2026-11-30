@@ -45,6 +45,10 @@ function createPorts(overrides: Partial<PlantCommandPorts> = {}) {
       calls.push('stored');
       return { water: 10, minerals: 5 };
     },
+    setStoredWater: (value) => {
+      calls.push(`water:${value}`);
+      return Math.min(value, 10);
+    },
     grantItem: async (itemId, count) => {
       calls.push(`item:${itemId}:${count}`);
       return 1;
@@ -122,6 +126,7 @@ describe('handlePlantCommand', () => {
       'dev_fill_energy',
       'dev_fill_biomass',
       'dev_fill_resources',
+      'dev_set_stored_water',
       'dev_regenerate_plant',
       'dev_seed_rings',
     ];
@@ -194,6 +199,29 @@ describe('handlePlantCommand', () => {
       reason: 'unknown_mutation',
       mutationId: 'nope',
     });
+  });
+
+  it('sets stored water directly and reports the value the plant kept', () => {
+    const { ports, responses, calls } = createPorts();
+    handlePlantCommand(ports, { type: 'dev_set_stored_water', water: 0 }, both);
+    handlePlantCommand(ports, { type: 'dev_set_stored_water', water: 99 }, both);
+    handlePlantCommand(ports, { type: 'dev_set_stored_water', water: -4 }, both);
+    assert.deepEqual(calls, ['water:0', 'water:99', 'water:0']);
+    assert.deepEqual(
+      responses.map((r) => r.payload),
+      [
+        { ok: true, water: 0 },
+        { ok: true, water: 10 },
+        { ok: true, water: 0 },
+      ],
+    );
+  });
+
+  it('refuses a stored-water write that is not a number', () => {
+    const { ports, responses, calls } = createPorts();
+    handlePlantCommand(ports, { type: 'dev_set_stored_water', water: 'dry' }, both);
+    assert.deepEqual(calls, []);
+    assert.deepEqual(responses[0]?.payload, { ok: false, reason: 'bad_water' });
   });
 
   it('fills energy, biomass and stored resources through one port each', () => {

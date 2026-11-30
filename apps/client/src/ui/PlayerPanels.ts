@@ -29,6 +29,8 @@ import {
 import {
   describeItemUse,
   type ItemUseSummary,
+  mutationSummaryLine,
+  mutationUpkeepTotals,
   type PlantStatsSummary,
   plantStatRows,
   prettyItemId,
@@ -823,25 +825,17 @@ export function createPlayerPanels(options: PlayerPanelsOptions = {}): PlayerPan
     }
 
     const mutationBox = must<HTMLElement>(inspect, '#pl-mutations');
-    const mutationEnergy = view.mutations.reduce(
-      (sum, mutation) => sum + (mutation.energyPerSecond ?? 0),
-      0,
-    );
-    const mutationBiomass = view.mutations.reduce(
-      (sum, mutation) => sum + (mutation.biomassPerSecond ?? 0),
-      0,
-    );
+    // The stats carry the server's billed totals; the optional split keeps the
+    // energy total authoritative even when a payload only supplied one side.
+    const mutationUpkeep = mutationUpkeepTotals(stats, view.mutations);
+    const mutationEnergy = mutationUpkeep.energyPerSecond;
+    const mutationBiomass = mutationUpkeep.biomassPerSecond;
+    // The bar is the combined billed share (E/s + B/s); the upkeep band remains
+    // an energy band, as specified.
     const mutationTotal = mutationEnergy + mutationBiomass;
-    const mutationShare = stats.biomass > 0 ? (mutationBiomass / stats.biomass) * 100 : 0;
     text(
       '#pl-mutation-summary',
-      view.mutations.length === 0
-        ? 'None held'
-        : `${view.mutations.length} held \u00B7 ${mutationEnergy.toFixed(2)} E/s \u00B7 ${mutationBiomass.toFixed(2)} B/s \u00B7 ${mutationShare.toFixed(2)}% biomass/s${
-            (view.mutationShedCooldownS ?? 0) > 0
-              ? ` \u00B7 shed cooldown ${Math.ceil(view.mutationShedCooldownS ?? 0)}s`
-              : ''
-          }`,
+      mutationSummaryLine(view.stats, view.mutations, view.mutationShedCooldownS ?? 0),
     );
     const rowsKey = JSON.stringify([view.mutations, view.mutationLevelOffer ?? null]);
     if (mutationBox.dataset.rowsKey !== rowsKey) {

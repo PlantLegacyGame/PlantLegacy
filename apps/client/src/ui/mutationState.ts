@@ -28,6 +28,8 @@ export interface MutationStateView {
     levelBlocked?: string;
   }>;
   totalUpkeepEnergyPerSecond?: number;
+  /** Authoritative biomass total; older servers omit it and rows are summed. */
+  totalUpkeepBiomassPerSecond?: number;
   pressure?: Record<string, number>;
   shedCooldownRemainingS?: number;
   levelOffer?: {

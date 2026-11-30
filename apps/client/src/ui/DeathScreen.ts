@@ -272,7 +272,7 @@ export function deathStatRows(input: DeathScreenInput): Array<[string, string]> 
   rows.push(['Nodes', formatCount(stats.nodeCount)]);
   rows.push(['Peak nodes', formatCount(stats.peakNodeCount)]);
   if (stats.mutationCount > 0) {
-    const energy = stats.mutationEnergyUpkeepPerSecond ?? stats.mutationUpkeepPerSecond;
+    const energy = stats.mutationUpkeepPerSecond;
     const biomass = stats.mutationBiomassUpkeepPerSecond ?? 0;
     rows.push([
       'Mutations',

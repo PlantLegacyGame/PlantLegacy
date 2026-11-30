@@ -645,6 +645,24 @@ export function createDevPanel(config: DevPanelConfig): DevPanelAPI {
               action: () => send(8, { type: 'dev_fill_resources' }),
             },
             {
+              // Draining the tile is not enough for the dry condition: the
+              // plant keeps its own store, so this is the only quick way to
+              // reach the state the condition is actually based on.
+              label: 'Set Stored Water',
+              action: () =>
+                askConfirm({
+                  message: 'Set stored water',
+                  detail: 'Enter a number. 0 drains the plant; capacity clamps the top.',
+                  confirmLabel: 'Set water',
+                  field: { placeholder: 'water value', value: '0' },
+                  onConfirm: (raw) => {
+                    const value = Number(raw);
+                    if (!Number.isFinite(value)) return;
+                    send(8, { type: 'dev_set_stored_water', water: value });
+                  },
+                }),
+            },
+            {
               label: 'Kill Plant',
               action: () =>
                 askConfirm({

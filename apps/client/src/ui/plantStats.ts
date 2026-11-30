@@ -19,7 +19,6 @@ export interface PlantStatsSummary {
   peakNodeCount: number;
   mutationCount: number;
   mutationUpkeepPerSecond: number;
-  mutationEnergyUpkeepPerSecond?: number;
   mutationBiomassUpkeepPerSecond?: number;
   ageSeconds: number;
   dayNumber: number;
@@ -27,6 +26,56 @@ export interface PlantStatsSummary {
 }
 
 export type StatRow = [label: string, value: string];
+
+export interface MutationUpkeepTotals {
+  energyPerSecond: number;
+  biomassPerSecond: number;
+}
+
+/**
+ * The server's billed totals win; row sums are only a fallback for a payload
+ * that predates the authoritative biomass total.
+ */
+export function mutationUpkeepTotals(
+  view: Pick<PlantStatsSummary, 'mutationUpkeepPerSecond' | 'mutationBiomassUpkeepPerSecond'>,
+  rows: readonly { biomassPerSecond?: number }[] = [],
+): MutationUpkeepTotals {
+  return {
+    energyPerSecond: view.mutationUpkeepPerSecond,
+    biomassPerSecond:
+      view.mutationBiomassUpkeepPerSecond ??
+      rows.reduce((sum, row) => sum + (row.biomassPerSecond ?? 0), 0),
+  };
+}
+
+/** The Inspect panel's mutation summary, using the same authoritative totals. */
+export function mutationSummaryLine(
+  stats: Pick<
+    PlantStatsSummary,
+    'biomass' | 'mutationUpkeepPerSecond' | 'mutationBiomassUpkeepPerSecond'
+  >,
+  rows: readonly { biomassPerSecond?: number }[],
+  shedCooldownS = 0,
+): string {
+  if (rows.length === 0) return 'None held';
+  const totals = mutationUpkeepTotals(stats, rows);
+  const share = stats.biomass > 0 ? (totals.biomassPerSecond / stats.biomass) * 100 : 0;
+  return `${rows.length} held \u00B7 ${totals.energyPerSecond.toFixed(2)} E/s \u00B7 ${totals.biomassPerSecond.toFixed(2)} B/s \u00B7 ${share.toFixed(2)}% biomass/s${
+    shedCooldownS > 0 ? ` \u00B7 shed cooldown ${Math.ceil(shedCooldownS)}s` : ''
+  }`;
+}
+
+/** The HUD's one-line mutation bill, using the same authoritative totals. */
+export function mutationUpkeepLine(
+  view: Pick<
+    PlantStatsSummary,
+    'mutationCount' | 'mutationUpkeepPerSecond' | 'mutationBiomassUpkeepPerSecond'
+  >,
+): string {
+  if (view.mutationCount <= 0) return '';
+  const totals = mutationUpkeepTotals(view);
+  return `${view.mutationCount} mutation${view.mutationCount === 1 ? '' : 's'} \u00B7 ${totals.energyPerSecond.toFixed(2)} E/s \u00B7 ${totals.biomassPerSecond.toFixed(2)} B/s`;
+}
 
 export function formatCount(value: number): string {
   return Number.isFinite(value) ? Math.round(value).toLocaleString('en-US') : '0';
@@ -49,6 +98,7 @@ export function formatRate(value: number): string {
 
 /** The same rows in the live inspect panel and on the death screen. */
 export function plantStatRows(stats: PlantStatsSummary): StatRow[] {
+  const mutationUpkeep = mutationUpkeepTotals(stats);
   return [
     [
       'Health',
@@ -73,7 +123,7 @@ export function plantStatRows(stats: PlantStatsSummary): StatRow[] {
     ['Mutations', formatCount(stats.mutationCount)],
     [
       'Mutation upkeep',
-      `${formatRate(stats.mutationEnergyUpkeepPerSecond ?? stats.mutationUpkeepPerSecond)} E/s \u00B7 ${formatRate(stats.mutationBiomassUpkeepPerSecond ?? 0)} B/s`,
+      `${formatRate(mutationUpkeep.energyPerSecond)} E/s \u00B7 ${formatRate(mutationUpkeep.biomassPerSecond)} B/s`,
     ],
     ['Age', formatAge(stats.ageSeconds)],
     ['Game day', `${formatCount(stats.dayNumber)} \u00B7 ${stats.clock}`],

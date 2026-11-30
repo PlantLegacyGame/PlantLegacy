@@ -27,6 +27,8 @@ export interface PlantCommandPorts {
   fillEnergy(): void;
   fillTissue(): number;
   fillStoredResources(): { water: number; minerals: number };
+  /** Sets the plant's stored water, clamped to capacity; returns what it took. */
+  setStoredWater(value: number): number;
   /**
    * Grants items through the locked stored mutation. Resolves with the count the
    * row took and rejects when the write failed, so the answer is the commit and
@@ -229,6 +231,21 @@ export function handlePlantCommand(
         water: capacity.water,
         minerals: capacity.minerals,
       });
+      return true;
+    }
+    case 'dev_set_stored_water': {
+      // The dry condition depends on the plant's own stores, not the soil: the
+      // tile can be bone dry while the plant is still full. Draining the tile
+      // used to leave the condition healthy, so the only way to exercise dry
+      // was to wait out transpiration. This writes the store directly.
+      if (!ctx.hasPlant) return noPlant(ports, action);
+      const value = finite(action.water);
+      if (value === undefined) {
+        ports.respond(action.type, { ok: false, reason: 'bad_water' });
+        return true;
+      }
+      const water = ports.setStoredWater(Math.max(0, value));
+      ports.respond(action.type, { ok: true, water });
       return true;
     }
     case 'dev_grant_item': {

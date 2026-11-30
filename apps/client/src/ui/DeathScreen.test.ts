@@ -99,7 +99,7 @@ describe('death card rows', () => {
       stats: {
         ...stats,
         mutationCount: 3,
-        mutationEnergyUpkeepPerSecond: 0.04,
+        mutationUpkeepPerSecond: 0.04,
         mutationBiomassUpkeepPerSecond: 0.012,
       },
       reason: '',

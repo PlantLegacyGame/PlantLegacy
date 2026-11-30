@@ -4011,6 +4011,12 @@ class World {
         plant.storedMinerals = capacity.minerals;
         return { water: capacity.water, minerals: capacity.minerals };
       },
+      setStoredWater: (value) => {
+        if (!plant) return 0;
+        const capacity = computePlantCapacity(plant, this.plantWorld.getConfig()).water;
+        plant.storedWater = Math.max(0, Math.min(capacity, value));
+        return plant.storedWater;
+      },
       grantItem: (itemId, count) => {
         if (!player) return Promise.reject(new Error('no_player'));
         // The answer is what the row committed, not what the live pouch would

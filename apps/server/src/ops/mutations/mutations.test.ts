@@ -401,6 +401,36 @@ describe('T04 mutation service', () => {
     assert.ok(Math.abs(total.energyPerSecond - billed.energyPerSecond) < 1e-9);
   });
 
+  it('sums every billed row to the plant totals, including biomass', () => {
+    const p = plant();
+    p.nodes.set('l1', { id: 'l1', layer: 'canopy', biomass: 4 } as unknown as PlantNode);
+    p.nodes.set('l2', { id: 'l2', layer: 'canopy', biomass: 6 } as unknown as PlantNode);
+    p.mutations = [
+      { id: 'leafy', acquiredTick: 1, nodeId: null },
+      { id: 'barky', acquiredTick: 2, nodeId: null, level: 2 },
+    ];
+    const cfg = config({
+      upkeepNodeScale: 0.5,
+      upkeepBiomassScale: 0.1,
+      definitions: [
+        definition('leafy', { maintenance: { energyPerSecond: 0.1, biomassPerSecond: 0.02 } }),
+        definition('barky', { maintenance: { energyPerSecond: 0.07, biomassPerSecond: 0.03 } }),
+      ],
+    });
+
+    const total = mutationMaintenance(p, cfg);
+    const rows = p.mutations.map((held) => {
+      const def = cfg.definitions.find((entry) => entry.id === held.id);
+      assert(def);
+      return mutationBilledUpkeep(p, def, cfg, held.level ?? 1);
+    });
+    const rowEnergy = rows.reduce((sum, row) => sum + row.energyPerSecond, 0);
+    const rowBiomass = rows.reduce((sum, row) => sum + row.biomassPerSecond, 0);
+    assert.ok(Math.abs(total.energyPerSecond - rowEnergy) < 1e-9);
+    assert.ok(Math.abs(total.biomassPerSecond - rowBiomass) < 1e-9);
+    assert.ok(total.biomassPerSecond > 0, 'the row sum exercises the biomass bill');
+  });
+
   it('derives effect tags from effects, not from a mutation id table', () => {
     const tagged = definition('any_name', {
       effects: {

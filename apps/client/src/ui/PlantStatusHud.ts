@@ -19,6 +19,7 @@ import {
   plantHealthLabel,
   plantHealthStatus,
 } from './plantHealth.ts';
+import { mutationUpkeepLine } from './plantStats.ts';
 
 export type PlantPhase = 'rooted' | 'uprooted' | 'tumbling' | 'rerooting';
 
@@ -37,8 +38,7 @@ export interface PlantStatusView {
   structure?: PlantStructureView;
   mutationCount: number;
   mutationUpkeepPerSecond: number;
-  /** Split upkeep so the two bills are not added into one misleading number. */
-  mutationEnergyUpkeepPerSecond?: number;
+  /** The biomass half of the split, so the two bills are not added together. */
   mutationBiomassUpkeepPerSecond?: number;
   /** Body stores and size, for the detailed HUD readout. */
   energy?: number;
@@ -351,13 +351,7 @@ export function createPlantStatusHud(options: PlantStatusHudOptions = {}): Plant
       stateEl.style.display = '';
       stateEl.style.color = 'var(--ember-400)';
     }
-    const mutationEnergy =
-      currentView.mutationEnergyUpkeepPerSecond ?? currentView.mutationUpkeepPerSecond;
-    const mutationBiomass = currentView.mutationBiomassUpkeepPerSecond ?? 0;
-    mutationEl.textContent =
-      currentView.mutationCount > 0
-        ? `${currentView.mutationCount} mutation${currentView.mutationCount === 1 ? '' : 's'} \u00B7 ${mutationEnergy.toFixed(2)} E/s \u00B7 ${mutationBiomass.toFixed(2)} B/s`
-        : '';
+    mutationEl.textContent = mutationUpkeepLine(currentView);
     const nodes = Math.max(0, Math.round(currentView.nodeCount ?? 0));
     nodeLine.textContent = nodes === 1 ? '1 node' : `${nodes} nodes`;
 

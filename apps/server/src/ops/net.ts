@@ -163,6 +163,8 @@ export interface MutationStatePayload {
     levelBlocked?: string;
   }>;
   totalUpkeepEnergyPerSecond: number;
+  /** Authoritative biomass total; the per-mutation rows sum to it. */
+  totalUpkeepBiomassPerSecond: number;
   /** Plant-wide look parameters (petal count, leaf and seed scale). */
   appearance: { petalCount: number; leafScale: number; seedScale: number };
   /** Adaptive pressure per growth category; the readout, never a rule. */
