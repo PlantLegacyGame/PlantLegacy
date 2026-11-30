@@ -169,6 +169,7 @@ be, and the table below is the single home for everything else.
 | What is broken right now, with evidence and status | [`docs/bug-inventory.md`](./docs/bug-inventory.md) |
 | Every feature the game contains, one row per feature | [`docs/feature-inventory.md`](./docs/feature-inventory.md) |
 | Where a destructible-planet design fits this game, what it would cost, and what is refused | [`docs/design/diggable-planet.md`](./docs/design/diggable-planet.md) |
+| What a browser sand simulation offers T25/T55, and what a real-world/headless production pipeline offers the renderer | [`docs/design/browser-game-references.md`](./docs/design/browser-game-references.md) |
 | How genetics, mutation, growth and lineage could become the character sheet, with a source check and what is refused | [`docs/design/genetic-survival.md`](./docs/design/genetic-survival.md) |
 | Which part of an external procedural-systems guide we already had, took, or refused, and why | [`docs/procedural-systems.md`](./docs/procedural-systems.md) |
 | What a CUDA civilisation-sim review gave us, what it got wrong, and what was refused | [`docs/plant-legacy-cuda-review.md`](./docs/plant-legacy-cuda-review.md) |

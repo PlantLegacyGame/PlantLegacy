@@ -16,7 +16,8 @@ what we would not build at all.
 globe, sparse crust), [partitioning-lod.md](../partitioning-lod.md) (plant tiers,
 not terrain), [protocol.md](../protocol.md), [tick-budget.md](../tick-budget.md),
 [T56](../tasks/T56.md) (the first real volumes), ADR-076/ADR-077 (the 100 km body
-and the orbit camera).
+and the orbit camera), and [browser-game-references.md](./browser-game-references.md)
+(a browser sand simulation that maps onto T25/T55 and what not to copy from it).
 
 The outside document is not stored verbatim: several of its load-bearing numbers
 are wrong for any planet, and the rest describe a different game's server. What
