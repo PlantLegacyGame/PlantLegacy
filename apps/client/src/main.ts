@@ -2961,10 +2961,15 @@ function clientSurfaceY(x: number, z: number, y: number): number {
 
 /**
  * The ground query the underground tests use: the terrain field the ground mesh
- * is actually drawn from, so "underground" means under the visible soil.
+ * is actually drawn from, so "underground" means under the visible soil. The
+ * crater drop is part of that drawn surface: a crater floor is not underground.
  */
 function soilQuery() {
-  return { planetRadiusM: renderConfig?.planetRadiusM ?? 0, terrain: getTerrainParams() };
+  return {
+    planetRadiusM: renderConfig?.planetRadiusM ?? 0,
+    terrain: getTerrainParams(),
+    offsetAt: terrainOffsetAt,
+  };
 }
 
 /**
@@ -4477,12 +4482,10 @@ function updateRootSight(deltaTime: number): void {
       rootSightTarget.z,
       rootSightConfig.bubblePaddingM,
     );
-    // `clientSurfaceY` takes a *surface-relative* height and adds the ground, so
-    // it must be asked for height 0. Passing the crown's own client-space Y (or
-    // the previous answer) added the planet radius a second time: the aperture
-    // volume's top landed ~18 m above the plant, its floor landed on the water
-    // table, and the water clip then left the sheet standing inside the pit.
-    const crownSurfaceY = clientSurfaceY(rootSightTarget.x, rootSightTarget.z, 0);
+    // The aperture is cut in the drawn ground, so it reads the crater-deformed
+    // surface rather than the base field. The server has already settled the
+    // plant under a crater; only the client's ground query needs the offset.
+    const crownSurfaceY = clientTerrainY(rootSightTarget.x, rootSightTarget.z);
     // A seed stands on the highest ground under its own footprint, which on a
     // slope is a couple of centimetres above the ground at its centre. The
     // mouth used to be the centre ground, so the pit opened just below the seed
@@ -4527,16 +4530,17 @@ function updateRootSight(deltaTime: number): void {
     // over the back of the pit while the aperture's plan circle was cut - the
     // "pit below the rim, see through the ground" view.
     const sampleGround = (radiusM: number): number[] => {
-      const samples: number[] = [clientSurfaceY(rootSightTarget.x, rootSightTarget.z, 0)];
+      // The crown is the centre sample: one query, one answer for the volume
+      // top and the first ground height the shape is read from.
+      const samples: number[] = [crownSurfaceY];
       for (const ringFraction of [0.5, 1]) {
         for (let i = 0; i < 8; i += 1) {
           const angle = (i / 8) * Math.PI * 2;
           const radius = radiusM * ringFraction;
           samples.push(
-            clientSurfaceY(
+            clientTerrainY(
               rootSightTarget.x + Math.cos(angle) * radius,
               rootSightTarget.z + Math.sin(angle) * radius,
-              0,
             ),
           );
         }
@@ -5642,6 +5646,7 @@ async function initC01(): Promise<void> {
     emergencyResolutionFloor: renderConfig.resolutionFloorEmergency,
     qualityEmergencyAfterMs: renderConfig.qualityEmergencyAfterMs,
     maxPixelRatio: renderConfig.maxPixelRatio,
+    maxRenderPixels: renderConfig.maxRenderPixels,
     qualityTiers: renderConfig.qualityTiers,
     gpuBandMinMs: renderConfig.gpuBandMinMs,
     gpuBandMaxMs: renderConfig.gpuBandMaxMs,
@@ -5654,6 +5659,7 @@ async function initC01(): Promise<void> {
     // world - plants included - was drawn permanently soft.
     nativePixelRatio: window.devicePixelRatio || 1,
   });
+  qualityController.setViewport(viewportSize().width, viewportSize().height);
 
   // AL-01: the six fixed poses and the size class live in config/dev.json.
   devSettings = await loadDevSettings('');
@@ -5718,6 +5724,10 @@ async function initC01(): Promise<void> {
       // T56 slice 1: the authored region the volume mesher draws.
       volume: loadedTerrainVolumeConfig,
     },
+  );
+  environmentRenderer.setQualityBudgets(
+    qualityController.groundCoverDensity,
+    qualityController.rainParticleScale,
   );
 
   // The boot hour was fetched while this renderer did not exist; prime it now
@@ -12398,6 +12408,10 @@ function handleTerrainEdits(payload: unknown): void {
       depthM?: number;
     }>;
   };
+  // Every crater in the message moves the same surface. Collect them first and
+  // rebuild the disc, its colliders and the water's guard once: rebuilding per
+  // record redrew the ground and rebaked the guard textures for each one.
+  let cratersChanged = false;
   for (const edit of update.edits ?? []) {
     if (typeof edit.x !== 'number' || typeof edit.y !== 'number' || typeof edit.z !== 'number') {
       continue;
@@ -12430,7 +12444,7 @@ function handleTerrainEdits(payload: unknown): void {
         const kept = addCrater(surfaceCraters, record);
         if (kept !== surfaceCraters) {
           surfaceCraters = kept;
-          rebuildTerrainSurface();
+          cratersChanged = true;
         }
       }
       continue;
@@ -12441,6 +12455,12 @@ function handleTerrainEdits(payload: unknown): void {
       z: edit.z,
       radiusM: Math.max(0.1, Number(edit.radiusM ?? 0.2)),
     });
+  }
+  if (cratersChanged) {
+    rebuildTerrainSurface();
+    // The soil cut is fitted to the ground too; do not wait for the next
+    // scheduled cavity build to move the pit onto the new bed.
+    lastCavityBuildMs = Number.NEGATIVE_INFINITY;
   }
   // Tunnels are small and bounded; keep the newest few hundred so a
   // long session cannot grow the cavity input without limit.
@@ -14072,6 +14092,7 @@ function viewportSize(): { width: number; height: number } {
  */
 function applyViewportSize(): void {
   const { width, height } = viewportSize();
+  qualityController?.setViewport(width, height);
   // The overlay scales with the pane, so a small pane shows the whole interface
   // smaller rather than switching to a sheet that covers the world.
   setUiScale(
@@ -14848,6 +14869,11 @@ function renderFrame(deltaTime: number): void {
   // frames where the tab is least able to recover would leave the picture
   // wrong long after the sample itself stops mattering.
   if (qualityController) {
+    // The hard pixel budget is measured against the pane the canvas fills, not
+    // the window. Refreshing it here also covers a container that changed size
+    // without firing a window resize.
+    const viewport = viewportSize();
+    qualityController.setViewport(viewport.width, viewport.height);
     if (!document.hidden && !skipQualitySample) {
       qualityController.update(
         {
@@ -14875,11 +14901,17 @@ function renderFrame(deltaTime: number): void {
       plantRenderer?.onResize();
       // Both canvases composite over each other; the WebGPU one has to follow
       // the same resolution or half the frame keeps its full pixel cost.
-      const viewport = viewportSize();
       webgpuRenderer?.resize(viewport.width, viewport.height, ratio);
     }
     // Draw distance is the band's second lever, before the tier is dropped.
     webgpuRenderer?.setLodThresholdScale(qualityController.drawDistanceScale);
+    // The new secondary budgets travel with the tier: ground cover and rain
+    // density are shares of their config ceilings, so a drop removes cost from
+    // both instead of only from resolution.
+    environmentRenderer?.setQualityBudgets(
+      qualityController.groundCoverDensity,
+      qualityController.rainParticleScale,
+    );
     // AL-04: plants and ground share one atmosphere model, so a plant fades
     // into exactly the air in front of the terrain behind it.
     if (plantRenderer && environmentRenderer) {

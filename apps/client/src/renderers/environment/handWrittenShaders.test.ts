@@ -52,6 +52,16 @@ const MATERIALS: Array<[string, THREE.ShaderMaterial]> = [
   ['rainSystem', createRainSystem(new THREE.Scene(), renderConfig, true).material],
 ];
 
+test('the rain tier budget reduces the dropped instances', () => {
+  const rain = createRainSystem(new THREE.Scene(), renderConfig, true);
+  const geometry = rain.mesh.geometry as THREE.InstancedBufferGeometry;
+  assert.equal(geometry.instanceCount, 8);
+  rain.setDensityScale(0.25);
+  assert.equal(geometry.instanceCount, 2);
+  rain.setDensityScale(1);
+  assert.equal(geometry.instanceCount, 8);
+});
+
 for (const [name, material] of MATERIALS) {
   test(`${name} compiles in both stages`, async () => {
     assert.deepEqual(await shaderErrors(material.vertexShader, 'vertex'), []);

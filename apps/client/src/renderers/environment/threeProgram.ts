@@ -65,12 +65,27 @@ const RIG = {
   numClipIntersection: 0,
 } as const;
 
-/** The assembled program for a standard material, with its patch applied. */
-export function assembleThreeProgram(material: THREE.MeshStandardMaterial): ThreeProgram {
-  if (material.type !== 'MeshStandardMaterial') {
-    throw new Error(`threeProgram: only the standard program is wired up, got ${material.type}`);
+export interface ThreeProgramOptions {
+  /** The object is an InstancedMesh, so three defines USE_INSTANCING. */
+  instancing?: boolean;
+  /** The object has instanceColor, so three defines USE_INSTANCING_COLOR. */
+  instancingColor?: boolean;
+}
+
+/** The assembled program for a standard or Lambert material, with its patch applied. */
+export function assembleThreeProgram(
+  material: THREE.MeshStandardMaterial | THREE.MeshLambertMaterial,
+  options: ThreeProgramOptions = {},
+): ThreeProgram {
+  const base =
+    material.type === 'MeshLambertMaterial'
+      ? THREE.ShaderLib.lambert
+      : material.type === 'MeshStandardMaterial'
+        ? THREE.ShaderLib.standard
+        : null;
+  if (!base) {
+    throw new Error(`threeProgram: no program is wired up for ${material.type}`);
   }
-  const base = THREE.ShaderLib.standard;
 
   // The object three hands to onBeforeCompile, cloned so one material's patch
   // cannot leak into the next call.
@@ -126,8 +141,15 @@ export function assembleThreeProgram(material: THREE.MeshStandardMaterial): Thre
     outputColorSpace: THREE.SRGBColorSpace,
     // `main.ts` sets this on the renderer.
     toneMapping: THREE.LinearToneMapping,
-    ...Object.fromEntries(MAPS.map((slot) => [slot, material[slot] ?? null])),
+    ...Object.fromEntries(
+      MAPS.map((slot) => [
+        slot,
+        (material as unknown as Record<string, THREE.Texture | null>)[slot] ?? null,
+      ]),
+    ),
     vertexColors: material.vertexColors,
+    instancing: options.instancing ?? false,
+    instancingColor: options.instancingColor ?? false,
     flatShading: material.flatShading,
     useFog: material.fog,
     opaque: !material.transparent,

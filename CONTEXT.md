@@ -816,6 +816,28 @@ ADR-087. Three questions it raised are open in DESIGN Part 16 items 20–22: the
 visual intersection margin, edit-layer compaction, and the ambient-flora budget.
 Nothing was implemented and no config key was added.
 
+**2026-11-30 — a hard pixel budget, tier secondary budgets, and ground cover.**
+`render.max_render_pixels` is a ceiling on the drawing buffer (`CSS px × ratio²`)
+and it wins over the visual resolution floor on any display, including 4K. The
+quality controller now takes the live viewport, so a 4K pane at density 1 renders
+at about 0.67 rather than 8.3 MP, while 1080p can still use the high tier. Each
+tier carries `ground_cover_density` and `rain_particle_scale`; the ground-cover
+layer sizes its world grid to its share of `ground_cover_max_instances`, and the
+rain field's draw count follows the same share. The cover is one opaque instanced
+draw of crossed tapered quads with palette foliage tints and vertex wind. It is
+visual only — no collider, resource or server state — and placement rejects the
+Root Sight opening, standing water (including the surveyed river channel, which
+the solved field does not hold), the sea and slopes over the configured limit.
+It stands on the deformed surface after a crater, like the plants and colliders,
+and the buried-eye and eye-altitude tests read that same surface, so a crater
+floor is ground rather than the underground view. The standing-water field is
+re-sampled against the same surface on every terrain edit, carrying each wet
+column's absolute level so a lake's shoreline deepens into the hole instead of
+ignoring it. Root Sight's mouth, bowl and the water cut around the opening read
+the same surface, and a terrain edit invalidates the cut's cached radius. The
+water's ground-guard textures are rebaked from the moved bed too: they are a
+snapshot of the ground, not a live query.
+
 ## 11. Keeping this file current
 
 Update this file in the same change as any of:

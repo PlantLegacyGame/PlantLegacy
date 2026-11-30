@@ -21,6 +21,49 @@ test('rain runs off the bank and pools in the hollow', () => {
   assert.ok(field.coverage() > 0 && field.coverage() <= 1);
 });
 
+test('a lowered bed deepens the water it holds instead of draining it', () => {
+  const field = createSurfaceWaterField({ cells: 24, extentM: 12, dampHaloCells: 0 });
+  field.setTerrainSampler(bowl);
+  field.update(STEP, 0, 0, 1);
+  field.addRain(0.02);
+  for (let i = 0; i < 200; i += 1) field.update(STEP, 0, 0, 0);
+  const before = field.depthAt(0.5, 0.5);
+  const dryBefore = field.depthAt(11, 11);
+  assert.ok(before > 0.01, `the hollow starts wet (got ${before})`);
+
+  // A crater drops the bowl's bed half a metre; the surface stays put, so the
+  // column gets half a metre deeper and water outside the bowl keeps its level.
+  field.setTerrainSampler((x, z) => (x * x + z * z < 9 ? -0.7 : 0.3));
+  const after = field.depthAt(0.5, 0.5);
+  assert.ok(
+    Math.abs(after - (before + 0.5)) < 1e-4,
+    `the column deepens by the drop (${before} -> ${after})`,
+  );
+  assert.ok(
+    Math.abs(field.depthAt(11, 11) - dryBefore) < 1e-6,
+    'water outside the bowl is not deepened by the re-sample',
+  );
+});
+
+test('a lowered bed carries the cave river with the surface', () => {
+  const field = createSurfaceWaterField({ cells: 24, extentM: 12, dampHaloCells: 0 });
+  field.setTerrainSampler(bowl);
+  field.update(STEP, 0, 0, 1);
+  field.addRain(0.02);
+  for (let i = 0; i < 200; i += 1) field.update(STEP, 0, 0, 0);
+  const cave = field.underground;
+  assert.ok(cave, 'the cave river is solved by default');
+  const before = cave.depthAt(0.5, 0.5);
+  assert.ok(before > 0, `the cave holds water (got ${before})`);
+
+  field.setTerrainSampler((x, z) => (x * x + z * z < 9 ? -0.7 : 0.3));
+  const after = cave.depthAt(0.5, 0.5);
+  assert.ok(
+    Math.abs(after - (before + 0.5)) < 1e-4,
+    `the cave column deepens by the drop (${before} -> ${after})`,
+  );
+});
+
 test('the texture carries the water surface above the ground it covers', () => {
   const field = createSurfaceWaterField({ cells: 24, extentM: 12, dampHaloCells: 0 });
   field.setTerrainSampler(bowl);

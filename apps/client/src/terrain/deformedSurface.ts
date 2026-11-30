@@ -36,6 +36,31 @@ export function craterDropAt(
 }
 
 /**
+ * Slope of the drawn surface, radians: the base field's gradient with the
+ * crater drop's gradient added in.
+ *
+ * `baseNormal` is the field's own normal (already carrying the gradient's
+ * signs) and `offsetAt` is the bound `craterDropAt`, or null before the world
+ * has a crater. The drop lowers the surface, so its gradient is subtracted from
+ * the base gradient; a flat field and a crater-free point keep the base slope.
+ */
+export function deformedSlopeAt(
+  baseNormal: { x: number; y: number; z: number },
+  offsetAt: ((x: number, z: number) => number) | null,
+  x: number,
+  z: number,
+  epsilonM = 0.5,
+): number {
+  const e = Math.max(0.001, epsilonM);
+  const up = Math.max(1e-6, baseNormal.y);
+  const gx = -baseNormal.x / up;
+  const gz = -baseNormal.z / up;
+  const ox = offsetAt ? (offsetAt(x + e, z) - offsetAt(x - e, z)) / (2 * e) : 0;
+  const oz = offsetAt ? (offsetAt(x, z + e) - offsetAt(x, z - e)) / (2 * e) : 0;
+  return Math.atan(Math.hypot(gx - ox, gz - oz));
+}
+
+/**
  * The world height of a server node.
  *
  * Node heights arrive in the fixed frame the simulation settles them in: when a

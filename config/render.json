@@ -62,6 +62,15 @@
       ],
       "notes": "Maximum renderer pixel ratio. The band never recovers past the display's own density, so this is the absolute bound: on a 150% display it stops at 1.5 and on a 2x display it may use 2."
     },
+    "max_render_pixels": {
+      "type": "integer",
+      "value": 3700000,
+      "range": [
+        500000,
+        35000000
+      ],
+      "notes": "Hard ceiling on rendered pixels (CSS width x height x pixel ratio squared). The pixel ratio is lowered to meet it even when resolution_floor would ask for more, so a 4K monitor cannot spend 8.3 MP just because its density is 1. 3.7 MP is the same target the reference renderer used. 0 would mean no ceiling, but the range starts above it on purpose: a shipped budget is a number, not an opt-out."
+    },
     "camera_smoothing": {
       "type": "number",
       "value": 0.14,
@@ -290,7 +299,9 @@
         "pixel_ratio": "number",
         "shadow_map_size": "integer",
         "max_triangles": "integer",
-        "antialiasing": "boolean"
+        "antialiasing": "boolean",
+        "ground_cover_density": "number",
+        "rain_particle_scale": "number"
       },
       "value": [
         {
@@ -298,23 +309,151 @@
           "pixel_ratio": 0.85,
           "shadow_map_size": 1024,
           "max_triangles": 50000,
-          "antialiasing": false
+          "antialiasing": false,
+          "ground_cover_density": 0.35,
+          "rain_particle_scale": 0.55
         },
         {
           "name": "medium",
           "pixel_ratio": 1,
           "shadow_map_size": 1024,
           "max_triangles": 200000,
-          "antialiasing": true
+          "antialiasing": true,
+          "ground_cover_density": 0.65,
+          "rain_particle_scale": 0.8
         },
         {
           "name": "high",
           "pixel_ratio": 1.25,
           "shadow_map_size": 2048,
           "max_triangles": 500000,
-          "antialiasing": true
+          "antialiasing": true,
+          "ground_cover_density": 1,
+          "rain_particle_scale": 1
         }
       ]
+    },
+    "ground_cover_enabled": {
+      "type": "boolean",
+      "value": true,
+      "notes": "Draw the instanced ground-cover layer around the player. It is visual only: no collider, no resource draw and no gameplay state."
+    },
+    "ground_cover_max_instances": {
+      "type": "integer",
+      "value": 30000,
+      "range": [
+        0,
+        120000
+      ],
+      "notes": "Instance budget at tier density 1. The active tier's ground_cover_density scales this; the layer never allocates or draws more than this number."
+    },
+    "ground_cover_radius_m": {
+      "type": "number",
+      "value": 24,
+      "range": [
+        5,
+        120
+      ],
+      "notes": "Radius of the cover field around the player's feet. Blades shrink to nothing over the last ground_cover_fade_start share of it."
+    },
+    "ground_cover_cell_m": {
+      "type": "number",
+      "value": 0.3,
+      "range": [
+        0.1,
+        2
+      ],
+      "notes": "World grid cell the cover is hashed into. Smaller cells make denser grass; the instance budget still caps the total, so the cell is widened automatically when density would exceed it."
+    },
+    "ground_cover_height_m": {
+      "type": "number",
+      "value": 0.34,
+      "range": [
+        0.05,
+        2
+      ],
+      "notes": "Mean blade height in metres, before per-instance variation."
+    },
+    "ground_cover_height_variation": {
+      "type": "number",
+      "value": 0.45,
+      "range": [
+        0,
+        1
+      ],
+      "notes": "Share of the mean height a blade may gain or lose. 0 is a mown lawn; 1 lets short and tall blades stand together."
+    },
+    "ground_cover_width_ratio": {
+      "type": "number",
+      "value": 0.09,
+      "range": [
+        0.02,
+        0.5
+      ],
+      "notes": "Blade width as a share of its height. The geometry tapers to a point so the silhouette reads as a blade rather than a card."
+    },
+    "ground_cover_slope_limit_rad": {
+      "type": "number",
+      "value": 0.95,
+      "range": [
+        0,
+        1.5
+      ],
+      "notes": "Steepest terrain slope that holds cover, radians from vertical. Bare rock and the walls of a crater stay bare."
+    },
+    "ground_cover_water_margin_m": {
+      "type": "number",
+      "value": 0.02,
+      "range": [
+        0,
+        0.5
+      ],
+      "notes": "How far above a water surface ground must stand before cover is placed. Keeps blades out of puddles, lakes and the sea."
+    },
+    "ground_cover_fade_start": {
+      "type": "number",
+      "value": 0.7,
+      "range": [
+        0.2,
+        1
+      ],
+      "notes": "Fraction of ground_cover_radius_m where the distance shrink begins. The field has no hard circular edge because blades reach zero scale at the radius."
+    },
+    "ground_cover_wind_strength": {
+      "type": "number",
+      "value": 0.18,
+      "range": [
+        0,
+        1
+      ],
+      "notes": "Sideways bend at the blade tip as a share of its height."
+    },
+    "ground_cover_wind_speed": {
+      "type": "number",
+      "value": 1.7,
+      "range": [
+        0,
+        10
+      ],
+      "notes": "Wind oscillation rate, radians per second. Each blade has its own phase and a world-space offset, so the field moves in gusts rather than as one sheet."
+    },
+    "ground_cover_rebuild_m": {
+      "type": "number",
+      "value": 2,
+      "range": [
+        0.25,
+        20
+      ],
+      "notes": "How far the player may walk before the world-anchored cover grid is rebuilt. Rebuilding on a threshold keeps blades planted in the world instead of sliding with the camera."
+    },
+    "ground_cover_refresh_s": {
+      "type": "number",
+      "value": 1,
+      "range": [
+        0.1,
+        10
+      ],
+      "notes": "How often a stationary player's cover is re-checked against water and the Root Sight opening, so a new puddle or cavity clears the blades under it."
     },
     "debug_overlay_enabled": {
       "type": "boolean",

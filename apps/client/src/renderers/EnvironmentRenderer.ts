@@ -22,12 +22,14 @@ import {
   crustChunkCoordsAround,
   crustChunkKey,
   crustChunkSizeM,
+  riverNearest,
   riverPath,
   type TerrainVolumeParams,
   terrainReliefAt,
 } from '@plant-legacy/shared/world';
 import * as THREE from 'three';
 import type { RenderConfig } from '../config/clientConfig.js';
+import { deformedSlopeAt } from '../terrain/deformedSurface.js';
 import type { ClientWeatherState, ClientWeatherStateMachine } from './ClientWeatherStateMachine.js';
 import { type AtmosphereParams, atmosphereFromConfig } from './environment/atmosphere.js';
 import { worldColour } from './worldPalette.ts';
@@ -102,6 +104,7 @@ import {
   updateGroundPixelAngle,
   updateGroundSun,
 } from './environment/ground.js';
+import { createGroundCover, type GroundCoverLayer } from './environment/groundCover.js';
 import { createLightningBolt, type LightningBolt } from './environment/lightningBolt.js';
 import { localSkyBrightness } from './environment/localBrightness.js';
 import {
@@ -171,7 +174,7 @@ import {
 import { createWaterGroundGuard, type WaterGroundGuard } from './environment/waterGroundGuard.js';
 import { createEnvironmentWeatherMachine } from './environment/weatherPresets.js';
 import { advanceWorldClock, applyServerClock, withTimeOfDay } from './environment/worldClock.ts';
-import { getTerrainParams } from './terrain/terrainState.js';
+import { getTerrainParams, surfaceNormalAt } from './terrain/terrainState.js';
 
 export type { RootSightUniforms as EnvironmentUniforms } from './environment/rootSightUniforms.js';
 
@@ -330,6 +333,9 @@ export class EnvironmentRenderer {
   private readonly bolt: LightningBolt;
   private readonly rain: RainSystem;
   private readonly groundMaterial: THREE.MeshStandardMaterial;
+  private readonly groundCoverLayer: GroundCoverLayer;
+  private groundCoverDensity = 1;
+  private rainParticleScale = 1;
   private groundMesh: THREE.Mesh | null;
   /** The play disc, kept so terrain edits can rebuild it from the new surface. */
   private playDisk: THREE.Mesh | null = null;
@@ -641,6 +647,37 @@ export class EnvironmentRenderer {
     // 2. Terrain and the Root Sight cutaway.
     const ground = createGround(scene, config, soilUniforms, tuning.showGround ?? true);
     this.groundMaterial = ground.material;
+    // The cover is built after the ground so it can stand on the same surface,
+    // and before the water field so its callbacks can resolve the live field on
+    // every rebuild. It is scenery: no collider is registered for it.
+    this.groundCoverLayer = createGroundCover(scene, config, tuning.showGround ?? true);
+    // The river's level is surveyed into the ground, not solved around the
+    // player, so the water field never holds it. Resolving the route once keeps
+    // the per-blade test a point query, and folding its depth into the water
+    // sampler keeps placement's one "no water" rule in one place.
+    const river = riverPath(getTerrainParams());
+    const riverReachM = river ? river.halfWidthM + river.apronM : 0;
+    const riverEdgeM = river ? river.halfWidthM + Math.max(0, config.groundCoverWaterMarginM) : 0;
+    this.groundCoverLayer.setPlacement({
+      // The same drawn surface the plants, colliders and water stand on: the
+      // field with any crater drop removed.
+      groundYAt: (x, z) => this.deformedGroundYAt(x, z),
+      // The slope has to follow the same offset: a crater wall is steep ground
+      // even where the base field under it is nearly flat.
+      slopeAt: (x, z) => deformedSlopeAt(surfaceNormalAt(x, z), this.terrainOffsetAt, x, z),
+      // The soil shader paints from the field's own depth, so that depth is the
+      // water the cover must keep off. The field is re-sampled against the
+      // deformed ground on an edit; the sea test follows that ground too, and
+      // the river is a plan test on its channel.
+      waterDepthAt: (x, z) => {
+        const solved = this.surfaceWater?.depthAt(x, z) ?? 0;
+        if (!river) return solved;
+        const hit = riverNearest(river, x, z, riverReachM);
+        const channel = hit !== null && hit.distanceM <= riverEdgeM;
+        return channel ? Math.max(solved, river.waterDepthM) : solved;
+      },
+      seaSurfaceYAt: (x, z) => this.ocean?.seaSurfaceYAt(x, z) ?? null,
+    });
     this.groundMesh = ground.mesh;
     this.playDisk = ground.terrainMeshes.find((mesh) => mesh.name === 'planet-play-disk') ?? null;
     this.terrainMeshes = ground.terrainMeshes;
@@ -927,9 +964,9 @@ export class EnvironmentRenderer {
       dampHaloCells:
         this.waterTuning.wetGroundHaloCells ?? DEFAULT_SURFACE_WATER_FIELD.dampHaloCells,
     });
-    this.surfaceWater.setTerrainSampler((x, z) =>
-      planetTerrainY(this.planetRadiusM, x, z, getTerrainParams()),
-    );
+    // The water is solved against the drawn ground, crater drop included, and
+    // `setTerrainOffset` re-samples it when an edit moves the bed.
+    this.surfaceWater.setTerrainSampler((x, z) => this.deformedGroundYAt(x, z));
     // 4a. Basins the terrain already closes hold water before it rains. The
     // survey is the same priority flood the river uses, so the lakes sit in the
     // hollows the drainage defines instead of being placed by hand.
@@ -979,16 +1016,7 @@ export class EnvironmentRenderer {
       // The water decides whether it is under the drawn ground, not merely
       // under the field: the disc's 2 m triangles and the ring's coarser ones
       // both sit below the field on a rise. Build one guard for both surfaces.
-      const playRadiusM = config.terrainRadius;
-      this.waterGroundGuard = createWaterGroundGuard({
-        playRadiusM,
-        planetRadiusM: this.planetRadiusM,
-        sampleY: (x, z) =>
-          Math.hypot(x, z) <= playRadiusM
-            ? planetTerrainY(this.planetRadiusM, x, z, getTerrainParams())
-            : this.horizonRingHeightAt(x, z),
-        tuning: this.waterTuning,
-      });
+      this.waterGroundGuard = this.buildWaterGroundGuard();
       this.surfaceWaterMesh?.setGroundGuard(this.waterGroundGuard);
       this.undergroundWaterMesh?.setGroundGuard(this.waterGroundGuard);
     }
@@ -1063,18 +1091,13 @@ export class EnvironmentRenderer {
    * hollow out to where its ground rises back to the mouth, up to
    * CAVITY_WATER_DRAIN_APERTURES apertures.
    */
-  private cavityWaterCutRadius(
-    centreX: number,
-    centreZ: number,
-    apertureM: number,
-    terrain: ReturnType<typeof getTerrainParams>,
-  ): number {
+  private cavityWaterCutRadius(centreX: number, centreZ: number, apertureM: number): number {
     const base = apertureM * CAVITY_CUT_OVERREACH;
     const limit = apertureM * CAVITY_WATER_DRAIN_APERTURES;
     if (!(apertureM > 0) || limit <= base) return Math.max(0, base);
     const key = `${centreX.toFixed(2)}|${centreZ.toFixed(2)}|${apertureM.toFixed(3)}`;
     if (key === this.waterCutKey) return this.waterCutRadiusM;
-    const groundAt = (x: number, z: number) => planetTerrainY(this.planetRadiusM, x, z, terrain);
+    const groundAt = (x: number, z: number) => this.deformedGroundYAt(x, z);
     // The mouth's plane sits on the highest ground beneath the lip: that is what
     // the bowl's rim is fitted to.
     let mouthY = groundAt(centreX, centreZ);
@@ -1154,13 +1177,12 @@ export class EnvironmentRenderer {
   private clampTableToTerrain(field: WaterTableField): WaterTableField {
     const cells = Math.round(field.cells);
     if (cells <= 0 || field.heights.length < cells * cells) return field;
-    const terrain = getTerrainParams();
     const heights = new Float32Array(field.heights.length);
     let clampedAny = false;
     for (let i = 0; i < heights.length; i += 1) {
       const x = field.originX + (i % cells) * field.cellSizeM;
       const z = field.originZ + Math.floor(i / cells) * field.cellSizeM;
-      const ceiling = planetTerrainY(this.planetRadiusM, x, z, terrain) - 0.05;
+      const ceiling = this.deformedGroundYAt(x, z) - 0.05;
       const height = field.heights[i];
       if (height > ceiling) {
         heights[i] = ceiling;
@@ -1302,8 +1324,8 @@ export class EnvironmentRenderer {
    */
   public flashLightning(x: number, z: number, radiusM = 6): void {
     if (!Number.isFinite(x) || !Number.isFinite(z)) return;
-    const y =
-      this.planetRadiusM > 0 ? planetTerrainY(this.planetRadiusM, x, z, getTerrainParams()) : 0;
+    // A bolt lands on the drawn surface: a crater floor, not the field above it.
+    const y = this.planetRadiusM > 0 ? this.deformedGroundYAt(x, z) : 0;
     this.bolt.strike(x, y, z, radiusM, this.camera.position);
     // Lightning lights the air it falls through, so a bolt a hundred metres away
     // cannot turn the sky beside this player white. The bolt and its light share
@@ -1383,8 +1405,7 @@ export class EnvironmentRenderer {
     const depth = this.surfaceWater?.depthAt(eye.x, eye.z) ?? 0;
     if (depth > 0) {
       surfaces.push({
-        height:
-          planetTerrainY(this.planetRadiusM, eye.x, eye.z, getTerrainParams()) + depth + 0.005,
+        height: this.deformedGroundYAt(eye.x, eye.z) + depth + 0.005,
         kind: 'puddle',
       });
     }
@@ -1436,6 +1457,23 @@ export class EnvironmentRenderer {
     if (!Number.isFinite(x) || !Number.isFinite(z)) return;
     this.groundAnchorX = x;
     this.groundAnchorZ = z;
+  }
+
+  /**
+   * Apply the active tier's secondary budgets.
+   *
+   * These are shares, not counts: the config still owns the hard instance and
+   * particle ceilings, and the tier only decides how much of each is drawn.
+   */
+  public setQualityBudgets(groundCoverDensity: number, rainParticleScale: number): void {
+    if (Number.isFinite(groundCoverDensity) && groundCoverDensity !== this.groundCoverDensity) {
+      this.groundCoverDensity = Math.max(0, Math.min(1, groundCoverDensity));
+      this.groundCoverLayer.setDensity(this.groundCoverDensity);
+    }
+    if (Number.isFinite(rainParticleScale) && rainParticleScale !== this.rainParticleScale) {
+      this.rainParticleScale = Math.max(0, Math.min(1, rainParticleScale));
+      this.rain.setDensityScale(this.rainParticleScale);
+    }
   }
 
   public update(dt: number, devOverrideUntil = 0, viewportHeightPx = 0): void {
@@ -1503,14 +1541,10 @@ export class EnvironmentRenderer {
       // Compare with the drawn terrain height, not the bare sphere. The relief
       // can be metres above the sphere, so a camera below a hill was still
       // classified as above ground: the sky painted under it and every ground
-      // shell stayed visible, producing the nested "layers of hell".
-      const terrain = getTerrainParams();
-      const surfaceY = planetTerrainY(
-        this.planetRadiusM,
-        this.camera.position.x,
-        this.camera.position.z,
-        terrain,
-      );
+      // shell stayed visible, producing the nested "layers of hell". The crater
+      // drop belongs to that drawn height: a floor lowered below the base field
+      // is still surface, not the inside of the earth.
+      const surfaceY = this.deformedGroundYAt(this.camera.position.x, this.camera.position.z);
       const eyeUnderNearPole = this.camera.position.y < surfaceY - 0.02;
       // How much air is between the eye and space. Everything above the soil is
       // a shell with a scale height of a few kilometres: a hill is still the
@@ -1787,7 +1821,6 @@ export class EnvironmentRenderer {
     }
     this.elapsedSeconds += dt;
     if (this.cavityBowl) {
-      const terrain = getTerrainParams();
       // Deepest root bubble the cavity has to hold. Each node carries its own
       // radius in w, so the bottom of a root is y - w * progress; the bowl's
       // floor is placed below it rather than at a fraction of the mouth.
@@ -1807,7 +1840,7 @@ export class EnvironmentRenderer {
         this.soilUniforms.uRootSightCenter.value,
         this.soilUniforms.uRootSightRadius.value,
         this.soilUniforms.uRootSightProgress.value,
-        (x, z) => planetTerrainY(this.planetRadiusM, x, z, terrain),
+        (x, z) => this.deformedGroundYAt(x, z),
         this.camera.position,
         this.soilUniforms.uRootSightApertureRadius.value,
         deepestRootY,
@@ -1845,7 +1878,6 @@ export class EnvironmentRenderer {
                 cavityX,
                 cavityZ,
                 this.soilUniforms.uRootSightApertureRadius.value,
-                terrain,
               )
             : 0,
         );
@@ -2006,24 +2038,18 @@ export class EnvironmentRenderer {
     // anchored to the player every frame: baking it only while rain fell left
     // yesterday's puddles behind the moment the player walked away from them.
     this.rain.follow(this.camera.position);
-    // The rings land on the drawn surface under the eye, not on a plane at zero.
+    // The rings land on the drawn surface under the eye, not on a plane at zero
+    // or on the field a crater removed.
     this.rain.setGround(
       this.planetRadiusM > 0
-        ? planetTerrainY(
-            this.planetRadiusM,
-            this.camera.position.x,
-            this.camera.position.z,
-            getTerrainParams(),
-          )
+        ? this.deformedGroundYAt(this.camera.position.x, this.camera.position.z)
         : this.camera.position.y - 1.7,
     );
     // A landing and a puddle both stand on the height field the ground is drawn
-    // from, not on a plane at zero.
+    // from, crater drop included, not on a plane at zero.
     if (this.planetRadiusM > 0 && !this.terrainSamplerBound) {
       this.terrainSamplerBound = true;
-      this.rain.setTerrainSampler((x, z) =>
-        planetTerrainY(this.planetRadiusM, x, z, getTerrainParams()),
-      );
+      this.rain.setTerrainSampler((x, z) => this.deformedGroundYAt(x, z));
     }
     // Rain does not fall into the cavity: the opening is air, and a streak over
     // it was the one thing that made the cut look like a decal on a solid plane.
@@ -2218,7 +2244,32 @@ export class EnvironmentRenderer {
       if (uniforms.uEyeAltitudeM) uniforms.uEyeAltitudeM.value = this.eyeAltitudeM;
     }
 
-    // 6. Lightning is composed into the ambient baseline by updateSunPosition,
+    // 7. Ground cover. It is anchored to the player's feet, not the eye, so
+    //    orbiting the camera does not slide the field. Above a few field radii
+    //    it is below a pixel and only costs triangles, so it is hidden; a buried
+    //    eye has no surface blades to see. The Root Sight opening excludes the
+    //    blades over the hole, and the placement's water sampler excludes every
+    //    puddle, lake, river and sea column.
+    {
+      const coverX = Number.isFinite(this.groundAnchorX)
+        ? this.groundAnchorX
+        : this.camera.position.x;
+      const coverZ = Number.isFinite(this.groundAnchorZ)
+        ? this.groundAnchorZ
+        : this.camera.position.z;
+      this.groundCoverLayer.update(dt, coverX, coverZ, {
+        visible:
+          !this.eyeUnderSoil &&
+          !this.planetViewActive &&
+          this.eyeAltitudeM < this.config.groundCoverRadiusM * 4,
+        cavityOpen: this.soilUniforms.uRootSightProgress.value > 0.01,
+        cavityCenterX: this.soilUniforms.uRootSightApertureCenter.value.x,
+        cavityCenterZ: this.soilUniforms.uRootSightApertureCenter.value.z,
+        cavityRadiusM: this.soilUniforms.uRootSightApertureRadius.value,
+      });
+    }
+
+    // 8. Lightning is composed into the ambient baseline by updateSunPosition,
     //    so there is no per-frame accumulation here.
   }
 
@@ -3082,6 +3133,40 @@ export class EnvironmentRenderer {
   }
 
   /**
+   * World Y of the drawn ground: the field with any crater drop removed.
+   *
+   * The disc, colliders, plants, ground cover and standing water all stand on
+   * this surface, so none of them floats over or sinks into a crater.
+   */
+  private deformedGroundYAt(x: number, z: number): number {
+    const base = planetTerrainY(this.planetRadiusM, x, z, getTerrainParams());
+    return base - (this.terrainOffsetAt?.(x, z) ?? 0);
+  }
+
+  /**
+   * Bake the water's ground guard from the surface as it is now.
+   *
+   * The guard is a pair of height textures, not a live query, so a bed that
+   * moves after a crater needs a new pair. Build at setup and on every edit;
+   * crater records are rare enough that rebuilding is cheaper than reading the
+   * terrain per water fragment.
+   */
+  private buildWaterGroundGuard(): WaterGroundGuard {
+    const playRadiusM = this.config.terrainRadius;
+    return createWaterGroundGuard({
+      playRadiusM,
+      planetRadiusM: this.planetRadiusM,
+      // Inside the play area the guard reads the deformed disc; past it the
+      // already-shifted horizon ring. Both are current at build time.
+      sampleY: (x, z) =>
+        Math.hypot(x, z) <= playRadiusM
+          ? this.deformedGroundYAt(x, z)
+          : this.horizonRingHeightAt(x, z),
+      tuning: this.waterTuning,
+    });
+  }
+
+  /**
    * Lower the drawn play disc by a surface offset (terrain edits), in place.
    *
    * The bowl mesh and the shader discard this replaces were a second ground: the
@@ -3093,6 +3178,21 @@ export class EnvironmentRenderer {
   setTerrainOffset(offsetAt: (x: number, z: number) => number): void {
     if (!this.playDisk) return;
     this.terrainOffsetAt = offsetAt;
+    // The guard baked the old bed. Rebuild it from the new surface and hand it
+    // to both water bodies, then release the textures the shader no longer uses.
+    if (this.waterGroundGuard) {
+      const guard = this.buildWaterGroundGuard();
+      this.surfaceWaterMesh?.setGroundGuard(guard);
+      this.undergroundWaterMesh?.setGroundGuard(guard);
+      this.waterGroundGuard.dispose();
+      this.waterGroundGuard = guard;
+    }
+    // The standing water is solved against the ground, so a crater moves its
+    // bed as well: re-sample or a lake keeps the shoreline from before the hole.
+    this.surfaceWater?.setTerrainSampler((x, z) => this.deformedGroundYAt(x, z));
+    // The mouth and its water cut are fitted to the ground, so the cached drain
+    // radius belongs to the surface that has just moved.
+    this.waterCutKey = '';
     // A newer edit supersedes an unfinished pass: both jobs rebuild from the
     // cached base, so restarting cannot double-apply an offset.
     const jobs: (SurfaceUpdateStep | null)[] = [];
@@ -3134,6 +3234,7 @@ export class EnvironmentRenderer {
    * below is this class's own.
    */
   public dispose(): void {
+    this.groundCoverLayer.dispose();
     this.surfaceWater?.dispose();
     this.surfaceWater = null;
     if (this.surfaceWaterMesh) {

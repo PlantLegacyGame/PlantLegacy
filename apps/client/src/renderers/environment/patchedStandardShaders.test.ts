@@ -25,6 +25,7 @@ import type { RenderConfig } from '../../config/clientConfig.ts';
 import { createCavityBowl } from './cavity/bowlMesh.ts';
 import { applyConfigPalette, glslErrors, undefinedTokens, varyings } from './glslCompile.ts';
 import { createGround } from './ground.ts';
+import { createGroundCover } from './groundCover.ts';
 import { createRootSightUniforms } from './rootSightUniforms.ts';
 import { applyAtmosphereToStandardMaterial } from './standardAtmosphere.ts';
 import { assembleThreeProgram } from './threeProgram.ts';
@@ -44,6 +45,16 @@ const groundConfig = {
   soilMineralStrength: 1,
 } as unknown as RenderConfig;
 
+const groundCoverConfig = {
+  groundCoverEnabled: true,
+  groundCoverMaxInstances: 8,
+  groundCoverWidthRatio: 0.08,
+  groundCoverWindStrength: 0.2,
+  groundCoverWindSpeed: 1.5,
+  groundCoverRadiusM: 10,
+  groundCoverFadeStart: 0.7,
+} as unknown as RenderConfig;
+
 const atmosphereMaterial = new THREE.MeshStandardMaterial();
 applyAtmosphereToStandardMaterial(atmosphereMaterial);
 
@@ -61,7 +72,19 @@ const PATCHED = [
       .material as THREE.MeshStandardMaterial,
   },
   { name: 'standardAtmosphere', uniform: 'uAtmoExtinction', material: atmosphereMaterial },
-].map((patch) => ({ ...patch, program: assembleThreeProgram(patch.material) }));
+  {
+    name: 'groundCover',
+    uniform: 'uCoverTime',
+    material: createGroundCover(new THREE.Scene(), groundCoverConfig, false).mesh
+      .material as THREE.MeshLambertMaterial,
+    // The layer is only ever drawn from an InstancedMesh with per-instance
+    // tints; the shader's attribute declarations depend on both defines.
+    options: { instancing: true, instancingColor: true },
+  },
+].map((patch) => ({
+  ...patch,
+  program: assembleThreeProgram(patch.material, 'options' in patch ? patch.options : {}),
+}));
 
 for (const { name, uniform: patchUniform, program } of PATCHED) {
   test(`${name} compiles as three assembles it`, async () => {
@@ -83,7 +106,7 @@ for (const { name, uniform: patchUniform, program } of PATCHED) {
       assert.match(source, /#define SHADER_NAME/, `${name}: no three prefix`);
     }
     assert.ok(
-      program.fragment.includes(patchUniform),
+      program.vertex.includes(patchUniform) || program.fragment.includes(patchUniform),
       `${name}: the patch never reached the program (no ${patchUniform})`,
     );
   });

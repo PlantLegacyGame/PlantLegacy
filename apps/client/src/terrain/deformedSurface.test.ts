@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { craterShape, planetSurfaceGravity } from '@plant-legacy/shared/damage';
 import type { CraterRecord } from '../renderers/environment/craterField.ts';
-import { craterDropAt, nodeWorldY } from './deformedSurface.ts';
+import { craterDropAt, deformedSlopeAt, nodeWorldY } from './deformedSurface.ts';
 
 const BODY = { radiusM: 100_000, densityKgPerM3: 3_000 };
 
@@ -42,6 +42,22 @@ describe('deformed ground surface (slice 1)', () => {
     const both = craterDropAt([a, b], 100, 0, 1_000);
     assert.ok(both > craterDropAt([a], 100, 0, 1_000));
     assert.equal(craterDropAt([a, b], 2, 0, 3), 3);
+  });
+
+  it('adds the crater wall to the base slope instead of reading the field alone', () => {
+    const flat = { x: 0, y: 1, z: 0 };
+    // A 45-degree base keeps its angle where no crater reaches.
+    const base = { x: -Math.SQRT1_2, y: Math.SQRT1_2, z: 0 };
+    assert.ok(Math.abs(deformedSlopeAt(base, null, 0, 0) - Math.PI / 4) < 1e-9);
+
+    // A bowl that falls twice as fast as the base slope exactly cancels it:
+    // the drop is subtracted, not added to the field's gradient.
+    const bowl = (x: number, z: number) => Math.max(0, 4 - x * x - z * z);
+    const downEast = { x: 2 / Math.sqrt(5), y: 1 / Math.sqrt(5), z: 0 };
+    assert.ok(Math.abs(deformedSlopeAt(downEast, bowl, 1, 0)) < 1e-9);
+    // On flat ground the same bowl is a wall, and its rim returns to flat.
+    assert.ok(Math.abs(deformedSlopeAt(flat, bowl, 1, 0) - Math.atan(2)) < 1e-9);
+    assert.equal(deformedSlopeAt(flat, bowl, 3, 0), 0);
   });
 
   it('does not sink a server node that the server already settled', () => {

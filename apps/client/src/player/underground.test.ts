@@ -67,6 +67,14 @@ describe('underground tests', () => {
     assert.equal(isBelowSoil({ x: 0, y: spawnGround, z: 0 }, surface), false);
   });
 
+  it('reads a crater floor as surface rather than the inside of the earth', () => {
+    const surface = { planetRadiusM: 0, terrain: FLAT, offsetAt: () => 3 };
+    assert.equal(groundWorldY(surface, 0, 0), -3);
+    // The floor is below the base field but it is still the drawn ground.
+    assert.equal(isBelowSoil({ x: 0, y: -3, z: 0 }, surface), false);
+    assert.equal(isBelowSoil({ x: 0, y: -3.5, z: 0 }, surface), true);
+  });
+
   it('honours a caller tolerance for "clearly underground"', () => {
     const surface = { planetRadiusM: 0, terrain: FLAT };
     const justUnder = { x: 0, y: -0.03, z: 0 };

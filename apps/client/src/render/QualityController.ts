@@ -22,6 +22,16 @@ export interface QualityTier {
   shadowMapSize: number;
   maxTriangles: number;
   antialiasing: boolean;
+  /** Share of the ground-cover instance budget this tier may draw, 0..1. */
+  groundCoverDensity: number;
+  /** Share of the configured rain instances this tier may draw, 0..1. */
+  rainParticleScale: number;
+}
+
+/** The CSS-pixel viewport a pixel budget is measured against. */
+export interface PixelViewport {
+  widthPx: number;
+  heightPx: number;
 }
 
 export interface QualityConfig {
@@ -33,6 +43,15 @@ export interface QualityConfig {
   /** AL-03: how long the cost must stay out of band before the floor moves. */
   qualityEmergencyAfterMs: number;
   maxPixelRatio: number;
+  /**
+   * Hard ceiling on rendered pixels (CSS pixels × ratio²), or 0 for no ceiling.
+   *
+   * This is independent of the display's density: a 4K panel at ratio 1 is
+   * 8.3 MP, so a native-ratio cap alone still lets the frame cost grow with the
+   * monitor. The budget is the number the renderer may never exceed, even when
+   * the visual resolution floor would ask for more.
+   */
+  maxRenderPixels?: number;
   qualityTiers: QualityTier[];
   /** Frame cost below which detail is restored (ms). */
   gpuBandMinMs: number;
@@ -60,6 +79,30 @@ export interface QualityConfig {
 function nativeRatio(config: QualityConfig): number {
   const native = config.nativePixelRatio;
   return typeof native === 'number' && Number.isFinite(native) && native > 0 ? native : 1;
+}
+
+/**
+ * Ratio ceiling that lands at or under the configured pixel budget.
+ *
+ * `setPixelRatio(r)` makes the drawing buffer `w * r` by `h * r`, so the budget
+ * is spent as `r²`. Infinity means "no budget", which is what an absent or
+ * non-positive value means rather than a zero-pixel frame.
+ */
+export function pixelBudgetRatio(config: QualityConfig, viewport?: PixelViewport): number {
+  const budget = config.maxRenderPixels;
+  if (typeof budget !== 'number' || !Number.isFinite(budget) || budget <= 0) return Infinity;
+  if (!viewport) return Infinity;
+  const width = Number.isFinite(viewport.widthPx) ? Math.max(1, viewport.widthPx) : 1;
+  const height = Number.isFinite(viewport.heightPx) ? Math.max(1, viewport.heightPx) : 1;
+  return Math.sqrt(budget / (width * height));
+}
+
+/** The most pixels the band may ask for: display density, config, and the hard budget. */
+function pixelCeiling(config: QualityConfig, viewport?: PixelViewport): number {
+  return Math.max(
+    0.01,
+    Math.min(config.maxPixelRatio, nativeRatio(config), pixelBudgetRatio(config, viewport)),
+  );
 }
 
 export interface QualitySample {
@@ -126,16 +169,24 @@ export function createQualityState(config?: QualityConfig): QualityState {
  * Follow-up 5). `maxPixelRatio` stays the absolute bound for a display whose
  * own density is that high.
  */
-export function effectivePixelRatio(state: QualityState, config: QualityConfig): number {
+export function effectivePixelRatio(
+  state: QualityState,
+  config: QualityConfig,
+  viewport?: PixelViewport,
+): number {
   const tiers = config.qualityTiers.length > 0 ? config.qualityTiers : DEFAULT_TIERS;
   const tier = tiers[Math.min(Math.max(0, state.tier), tiers.length - 1)];
   const base = Math.max(0.01, tier.pixelRatio);
-  const ceiling = Math.min(config.maxPixelRatio, nativeRatio(config));
+  const ceiling = pixelCeiling(config, viewport);
   const floor =
     Number.isFinite(state.floorRatio) && state.floorRatio > 0
       ? state.floorRatio
       : config.resolutionFloor;
-  return clamp(base * state.pixelScale, floor, ceiling);
+  // The hard budget wins over the visual floor. A 4K window at the normal 0.9
+  // floor is still 7.5 MP; clamping up to that floor would make max_render_pixels
+  // a suggestion instead of a budget. The floor is lowered to the ceiling rather
+  // than the ceiling raised to the floor.
+  return clamp(base * state.pixelScale, Math.min(floor, ceiling), ceiling);
 }
 
 /**
@@ -146,12 +197,20 @@ export function effectivePixelRatio(state: QualityState, config: QualityConfig):
  * the expensive one it replaced - a visible pop and a slower frame. Keep the
  * effective ratio and the draw-distance spend, so a drop can only remove cost.
  */
-function dropTier(state: QualityState, tiers: QualityTier[], config: QualityConfig): void {
-  const previousRatio = effectivePixelRatio(state, config);
+function dropTier(
+  state: QualityState,
+  tiers: QualityTier[],
+  config: QualityConfig,
+  viewport?: PixelViewport,
+): void {
+  const previousRatio = effectivePixelRatio(state, config, viewport);
   state.tier = Math.max(0, state.tier - 1);
   const base = Math.max(0.01, tiers[state.tier].pixelRatio);
-  const minScale = Math.max(0.05, state.floorRatio / base);
-  const maxScale = Math.max(minScale, config.maxPixelRatio / base);
+  // The hard budget lowers the floor too: the resolution lever must still be
+  // able to spend pixels below the visual floor when the budget is under it.
+  const floorRatio = Math.min(state.floorRatio, pixelCeiling(config, viewport));
+  const minScale = Math.max(0.05, floorRatio / base);
+  const maxScale = Math.max(minScale, pixelCeiling(config, viewport) / base);
   state.pixelScale = clamp(previousRatio / base, minScale, maxScale);
 }
 
@@ -166,6 +225,7 @@ export function nextQualityState(
   sample: QualitySample,
   config: QualityConfig,
   now: number,
+  viewport?: PixelViewport,
 ): QualityState {
   const tiers = config.qualityTiers.length > 0 ? config.qualityTiers : DEFAULT_TIERS;
   const maxTier = tiers.length - 1;
@@ -211,8 +271,11 @@ export function nextQualityState(
   // The levers are multipliers on the tier's own pixel ratio, so their bounds
   // are relative to it: the effective ratio must stay inside the configured
   // floor and ceiling.
-  const minScale = Math.max(0.05, state.floorRatio / tierBase);
-  const maxScale = Math.max(minScale, config.maxPixelRatio / tierBase);
+  // Mirror `effectivePixelRatio`: the visual floor cannot sit above the hard
+  // pixel ceiling, or the lever has nowhere to go on a 4K pane.
+  const floorRatio = Math.min(state.floorRatio, pixelCeiling(config, viewport));
+  const minScale = Math.max(0.05, floorRatio / tierBase);
+  const maxScale = Math.max(minScale, pixelCeiling(config, viewport) / tierBase);
 
   const overBudget = Number.isFinite(smoothCost) && smoothCost > budgetMax;
   if (!overBudget) state.overBudgetSinceMs = 0;
@@ -255,7 +318,7 @@ export function nextQualityState(
   // A triangle overflow is a hard budget: the tier itself is too expensive, so
   // resolution would not fix it. Drop the tier without handing pixels back.
   if (trianglesOver && state.tier > 0) {
-    dropTier(state, tiers, config);
+    dropTier(state, tiers, config, viewport);
     state.lastChangeMs = now;
     return state;
   }
@@ -271,7 +334,7 @@ export function nextQualityState(
         state.drawDistanceScale - DISTANCE_STEP,
       );
     } else if (state.tier > 0) {
-      dropTier(state, tiers, config);
+      dropTier(state, tiers, config, viewport);
     }
     state.lastChangeMs = now;
     return state;
@@ -291,7 +354,7 @@ export function nextQualityState(
   // real measurement a tier is still never promoted on vsync alone.
   const recoveryCeiling = Math.min(
     maxScale,
-    Math.max(minScale, Math.min(config.maxPixelRatio, nativeRatio(config)) / tierBase),
+    Math.max(minScale, pixelCeiling(config, viewport) / tierBase),
   );
 
   // Keep the state honest when the ceiling drops (a tier change or the first
@@ -317,6 +380,7 @@ export class QualityController {
   private readonly config: QualityConfig;
   private readonly state: QualityState;
   private readonly tiers: QualityTier[];
+  private viewport: PixelViewport | undefined;
 
   constructor(config: QualityConfig) {
     this.config = config;
@@ -343,7 +407,13 @@ export class QualityController {
 
   /** Effective pixel ratio: the tier's base ratio times the band's multiplier. */
   get pixelRatio(): number {
-    return effectivePixelRatio(this.state, this.config);
+    return effectivePixelRatio(this.state, this.config, this.viewport);
+  }
+
+  /** Tell the band the CSS-pixel area it is budgeting pixels for. */
+  setViewport(widthPx: number, heightPx: number): void {
+    if (!(widthPx > 0) || !(heightPx > 0)) return;
+    this.viewport = { widthPx, heightPx };
   }
 
   get drawDistanceScale(): number {
@@ -366,9 +436,17 @@ export class QualityController {
     return this.activeTier.maxTriangles;
   }
 
+  get groundCoverDensity(): number {
+    return this.activeTier.groundCoverDensity;
+  }
+
+  get rainParticleScale(): number {
+    return this.activeTier.rainParticleScale;
+  }
+
   /** One band decision. Call once per frame with the measured costs. */
   update(sample: QualitySample, now = performance.now()): void {
-    nextQualityState(this.state, sample, this.config, now);
+    nextQualityState(this.state, sample, this.config, now, this.viewport);
   }
 
   /** The live band state, for the dev readout and for support reports. */
@@ -391,15 +469,33 @@ function clamp(value: number, min: number, max: number): number {
 }
 
 export const DEFAULT_TIERS: QualityTier[] = [
-  { name: 'low', pixelRatio: 1, shadowMapSize: 1024, maxTriangles: 50000, antialiasing: false },
+  {
+    name: 'low',
+    pixelRatio: 1,
+    shadowMapSize: 1024,
+    maxTriangles: 50000,
+    antialiasing: false,
+    groundCoverDensity: 0.35,
+    rainParticleScale: 0.55,
+  },
   {
     name: 'medium',
     pixelRatio: 1.5,
     shadowMapSize: 2048,
     maxTriangles: 200000,
     antialiasing: true,
+    groundCoverDensity: 0.65,
+    rainParticleScale: 0.8,
   },
-  { name: 'high', pixelRatio: 2, shadowMapSize: 2048, maxTriangles: 500000, antialiasing: true },
+  {
+    name: 'high',
+    pixelRatio: 2,
+    shadowMapSize: 2048,
+    maxTriangles: 500000,
+    antialiasing: true,
+    groundCoverDensity: 1,
+    rainParticleScale: 1,
+  },
 ];
 
 export function createQualityController(config: QualityConfig): QualityController {

@@ -35,6 +35,7 @@ const WORLD_FILES = [
   './environment/waterMaterial.ts',
   './environment/surfaceWaterMesh.ts',
   './environment/ocean.ts',
+  './environment/groundCover.ts',
   './environment/rainSystem.ts',
 ];
 

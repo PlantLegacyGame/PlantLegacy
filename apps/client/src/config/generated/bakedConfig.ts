@@ -2893,6 +2893,7 @@ export const BAKED_CONFIG: Record<string, unknown> = {
     "resolution_floor_emergency": 0.75,
     "quality_emergency_after_ms": 5000,
     "max_pixel_ratio": 2,
+    "max_render_pixels": 3700000,
     "camera_smoothing": 0.14,
     "camera_mode": "free",
     "camera_min_distance": 1,
@@ -2924,23 +2925,43 @@ export const BAKED_CONFIG: Record<string, unknown> = {
         "pixel_ratio": 0.85,
         "shadow_map_size": 1024,
         "max_triangles": 50000,
-        "antialiasing": false
+        "antialiasing": false,
+        "ground_cover_density": 0.35,
+        "rain_particle_scale": 0.55
       },
       {
         "name": "medium",
         "pixel_ratio": 1,
         "shadow_map_size": 1024,
         "max_triangles": 200000,
-        "antialiasing": true
+        "antialiasing": true,
+        "ground_cover_density": 0.65,
+        "rain_particle_scale": 0.8
       },
       {
         "name": "high",
         "pixel_ratio": 1.25,
         "shadow_map_size": 2048,
         "max_triangles": 500000,
-        "antialiasing": true
+        "antialiasing": true,
+        "ground_cover_density": 1,
+        "rain_particle_scale": 1
       }
     ],
+    "ground_cover_enabled": true,
+    "ground_cover_max_instances": 30000,
+    "ground_cover_radius_m": 24,
+    "ground_cover_cell_m": 0.3,
+    "ground_cover_height_m": 0.34,
+    "ground_cover_height_variation": 0.45,
+    "ground_cover_width_ratio": 0.09,
+    "ground_cover_slope_limit_rad": 0.95,
+    "ground_cover_water_margin_m": 0.02,
+    "ground_cover_fade_start": 0.7,
+    "ground_cover_wind_strength": 0.18,
+    "ground_cover_wind_speed": 1.7,
+    "ground_cover_rebuild_m": 2,
+    "ground_cover_refresh_s": 1,
     "debug_overlay_enabled": true,
     "pause_on_hidden": true,
     "sky_zenith_day": "#3E6E9C",

@@ -61,6 +61,8 @@ export interface RainSystem {
   setViewAltitude(altitudeM: number): void;
   /** 1 while it is falling, 0 when dry: how hard the ground is being rained on. */
   intensity(): number;
+  /** Share of the configured drops this quality tier may draw, 0..1. */
+  setDensityScale(scale: number): void;
 }
 
 /** Seed for the drop layout. Fixed, so the same field of rain is drawn on every
@@ -496,6 +498,10 @@ export function createRainSystem(
       if (mode === 'snow') drop.copy(worldColour('sky_horizon')).multiplyScalar(0.55 + 0.45 * dim);
       else drop.copy(color);
       material.uniforms.uLight.value = dim;
+    },
+    setDensityScale(scale: number) {
+      const clamped = Number.isFinite(scale) ? Math.max(0, Math.min(1, scale)) : 1;
+      geometry.instanceCount = Math.min(count, Math.floor(count * clamped));
     },
     intensity() {
       return visible ? 1 : 0;

@@ -165,8 +165,9 @@ function buildGroundTexture(
 }
 
 /**
- * Build the guard once. The terrain is static, so the textures do not need a
- * per-frame or per-upload rebuild.
+ * Snapshot the ground into the guard's two textures. A crater moves the bed, so
+ * the renderer rebuilds the guard through this factory when it moves the disc;
+ * the textures are not a live query and cannot follow the terrain on their own.
  */
 export function createWaterGroundGuard(options: WaterGroundGuardOptions): WaterGroundGuard {
   const extents = waterGroundExtents(options.playRadiusM, options.tuning);

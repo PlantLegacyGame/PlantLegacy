@@ -31,6 +31,10 @@ export const WORLD_ROLES = [
   'soil_mid',
   'soil_shade',
   'soil_wet',
+  // The ground's low growth and the blades it is drawn from share the same
+  // foliage ramp as the plant, a few steps down from its lit body.
+  'leaf_lit',
+  'leaf_shade',
   'water_shallow',
   'water_body',
   'water_deep',

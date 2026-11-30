@@ -43,6 +43,32 @@ test('the quality band is ordered and non-zero', () => {
   assert.ok(drawFloor > 0 && drawFloor <= 1, 'draw_distance_floor must be 0..1');
 });
 
+test('the hard pixel budget is a real ceiling', () => {
+  const budget = numberValue('max_render_pixels');
+  assert.ok(Number.isInteger(budget), 'max_render_pixels must be an integer');
+  assert.ok(budget >= 500_000, `max_render_pixels ${budget} cannot draw a usable frame`);
+});
+
+test('every quality tier carries the secondary budgets', () => {
+  const tiers = config.values.quality_tiers?.value;
+  assert.ok(Array.isArray(tiers) && tiers.length > 0, 'quality_tiers is empty');
+  let previousCover = -1;
+  let previousRain = -1;
+  for (const raw of tiers as Array<Record<string, unknown>>) {
+    const name = String(raw.name);
+    const cover = Number(raw.ground_cover_density);
+    const rain = Number(raw.rain_particle_scale);
+    assert.ok(cover >= 0 && cover <= 1, `${name} ground_cover_density must be 0..1`);
+    assert.ok(rain >= 0 && rain <= 1, `${name} rain_particle_scale must be 0..1`);
+    assert.ok(cover >= previousCover, `${name} ground cover goes backwards`);
+    assert.ok(rain >= previousRain, `${name} rain density goes backwards`);
+    previousCover = cover;
+    previousRain = rain;
+  }
+  assert.equal(previousCover, 1, 'the highest tier should spend the full cover budget');
+  assert.equal(previousRain, 1, 'the highest tier should spend the full rain budget');
+});
+
 test('every size class can be resolved', () => {
   const sizeClasses = config.values.size_classes?.value;
   assert.ok(Array.isArray(sizeClasses) && sizeClasses.length > 0, 'size_classes is empty');

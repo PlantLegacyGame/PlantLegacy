@@ -37,6 +37,8 @@ export interface RenderConfig {
   /** AL-03: sustained overload before that floor is used, in ms. */
   qualityEmergencyAfterMs: number;
   maxPixelRatio: number;
+  /** Hard ceiling on rendered pixels, CSS width x height x ratio squared. */
+  maxRenderPixels: number;
   /** AL-03: frame cost below which detail is restored, in ms. */
   gpuBandMinMs: number;
   /** AL-03: frame cost above which detail is spent, in ms. */
@@ -119,7 +121,24 @@ export interface RenderConfig {
     shadowMapSize: number;
     maxTriangles: number;
     antialiasing: boolean;
+    groundCoverDensity: number;
+    rainParticleScale: number;
   }>;
+  /** Instanced ground cover: visual only, no collider or gameplay state. */
+  groundCoverEnabled: boolean;
+  groundCoverMaxInstances: number;
+  groundCoverRadiusM: number;
+  groundCoverCellM: number;
+  groundCoverHeightM: number;
+  groundCoverHeightVariation: number;
+  groundCoverWidthRatio: number;
+  groundCoverSlopeLimitRad: number;
+  groundCoverWaterMarginM: number;
+  groundCoverFadeStart: number;
+  groundCoverWindStrength: number;
+  groundCoverWindSpeed: number;
+  groundCoverRebuildM: number;
+  groundCoverRefreshS: number;
   // C03: Environment rendering
   skyZenithDay: string;
   skyHorizonDay: string;
@@ -457,6 +476,10 @@ interface QualityTierResponse {
   max_triangles?: number;
   maxTriangles?: number;
   antialiasing?: boolean;
+  ground_cover_density?: number;
+  groundCoverDensity?: number;
+  rain_particle_scale?: number;
+  rainParticleScale?: number;
 }
 
 interface SizeClassResponse {
@@ -482,6 +505,8 @@ interface RenderConfigResponse {
   qualityEmergencyAfterMs?: number;
   max_pixel_ratio?: number;
   maxPixelRatio?: number;
+  max_render_pixels?: number;
+  maxRenderPixels?: number;
   gpu_band_min_ms?: number;
   gpuBandMinMs?: number;
   gpu_band_max_ms?: number;
@@ -572,6 +597,34 @@ interface RenderConfigResponse {
   pauseOnHidden?: boolean;
   quality_tiers?: QualityTierResponse[];
   qualityTiers?: QualityTierResponse[];
+  ground_cover_enabled?: boolean;
+  groundCoverEnabled?: boolean;
+  ground_cover_max_instances?: number;
+  groundCoverMaxInstances?: number;
+  ground_cover_radius_m?: number;
+  groundCoverRadiusM?: number;
+  ground_cover_cell_m?: number;
+  groundCoverCellM?: number;
+  ground_cover_height_m?: number;
+  groundCoverHeightM?: number;
+  ground_cover_height_variation?: number;
+  groundCoverHeightVariation?: number;
+  ground_cover_width_ratio?: number;
+  groundCoverWidthRatio?: number;
+  ground_cover_slope_limit_rad?: number;
+  groundCoverSlopeLimitRad?: number;
+  ground_cover_water_margin_m?: number;
+  groundCoverWaterMarginM?: number;
+  ground_cover_fade_start?: number;
+  groundCoverFadeStart?: number;
+  ground_cover_wind_strength?: number;
+  groundCoverWindStrength?: number;
+  ground_cover_wind_speed?: number;
+  groundCoverWindSpeed?: number;
+  ground_cover_rebuild_m?: number;
+  groundCoverRebuildM?: number;
+  ground_cover_refresh_s?: number;
+  groundCoverRefreshS?: number;
   sky_zenith_day?: string;
   skyZenithDay?: string;
   sky_horizon_day?: string;
@@ -949,6 +1002,7 @@ function normalizeRenderConfig(data: RenderConfigResponse, fallback: RenderConfi
         fallback.qualityEmergencyAfterMs,
     ),
     maxPixelRatio: data.max_pixel_ratio ?? data.maxPixelRatio ?? fallback.maxPixelRatio,
+    maxRenderPixels: data.max_render_pixels ?? data.maxRenderPixels ?? fallback.maxRenderPixels,
     gpuBandMinMs: data.gpu_band_min_ms ?? data.gpuBandMinMs ?? fallback.gpuBandMinMs,
     gpuBandMaxMs: data.gpu_band_max_ms ?? data.gpuBandMaxMs ?? fallback.gpuBandMaxMs,
     qualityHoldMs: data.quality_hold_ms ?? data.qualityHoldMs ?? fallback.qualityHoldMs,
@@ -1082,7 +1136,53 @@ function normalizeRenderConfig(data: RenderConfigResponse, fallback: RenderConfi
       shadowMapSize: tier.shadow_map_size ?? tier.shadowMapSize ?? 2048,
       maxTriangles: tier.max_triangles ?? tier.maxTriangles ?? 100000,
       antialiasing: tier.antialiasing ?? true,
+      groundCoverDensity: Math.max(
+        0,
+        Math.min(1, tier.ground_cover_density ?? tier.groundCoverDensity ?? 0.5),
+      ),
+      rainParticleScale: Math.max(
+        0,
+        Math.min(1, tier.rain_particle_scale ?? tier.rainParticleScale ?? 1),
+      ),
     })),
+    groundCoverEnabled:
+      data.ground_cover_enabled ?? data.groundCoverEnabled ?? fallback.groundCoverEnabled,
+    groundCoverMaxInstances:
+      data.ground_cover_max_instances ??
+      data.groundCoverMaxInstances ??
+      fallback.groundCoverMaxInstances,
+    groundCoverRadiusM:
+      data.ground_cover_radius_m ?? data.groundCoverRadiusM ?? fallback.groundCoverRadiusM,
+    groundCoverCellM:
+      data.ground_cover_cell_m ?? data.groundCoverCellM ?? fallback.groundCoverCellM,
+    groundCoverHeightM:
+      data.ground_cover_height_m ?? data.groundCoverHeightM ?? fallback.groundCoverHeightM,
+    groundCoverHeightVariation:
+      data.ground_cover_height_variation ??
+      data.groundCoverHeightVariation ??
+      fallback.groundCoverHeightVariation,
+    groundCoverWidthRatio:
+      data.ground_cover_width_ratio ?? data.groundCoverWidthRatio ?? fallback.groundCoverWidthRatio,
+    groundCoverSlopeLimitRad:
+      data.ground_cover_slope_limit_rad ??
+      data.groundCoverSlopeLimitRad ??
+      fallback.groundCoverSlopeLimitRad,
+    groundCoverWaterMarginM:
+      data.ground_cover_water_margin_m ??
+      data.groundCoverWaterMarginM ??
+      fallback.groundCoverWaterMarginM,
+    groundCoverFadeStart:
+      data.ground_cover_fade_start ?? data.groundCoverFadeStart ?? fallback.groundCoverFadeStart,
+    groundCoverWindStrength:
+      data.ground_cover_wind_strength ??
+      data.groundCoverWindStrength ??
+      fallback.groundCoverWindStrength,
+    groundCoverWindSpeed:
+      data.ground_cover_wind_speed ?? data.groundCoverWindSpeed ?? fallback.groundCoverWindSpeed,
+    groundCoverRebuildM:
+      data.ground_cover_rebuild_m ?? data.groundCoverRebuildM ?? fallback.groundCoverRebuildM,
+    groundCoverRefreshS:
+      data.ground_cover_refresh_s ?? data.groundCoverRefreshS ?? fallback.groundCoverRefreshS,
     skyZenithDay: data.sky_zenith_day ?? data.skyZenithDay ?? fallback.skyZenithDay,
     skyHorizonDay: data.sky_horizon_day ?? data.skyHorizonDay ?? fallback.skyHorizonDay,
     skyZenithDusk: data.sky_zenith_dusk ?? data.skyZenithDusk ?? fallback.skyZenithDusk,
@@ -1512,6 +1612,7 @@ export async function loadRenderConfig(serverOrigin: string): Promise<RenderConf
     resolutionFloorEmergency: 0.75,
     qualityEmergencyAfterMs: 5000,
     maxPixelRatio: 2.0,
+    maxRenderPixels: 3700000,
     gpuBandMinMs: 10.0,
     gpuBandMaxMs: 13.6,
     qualityHoldMs: 600,
@@ -1580,6 +1681,8 @@ export async function loadRenderConfig(serverOrigin: string): Promise<RenderConf
         shadowMapSize: 1024,
         maxTriangles: 50000,
         antialiasing: false,
+        groundCoverDensity: 0.35,
+        rainParticleScale: 0.55,
       },
       {
         name: 'medium',
@@ -1587,6 +1690,8 @@ export async function loadRenderConfig(serverOrigin: string): Promise<RenderConf
         shadowMapSize: 2048,
         maxTriangles: 200000,
         antialiasing: true,
+        groundCoverDensity: 0.65,
+        rainParticleScale: 0.8,
       },
       {
         name: 'high',
@@ -1594,8 +1699,24 @@ export async function loadRenderConfig(serverOrigin: string): Promise<RenderConf
         shadowMapSize: 2048,
         maxTriangles: 500000,
         antialiasing: true,
+        groundCoverDensity: 1,
+        rainParticleScale: 1,
       },
     ],
+    groundCoverEnabled: true,
+    groundCoverMaxInstances: 30000,
+    groundCoverRadiusM: 24,
+    groundCoverCellM: 0.3,
+    groundCoverHeightM: 0.34,
+    groundCoverHeightVariation: 0.45,
+    groundCoverWidthRatio: 0.09,
+    groundCoverSlopeLimitRad: 0.95,
+    groundCoverWaterMarginM: 0.02,
+    groundCoverFadeStart: 0.7,
+    groundCoverWindStrength: 0.18,
+    groundCoverWindSpeed: 1.7,
+    groundCoverRebuildM: 2,
+    groundCoverRefreshS: 1,
     skyZenithDay: '#3E6E9C',
     skyHorizonDay: '#BBD2E2',
     skyZenithDusk: '#2B2340',

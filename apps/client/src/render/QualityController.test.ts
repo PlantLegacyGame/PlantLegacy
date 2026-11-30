@@ -4,6 +4,7 @@ import {
   createQualityState,
   effectivePixelRatio,
   nextQualityState,
+  pixelBudgetRatio,
   type QualityConfig,
 } from './QualityController.ts';
 
@@ -14,18 +15,29 @@ const CONFIG: QualityConfig = {
   emergencyResolutionFloor: 0.4,
   qualityEmergencyAfterMs: 4000,
   maxPixelRatio: 1.5,
+  maxRenderPixels: 3_700_000,
   // The shipped behaviour: no warm-up and no smoothing, so the existing tests
   // exercise the levers themselves.
   warmupMs: 0,
   smoothing: 1,
   qualityTiers: [
-    { name: 'low', pixelRatio: 1, shadowMapSize: 1024, maxTriangles: 50000, antialiasing: false },
+    {
+      name: 'low',
+      pixelRatio: 1,
+      shadowMapSize: 1024,
+      maxTriangles: 50000,
+      antialiasing: false,
+      groundCoverDensity: 0.35,
+      rainParticleScale: 0.55,
+    },
     {
       name: 'medium',
       pixelRatio: 1.25,
       shadowMapSize: 2048,
       maxTriangles: 200000,
       antialiasing: true,
+      groundCoverDensity: 0.65,
+      rainParticleScale: 0.8,
     },
     {
       name: 'high',
@@ -33,6 +45,8 @@ const CONFIG: QualityConfig = {
       shadowMapSize: 2048,
       maxTriangles: 500000,
       antialiasing: true,
+      groundCoverDensity: 1,
+      rainParticleScale: 1,
     },
   ],
   gpuBandMinMs: 10,
@@ -245,6 +259,94 @@ test('a display whose own density is 2x may use 2x', () => {
   state.tier = 2;
   state.pixelScale = 1.5;
   assert.equal(effectivePixelRatio(state, config), 2);
+});
+
+test('the hard pixel budget caps a 4K frame even when the density would allow more', () => {
+  const config: QualityConfig = { ...CONFIG, maxPixelRatio: 2, nativePixelRatio: 1 };
+  const state = createQualityState(config);
+  state.tier = 2;
+  const viewport = { widthPx: 3840, heightPx: 2160 };
+  const ratio = effectivePixelRatio(state, config, viewport);
+  assert.ok(ratio * ratio * viewport.widthPx * viewport.heightPx <= 3_700_000 + 1);
+  assert.ok(ratio < 1, `a 4K frame at ratio ${ratio} is over the budget`);
+  assert.ok(Math.abs(pixelBudgetRatio(config, viewport) - ratio) < 1e-9);
+});
+
+test('the budget wins over the visual resolution floor', () => {
+  const config: QualityConfig = {
+    ...CONFIG,
+    maxPixelRatio: 2,
+    nativePixelRatio: 1,
+    resolutionFloor: 0.9,
+    maxRenderPixels: 2_000_000,
+  };
+  const state = createQualityState(config);
+  state.tier = 2;
+  const viewport = { widthPx: 3840, heightPx: 2160 };
+  const ratio = effectivePixelRatio(state, config, viewport);
+  const floorRatio = config.resolutionFloor;
+  assert.ok(ratio < floorRatio, `ratio ${ratio} should be under the floor to meet the budget`);
+  assert.ok(ratio * ratio * viewport.widthPx * viewport.heightPx <= 2_000_000 + 1);
+});
+
+test('the resolution lever can spend below the floor when the budget is lower', () => {
+  const config: QualityConfig = {
+    ...CONFIG,
+    maxPixelRatio: 2,
+    nativePixelRatio: 1,
+    resolutionFloor: 0.9,
+    maxRenderPixels: 2_000_000,
+  };
+  const state = createQualityState(config);
+  state.tier = 2;
+  const viewport = { widthPx: 3840, heightPx: 2160 };
+  let clock = 1000;
+  for (let i = 0; i < 40; i++) {
+    nextQualityState(state, { frameMs: 30, gpuMs: 30, triangles: 1000 }, config, clock, viewport);
+    clock += config.holdMs;
+  }
+  assert.ok(
+    state.pixelScale * 2 < config.resolutionFloor,
+    `scale ${state.pixelScale} is stuck at the visual floor`,
+  );
+  assert.ok(effectivePixelRatio(state, config, viewport) < config.resolutionFloor);
+});
+
+test('a 1080p frame has room above the high tier under the same budget', () => {
+  const config: QualityConfig = { ...CONFIG, maxPixelRatio: 2, nativePixelRatio: 2 };
+  const state = createQualityState(config);
+  state.tier = 2;
+  const ratio = effectivePixelRatio(state, config, { widthPx: 1920, heightPx: 1080 });
+  assert.ok(ratio > 1.25, `ratio ${ratio} should be above the high tier's base`);
+  assert.ok(ratio <= Math.sqrt(3_700_000 / (1920 * 1080)) + 1e-9);
+});
+
+test('recovery cannot climb past the hard pixel budget', () => {
+  const config: QualityConfig = {
+    ...CONFIG,
+    maxPixelRatio: 2,
+    nativePixelRatio: 2,
+    maxRenderPixels: 3_700_000,
+  };
+  const state = createQualityState(config);
+  state.tier = 2;
+  state.pixelScale = 0.4;
+  state.lastChangeMs = 0;
+  const viewport = { widthPx: 3840, heightPx: 2160 };
+  let clock = 1000;
+  for (let i = 0; i < 60; i++) {
+    nextQualityState(state, { frameMs: 5, gpuMs: 5, triangles: 1000 }, config, clock, viewport);
+    clock += config.holdMs;
+  }
+  const ratio = effectivePixelRatio(state, config, viewport);
+  assert.ok(ratio * ratio * viewport.widthPx * viewport.heightPx <= 3_700_000 + 1);
+});
+
+test('each tier carries its own secondary budgets', () => {
+  assert.ok(CONFIG.qualityTiers[0].groundCoverDensity < CONFIG.qualityTiers[2].groundCoverDensity);
+  assert.ok(CONFIG.qualityTiers[0].rainParticleScale < CONFIG.qualityTiers[2].rainParticleScale);
+  assert.equal(CONFIG.qualityTiers[2].groundCoverDensity, 1);
+  assert.equal(CONFIG.qualityTiers[2].rainParticleScale, 1);
 });
 
 const SMOOTH_CONFIG: QualityConfig = { ...CONFIG, warmupMs: 4000, smoothing: 0.12 };

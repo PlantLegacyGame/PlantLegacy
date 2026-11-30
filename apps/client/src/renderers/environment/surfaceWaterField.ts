@@ -118,7 +118,13 @@ export interface SurfaceWaterField {
   readonly options: SurfaceWaterFieldOptions;
   /** Increments whenever the texture is repacked. */
   readonly revision: number;
-  /** Terrain the field is solved against, or null for a flat test world. */
+  /**
+   * Terrain the field is solved against, or null for a flat test world.
+   *
+   * Re-binding re-samples every cell. Water already in the grid keeps its
+   * absolute surface, so a lowered bed gains depth instead of dragging the pool
+   * down with it; dry cells stay dry and are left for the solve to fill.
+   */
   setTerrainSampler(sample: ((x: number, z: number) => number) | null): void;
   /**
    * Water surface height the terrain already holds, in metres, or NaN for dry.
@@ -364,10 +370,25 @@ export function createSurfaceWaterField(
     },
     setTerrainSampler(sample) {
       sampler = sample;
-      if (Number.isFinite(originX)) {
-        sampleHeights();
-        packTexture();
+      if (!Number.isFinite(originX)) return;
+      // Carry every wet column's absolute surface across the change: a crater
+      // lowers the bed under a pool, it does not drag the water down with it.
+      // Dry cells stay dry, so a hole is filled by the solve rather than by a
+      // sheet of water invented wherever the ground fell.
+      const previousHeights = heights.slice();
+      const previousDepth = grid.depth.slice();
+      const previousCaveDepth = cave.depth.slice();
+      sampleHeights();
+      for (let i = 0; i < count; i += 1) {
+        // Both bodies sit on the same terrain: the cave bed is a fixed distance
+        // under the surface bed, so the drop is the same for each.
+        const rise = (previousHeights[i] ?? 0) - (heights[i] ?? 0);
+        const depth = previousDepth[i] ?? 0;
+        grid.depth[i] = depth > 0 ? Math.max(0, depth + rise) : 0;
+        const caveDepth = previousCaveDepth[i] ?? 0;
+        cave.depth[i] = caveDepth > 0 ? Math.max(0, caveDepth + rise) : 0;
       }
+      packTexture();
     },
     setLakeSurfaceSampler(sample) {
       baseSampler = sample;

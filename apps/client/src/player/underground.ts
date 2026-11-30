@@ -19,11 +19,19 @@ export interface SoilSurface {
   planetRadiusM: number;
   /** The shared terrain field (`config/terrain.json`). */
   terrain: TerrainFieldParams;
+  /**
+   * Metres the drawn surface has been lowered at a point by a crater edit.
+   * Without it a crater floor is read against the field the crater removed, so
+   * standing on it looks like standing inside the earth.
+   */
+  offsetAt?(x: number, z: number): number;
 }
 
-/** World-space height of the drawn ground at (x, z). */
+/** World-space height of the drawn ground at (x, z), crater drop included. */
 export function groundWorldY(surface: SoilSurface, x: number, z: number): number {
-  return planetTerrainY(surface.planetRadiusM, x, z, surface.terrain);
+  return (
+    planetTerrainY(surface.planetRadiusM, x, z, surface.terrain) - (surface.offsetAt?.(x, z) ?? 0)
+  );
 }
 
 /**
