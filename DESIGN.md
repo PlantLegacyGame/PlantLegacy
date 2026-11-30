@@ -2333,6 +2333,190 @@ The best moments will not be designed. They will be discovered. Build the possib
 
 ---
 
+### T60 · Mutation State Legibility and Growth Envelopes — `config/genetic_legibility.json`, `config/render.json`
+
+**Depends on:** T01, T04, T00A, C04.
+
+**Must support.**
+- One display-only read model over the existing mutation set. It consumes the
+  current plant stats, the held `MUTATION_STATE` rows and the tile readings
+  already shown by the HUD. It never writes plant state, never rolls a mutation,
+  and never changes a growth rule.
+- Four qualitative plant states — `thriving`, `holding`, `strained`, `wilting` —
+  with at most two named causes (`dry soil`, `low light`, `mineral shortage`,
+  `tissue damage`). State precedence is wilting, strained, holding, thriving.
+  The state is a per-axis latch, not a snapshot of one reading:
+  - A resource axis (`water`, `minerals`, `light`) enters `low` when its value is
+    below its stress threshold and leaves `low` only at or above its recovery
+    threshold. Health enters `wilt` below `health_wilt_fraction` and leaves only
+    at or above `health_recover_fraction`.
+  - `wilting`: the health latch is active. This outranks any resource shortage.
+  - `strained`: any resource axis latch is active, and health is not wilting.
+  - `holding`: no latch is active, but at least one of water, minerals, light or
+    health is below its recovery threshold.
+  - `thriving`: no latch is active and all four axes are at or above their
+    recovery thresholds.
+  Causes are the axes below recovery, ordered water, light, minerals, health;
+  `cause_limit` truncates the list. A previously stressed axis that has not yet
+  reached recovery still contributes its cause and stays `strained`, even though
+  it is above the entry threshold. The state explains the current body; it is
+  not a new resource.
+
+  With the defaults below (water 0.25/0.35, minerals 0.20/0.30, light 30/40,
+  health 0.35/0.45), the boundaries read:
+
+  | Water | Minerals | Light | Health | Previous state | Result | Why |
+  | --- | --- | --- | --- | --- | --- | --- |
+  | 0.35 | 0.30 | 40 | 0.45 | none | thriving | every axis is at its recovery threshold; no latch |
+  | 0.34 | 0.30 | 40 | 0.45 | none | holding | water is above stress 0.25 but below recovery 0.35, so there is no shortage and not yet full comfort |
+  | 0.24 | 0.30 | 40 | 0.45 | none | strained | water enters `low` below 0.25 |
+  | 0.34 | 0.30 | 40 | 0.45 | water was low | strained | water has not reached recovery 0.35, so the latch and cause remain even though it is above the entry threshold |
+  | 0.35 | 0.30 | 40 | 0.45 | water was low | thriving | water clears at 0.35 and every axis is at or above recovery |
+  | 0.35 | 0.30 | 40 | 0.40 | none | holding | health is above wilt 0.35 but below recovery 0.45; no resource shortage |
+  | 0.35 | 0.30 | 40 | 0.40 | health was wilted | wilting | health has not reached recovery 0.45, so the wilt latch and cause remain |
+  | 0.35 | 0.30 | 39 | 0.45 | none | holding | light is above stress 30 but below recovery 40 |
+  | 0.24 | 0.30 | 40 | 0.34 | none | wilting | health is below wilt 0.35, so tissue damage outranks the water shortage |
+
+  `holding` therefore means "no active shortage and no wilt, but at least one
+  axis has not reached full comfort"; `thriving` means every axis has. The
+  recovery threshold is the top of the hysteresis band, not a second copy of the
+  stress threshold. `holding` at health 0.40 is a plant that never wilted; after
+  a wilt the same 0.40 stays `wilting` until 0.45.
+- Mutation rows speak before they count. Each held mutation shows:
+  - its kind and level (`level n/max`);
+  - one short trait line built from the definition's existing `effects`
+    (photosynthesis, growth speed, size, storage, unlocked organ, and so on);
+  - an upkeep band (`light`, `steady`, `heavy`) from its billed energy per second
+    after the node/biomass scale;
+  - whether a level is available and, when not, the server's blocked reason in
+    words;
+  - the exact E/s and B/s values only as secondary detail (row title or expanded
+    line), not the first thing read.
+  No per-mutation-id copy in the client: the row is built from the definition's
+  existing `kind`, level, upkeep, effect tags and the server's `levelBlocked`.
+- `MUTATION_STATE` gains `effectTags: string[]` per mutation, derived from the
+  definition's existing effect keys. It is presentation data: no effect is added,
+  removed or re-priced, and no mutation id gets its own tag table.
+- Per-mutation upkeep is the billed amount, not the definition's base number.
+  Each row's energy and biomass use the same calculation as
+  `mutationMaintenance`: `maintenanceScale` on energy, the affected-node/biomass
+  factor from `upkeepNodeScale` and `upkeepBiomassScale` capped by
+  `upkeepMaxMultiplier`, and the level factor on both. The sum of the rows must
+  equal the plant's mutation totals. One shared calculation produces both, so a
+  later rebalance cannot make a row and the total disagree. The upkeep band reads
+  the billed energy per second, not the definition's base energy. The biomass
+  bill is reported and summed as well, but the band is an energy band.
+- The selected growth option draws its allowed direction envelope in the aim
+  gizmo: a translucent spherical sector bounded by the same
+  `NODE_GROWTH_CONSTRAINTS` values `clampGrowthDirectionByGene` uses, with
+  visible edges and a distinct edge state while the gene is holding the aim. It
+  is visible before dragging and stays in the same place while the ghost is
+  clamped.
+- The envelope is derived from the constraint record for the selected node type.
+  No second per-node table, no duplicated angles and no node-type special cases
+  in the renderer.
+- The existing held/not-held copy and colour remain. The envelope adds the
+  *space*, not a second verdict.
+- A DOM status line next to the growth prompt states the envelope qualitatively
+  (`wide`, `medium`, `narrow`, `held at the edge`) and is announced through the
+  existing live region when the selected option changes or the gene starts/stops
+  holding. The canvas gizmo is never the only carrier.
+- The condition and envelope are presentation only. The server's growth result,
+  mutation eligibility, upkeep, shedding and level-up rules are unchanged.
+
+**Acceptance.**
+- The pure read model returns exactly one state and at most `cause_limit` causes
+  for every combination of inputs, and each axis has hysteresis: it enters stress
+  at the stress threshold and leaves only at the recovery threshold.
+- Threshold validation rejects a recovery value that does not clear its stress
+  value, an upkeep band pair whose heavy edge is not above its light edge, and an
+  envelope width pair whose wide edge is not above its narrow edge.
+- Inspect shows the condition state and causes for the player's own plant; a
+  plant with no mutations still reads its condition and says "none held" rather
+  than inventing a mutation.
+- Every held mutation row shows its kind, level, upkeep band and level
+  availability; a mutation with at least one numeric or unlock effect shows at
+  least one trait tag, derived from its effect keys rather than its id. The raw
+  E/s and B/s are still available but not the primary line.
+- Per-mutation billed energy and biomass include maintenance scale, the affected
+  node/biomass factor, its ceiling and the level factor; the row sums equal the
+  plant totals within floating-point tolerance. The same mutation can move from
+  `light` to `heavy` on a larger body without its definition changing, because
+  the band reads the scaled bill.
+- For every `NodeType` in `NODE_GROWTH_CONSTRAINTS`, a boundary direction
+  returned by the clamp lies inside the drawn envelope, and a direction outside
+  the constraints is drawn held at the edge. Sampling covers both layers and at
+  least root, stem, leaf, branch and rhizome.
+- Changing the selected growth option changes the envelope and the qualitative
+  width line in the same frame.
+- The envelope and state add no per-tick simulation writes and no new server
+  mutation/growth decisions.
+- All new numbers live in config; `pnpm config:validate`, `pnpm docs:check`,
+  shared tests and the client test suite pass. The protocol table and
+  `docs/tunables.md` are updated for `MUTATION_STATE.effectTags` and the two
+  config files.
+
+**Tests.**
+- Shared unit tests for the state classifier: each axis at stress−ε, stress,
+  recover−ε and recover; the nine boundary examples above; multiple
+  simultaneous causes; cause cap; hysteresis across repeated samples.
+- Billed-upkeep tests: a mutation's row equals its contribution to
+  `mutationMaintenance` at level 1 and level 2, before and after the ceiling;
+  row sums match the totals; a band boundary is crossed only by the scaled bill.
+- Shared test for envelope bounds: every node type, a boundary sample inside and
+  an outside sample clamped to the edge; assert against
+  `clampGrowthDirectionByGene`, not a copied table.
+- Effect-tag projection tests: tags follow effect keys, an empty effect list
+  produces no tag, and no mutation id has a special case.
+- Client tests for the Inspect row projection: no mutation-id switches,
+  qualitative labels, raw values kept in the secondary field, blocked reason
+  wording.
+- Config validation test for the new file and the render keys.
+- Manual browser checklist: own plant dry / low light / healthy; one mutation at
+  each upkeep band; aim a root, a stem and a leaf to their limits and confirm the
+  sector, edge and live text agree; open Inspect with no mutations; resize to the
+  phone layout and confirm the added line does not cover the prompt.
+
+**Config.** `config/genetic_legibility.json` (new, owned by T60):
+`water_stress_fraction` (0.25, 0..1), `water_recover_fraction` (0.35, 0..1),
+`mineral_stress_fraction` (0.20, 0..1), `mineral_recover_fraction` (0.30, 0..1),
+`light_stress` (30, 0..100), `light_recover` (40, 0..100),
+`health_wilt_fraction` (0.35, 0..1), `health_recover_fraction` (0.45, 0..1),
+`cause_limit` (2, 1..4), `trait_tag_limit` (3, 1..6),
+`upkeep_light_max_energy_per_s` (0.05, 0..1),
+`upkeep_heavy_min_energy_per_s` (0.15, 0..2), `envelope_narrow_max_span_deg`
+(45, 0..180), `envelope_wide_min_span_deg` (100, 0..180). The upkeep band
+thresholds compare against the billed energy/s after node/biomass scaling, not
+against `maintenance.energyPerSecond` from a definition. `config/render.json`
+adds `growth_envelope_opacity` (0.14, 0..1),
+`growth_envelope_edge_opacity` (0.55, 0..1), `growth_envelope_line_px` (2, 1..6),
+`growth_envelope_arc_segments` (24, 8..64). Reuses `growth_aim_*`,
+`NODE_GROWTH_CONSTRAINTS`, `MUTATION_STATE`, the existing tile readings and the
+existing `maintenanceScale`, `upkeepNodeScale`, `upkeepBiomassScale`,
+`upkeepMaxMultiplier` and level-up upkeep keys; no mutation definition or effect
+changes.
+
+**Non-goals.** No new mutation, allele, gene, breeding, pollen, graft,
+reproduction, stabilisation, eligibility telemetry, DNA editor, node-local
+mutation, rarity, tier, buff, or second growth model. No server simulation
+change. No new mutation visuals.
+
+**AI prompt.** "Build T60 mutation legibility over the existing set: a
+display-only pure classifier for thriving/holding/strained/wilting with
+hysteresis, qualitative mutation rows (level, effect tags, billed upkeep band,
+level availability), and a growth-aim envelope drawn from
+`NODE_GROWTH_CONSTRAINTS` for every node type, with accessible width text and
+config-only thresholds. Per-row upkeep must use the same scaled calculation as
+`mutationMaintenance`, not the definition base. Do not change mutation
+acquisition, upkeep, growth rules, or add any genetic/breeding system. All
+values in `genetic_legibility.json` and `render.json`."
+
+**Follow-up slice (implemented 2026-11-30; browser checklist pending).** The
+acquisition receipt and level-up card before/after previews are specified in
+[`docs/design/mutation-decision-clarity.md`](./docs/design/mutation-decision-clarity.md).
+
+---
+
 ### C11 · Reactive Fauna Rendering — `config/render.json`, `config/fauna.json`
 
 **Depends on:** C02, C03, T54.
