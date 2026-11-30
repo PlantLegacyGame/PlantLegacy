@@ -200,7 +200,7 @@ import {
 import { type NubReport, nubReport } from './renderers/plant/nubBulge.ts';
 import { headEmergence } from './renderers/plant/organEmergence.ts';
 import { PlantColliderManager } from './renderers/plant/PlantColliders.js';
-import type { PlantNodeData } from './renderers/plant/plantNodeData.js';
+import { type PlantNodeData, wireNodeClass } from './renderers/plant/plantNodeData.js';
 import {
   createRootSightStateMachine,
   type RootSightStateMachine,
@@ -11830,20 +11830,7 @@ async function handleWelcome(payload: unknown): Promise<void> {
   if (welcome.nodes && welcome.nodes.length > 0) {
     for (const node of welcome.nodes) {
       try {
-        const typeMap: Record<string, number> = {
-          seed: 4,
-          radicle: 0,
-          root: 0,
-          lateral_root: 0,
-          stem: 1,
-          branch: 1,
-          vine: 2,
-          leaf: 3,
-          cotyledon: 3,
-          flower: 3,
-          spore_sac: 3,
-        };
-        const nodeTypeNum = typeMap[node.type] ?? 0;
+        const nodeTypeNum = wireNodeClass(node.type);
         // Use server-authoritative radius (Murray's law) if available
         const radius = node.radius ?? nodeRadius(node.biomass, nodeTypeNum, node.y);
         const health = clientNodeHealth(node);
@@ -12851,22 +12838,8 @@ function handleGrowthEvent(payload: unknown): void {
     totalEnergy: growth.totalEnergy,
   });
 
-  const typeMap: Record<string, number> = {
-    seed: 4,
-    radicle: 0,
-    root: 0,
-    lateral_root: 0,
-    stem: 1,
-    branch: 1,
-    vine: 2,
-    leaf: 3,
-    cotyledon: 3,
-    flower: 3,
-    spore_sac: 3,
-  };
-
   const toNodeData = (node: GrowthEventNode, isOwnPlant: boolean): PlantNodeData => {
-    const nodeTypeNum = typeMap[node.type] ?? 0;
+    const nodeTypeNum = wireNodeClass(node.type);
     const existing = isOwnPlant
       ? plantNodes.get(node.id)
       : otherPlayerPlants.get(growth.plantId)?.get(node.id);
@@ -13388,19 +13361,6 @@ function handlePlantSync(payload: unknown): void {
       energy: p.totalEnergy,
     })),
   });
-  const typeMap: Record<string, number> = {
-    seed: 4,
-    radicle: 0,
-    root: 0,
-    lateral_root: 0,
-    stem: 1,
-    branch: 1,
-    vine: 2,
-    leaf: 3,
-    cotyledon: 3,
-    flower: 3,
-    spore_sac: 3,
-  };
   // A sync is authoritative for every active plant, including our own.
   // Rebuild it wholesale so reconnect restores the saved node graph
   // instead of keeping the one-node seed from WELCOME.
@@ -13474,7 +13434,7 @@ function handlePlantSync(payload: unknown): void {
     const SERVER_TICK_RATE_HZ = 20;
 
     for (const node of plant.nodes) {
-      const nodeTypeNum = typeMap[node.type] ?? 0;
+      const nodeTypeNum = wireNodeClass(node.type);
       // Use server-authoritative radius (Murray's law) if available
       const radius = node.radius ?? nodeRadius(node.biomass, nodeTypeNum, node.y);
       const health = clientNodeHealth(node);
@@ -13628,19 +13588,6 @@ function handlePlantCreated(payload: unknown): void {
     };
   };
 
-  const typeMap: Record<string, number> = {
-    seed: 4,
-    radicle: 0,
-    root: 0,
-    lateral_root: 0,
-    stem: 1,
-    branch: 1,
-    vine: 2,
-    leaf: 3,
-    cotyledon: 3,
-    flower: 3,
-    spore_sac: 3,
-  };
   if (created.plant.id === plantId) return; // Skip own plant
   const otherPlant = new Map<
     string,
@@ -13660,7 +13607,7 @@ function handlePlantCreated(payload: unknown): void {
     }
   >();
   for (const node of created.plant.nodes) {
-    const nodeTypeNum = typeMap[node.type] ?? 0;
+    const nodeTypeNum = wireNodeClass(node.type);
     const radius = node.radius ?? nodeRadius(node.biomass, nodeTypeNum);
     const health = clientNodeHealth(node);
     otherPlant.set(node.id, {

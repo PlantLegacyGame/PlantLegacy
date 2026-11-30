@@ -236,6 +236,7 @@ interface WireNode {
   children?: string[];
   radius?: number;
   growthProgress?: number;
+  growthTimeSeconds?: number;
   isSeed?: boolean;
   mutationFlags?: number;
   parentAttachX?: number;
@@ -350,6 +351,12 @@ function nodesFromWire(
             targetZ: placeZ(node.targetZ),
           }
         : {};
+    // The SDF and WebGPU paths animate emergence from `now - spawnTime`, so 0
+    // would draw a growing part as if it appeared at epoch zero. The duration is
+    // the server's, and the arithmetic matches `main.ts`'s live packet.
+    const progress = node.growthProgress ?? 1;
+    const seconds = node.growthTimeSeconds ?? 0;
+    const spawnTime = seconds > 0 ? performance.now() - progress * seconds * 1000 : 0;
     return {
       id: idOf(node.id),
       plantId,
@@ -364,11 +371,12 @@ function nodesFromWire(
       mutationFlags: node.mutationFlags ?? 0,
       biomass: node.biomass,
       isOwnPlant: false,
-      growthProgress: node.growthProgress ?? 1,
+      growthProgress: progress,
+      spawnTime,
       isSeed: node.isSeed ?? node.type === 'seed',
-      // Same rule as `main.ts`: an absent layer stays absent rather than
-      // defaulting a canopy part into the root pass.
-      layer: node.layer === 'canopy' ? 'canopy' : node.layer === 'root' ? 'root' : undefined,
+      // `WireNode.layer` is already `'root' | 'canopy' | undefined`, and an
+      // absent layer must stay absent rather than defaulting into the root pass.
+      layer: node.layer,
       ...attach,
       ...target,
     };
