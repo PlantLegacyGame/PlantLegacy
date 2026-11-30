@@ -7,6 +7,16 @@ Plant Lab draws **the game's own plant** — `MeshPlantRenderer`, with the serve
 
 Two bodies stand side by side: the **left** is neutral, the **right** carries the selected mutation. The comparison is the same plant with and without the style, which is why the left one never changes.
 
+## Renderers
+
+The mesh path is the default. `?renderer=webgpu` draws the same two plants through the game's WebGPU pass instead, on a transparent canvas over the lab's three.js scene:
+
+```
+http://127.0.0.1:4173/plant-lab.html?plant=<id>&renderer=webgpu
+```
+
+It is the shipping `WebGPURenderer` with `PlantMeshBuilder` geometry, not a stand-in: its `maxPlants` is 4 and the lab's flat ground is handed to it as `setGroundHeightAt(() => 0)`. The overlay clears to `alpha: 0`, so the three.js ground and grid stay visible underneath, but the pass has its own lighting and soil: the mesh path's ink and the three.js shadow are not part of it, and `G` only hides the three.js ground. When the browser or adapter cannot give a device, the lab falls back to the mesh renderer and its first HUD line says `WebGPU unavailable — mesh renderer`.
+
 ## Running it
 
 ```sh
@@ -38,6 +48,8 @@ Both are behind the same gate as `/dev/config` and are absent outside the allowe
 
 The camera, fog, ground and shadow box are fitted to the plant's own bounds, so a real plant is framed at its size rather than the skeleton's.
 
+A part the server is still growing finishes its growth here at the server's own pace: the lab derives each part's spawn time from the wire's progress and duration, then keeps advancing its growth progress while the page is open, and the HUD's `growing …` line names the part furthest behind. The renderers themselves do not read spawn time — the SDF shader packs it and reads only the progress beside it, and the WebGPU mesh shader never reads its attribute — so feeding progress forward is what makes the timing visible.
+
 There is no persistence locally: a plant is removed when its last connection drops, so keep a client - or the simulation bot, `pnpm bot` - connected while you inspect one.
 
 ## Keys
@@ -60,10 +72,11 @@ The panel is the page's only readout; there is no graph and no second window.
 
 | Line | Meaning |
 |---|---|
-| `PLANT LAB — shipping mesh renderer · mutation 12/45 [3] spined_epidermis` | current style by index and id, and the level in brackets. `· no mutation` when cleared |
+| `PLANT LAB — shipping mesh renderer · mutation 12/45 [3] spined_epidermis` | the active renderer, current style by index and id, and the level in brackets. `· no mutation` when cleared |
 | `target=woody pattern=none petals=… leaf×=… seed×=…` | the style's target family and pattern, then any shape effect the server ships for that mutation id (`/config/mutations`). Shape fields are absent for most styles, so the line can end after `pattern=` |
 | `foliage / woody / seed / bloom` rows | the composed look actually handed to the renderer, one row per organ family: `tint`, `glow`, `varieg`, `bark`, `spines`. A mutation that targets `woody` leaves the other three at zero |
 | `buds 6 · budGap 0.0000 m · fraction 0.60` | the anchor guard, below |
+| `growing stem 13%` | a part the server is still growing, at its current progress; becomes `growth complete · server spawn timing` once every part has arrived. Absent for the synthetic skeleton, which carries no server timing |
 | `[ / ] step · 1-3 level · 0 clear · G ground · drag to orbit` | the keys, repeated where they are needed |
 
 ## The anchor guard
@@ -85,6 +98,7 @@ Two measurements exist for a reason. The drawn start of a lateral is recomputed 
 | `select(i)` | show style `i`; `-1` clears |
 | `budReport()` | `{ buds, gap, fractionError }`, recomputed on demand |
 | `plants.plain`, `plants.mutant` | the two node arrays |
+| `growth.seconds`, `growth.advance(now)` | the growing parts' durations, and one manual step of the growth replay |
 
 Typical check: nudge a joint and confirm the guard trips.
 
@@ -96,4 +110,4 @@ plantLab.budReport().gap; // 0.005
 
 ## Not what it is
 
-It does not connect to the world, has no socket, does not grow and does not persist. It takes data the server already serves and draws it; anything it cannot get from `/config/*` it does not invent.
+It does not connect to the world, has no socket and does not persist. It grows only where the server said a part was still growing: that replay runs from the timing the wire carried, then stops. It takes data the server already serves and draws it; anything it cannot get from `/config/*` it does not invent.

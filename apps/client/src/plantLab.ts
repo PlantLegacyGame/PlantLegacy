@@ -41,6 +41,8 @@ import {
 } from './renderers/plant/mutations.ts';
 import { type PlantNodeData, wireNodeClass } from './renderers/plant/plantNodeData.ts';
 import { measureDrawnPlant } from './renderers/webgpu/PlantMeshBuilder.ts';
+import { WebGPUDevice } from './renderers/webgpu/WebGPUDevice.ts';
+import { WebGPURenderer } from './renderers/webgpu/WebGPURenderer.ts';
 
 // ---------- scene ----------
 const scene = new THREE.Scene();
@@ -326,6 +328,7 @@ function nodesFromWire(
   plantId: string,
   offsetX: number,
   bounds: Bounds,
+  growthSeconds: Map<string, number>,
 ): PlantNodeData[] {
   const idOf = (id: string) => `${plantId}:${id}`;
   const placeX = (x: number) => x - bounds.centerX + offsetX;
@@ -357,6 +360,7 @@ function nodesFromWire(
     const progress = node.growthProgress ?? 1;
     const seconds = node.growthTimeSeconds ?? 0;
     const spawnTime = seconds > 0 ? performance.now() - progress * seconds * 1000 : 0;
+    if (seconds > 0) growthSeconds.set(idOf(node.id), seconds);
     return {
       id: idOf(node.id),
       plantId,
@@ -408,10 +412,59 @@ function frameRealPlant(bounds: Bounds, spacing: number): void {
   sun.shadow.camera.updateProjectionMatrix();
 }
 
+/** The mutation-preview calls both renderers answer, so the lab can hold either. */
+interface MutationPreviewRenderer {
+  setPlantLook(plantId: string, look: MutationLookStack): void;
+  setPlantAppearance(
+    plantId: string,
+    appearance: { petalCount: number; leafScale: number; seedScale: number },
+  ): void;
+}
+
+/**
+ * The game's WebGPU path on a transparent canvas over the lab.
+ *
+ * Called only for `?renderer=webgpu`. The pass clears to `alpha: 0`, so it
+ * composites over the lab's ground rather than replacing the scene, and the
+ * geometry comes from the same `PlantMeshBuilder` the game's WebGPU path uses.
+ * Returns null when the browser or the adapter cannot provide a device, and the
+ * caller falls back to the mesh renderer and says so.
+ */
+async function startWebGPU(
+  nodes: PlantNodeData[],
+  sunDir: THREE.Vector3,
+): Promise<WebGPURenderer | null> {
+  const canvas = document.createElement('canvas');
+  canvas.style.cssText =
+    'position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:1';
+  document.body.appendChild(canvas);
+
+  const device = new WebGPUDevice(canvas);
+  if (!(await device.initialize()) || !device.getDevice() || !device.getContext()) {
+    device.destroy();
+    canvas.remove();
+    return null;
+  }
+  const renderer = new WebGPURenderer(device, { maxPlants: 4 });
+  if (!(await renderer.initialize())) {
+    renderer.destroy();
+    device.destroy();
+    canvas.remove();
+    return null;
+  }
+  renderer.setCamera(camera);
+  renderer.resize(window.innerWidth, window.innerHeight, Math.min(2, window.devicePixelRatio));
+  renderer.setSunDirection(sunDir);
+  // The lab's ground is flat at y = 0; the plants were centred on it already.
+  renderer.setGroundHeightAt(() => 0);
+  renderer.updatePlants(nodes, performance.now());
+  return renderer;
+}
+
 // ---------- HUD ----------
 const hud = document.createElement('div');
 hud.style.cssText =
-  'position:fixed;left:12px;top:12px;padding:10px 12px;border-radius:8px;background:rgba(20,16,12,0.82);color:#e7dcc7;font:12px/1.55 ui-monospace,monospace;white-space:pre;pointer-events:none';
+  'position:fixed;left:12px;top:12px;z-index:2;padding:10px 12px;border-radius:8px;background:rgba(20,16,12,0.82);color:#e7dcc7;font:12px/1.55 ui-monospace,monospace;white-space:pre;pointer-events:none';
 document.body.appendChild(hud);
 
 const setHud = (lines: string[]) => {
@@ -487,6 +540,8 @@ async function main(): Promise<void> {
   // joint: it is not the geometry the game ships.
   const requestedPlantId = new URLSearchParams(window.location.search).get('plant');
   const inspection = requestedPlantId ? await loadRealPlant(requestedPlantId) : null;
+  /** Part id → the duration the server gave it, for parts still growing. */
+  const growthSeconds = new Map<string, number>();
   let plain: PlantNodeData[];
   let mutant: PlantNodeData[];
   let sourceLine: string;
@@ -494,8 +549,20 @@ async function main(): Promise<void> {
   if (inspection) {
     const bounds = boundsOf(inspection.nodes);
     const spacing = Math.max(bounds.width, bounds.depth, 0.6) * 0.7 + 0.4;
-    plain = nodesFromWire(inspection.nodes, `${inspection.plantId}:neutral`, -spacing / 2, bounds);
-    mutant = nodesFromWire(inspection.nodes, `${inspection.plantId}:mutant`, spacing / 2, bounds);
+    plain = nodesFromWire(
+      inspection.nodes,
+      `${inspection.plantId}:neutral`,
+      -spacing / 2,
+      bounds,
+      growthSeconds,
+    );
+    mutant = nodesFromWire(
+      inspection.nodes,
+      `${inspection.plantId}:mutant`,
+      spacing / 2,
+      bounds,
+      growthSeconds,
+    );
     frameRealPlant(bounds, spacing);
     sourceLine = `plant ${inspection.plantId} · ${inspection.nodeCount} nodes from the server`;
   } else {
@@ -506,15 +573,37 @@ async function main(): Promise<void> {
       : 'synthetic skeleton · add ?plant=<id> for a real plant';
   }
 
-  const plantRenderer = new MeshPlantRenderer(scene);
-  plantRenderer.setGroundMesh(ground);
-  plantRenderer.setGroundQuery(() => 0);
-  plantRenderer.setSunLight(
-    sun.position.clone().normalize(),
-    new THREE.Color('#fff3d6'),
-    sun.intensity,
-  );
-  plantRenderer.updatePlantData([...plain, ...mutant]);
+  const allNodes = [...plain, ...mutant];
+  // `?renderer=webgpu` draws through the game's WebGPU pass instead. The mesh
+  // path stays the default: it is the one every device has, and it carries the
+  // lab's ink, shadows and mutation looks.
+  const requestedRenderer = new URLSearchParams(window.location.search).get('renderer');
+  const gpu =
+    requestedRenderer === 'webgpu'
+      ? await startWebGPU(allNodes, sun.position.clone().normalize())
+      : null;
+  let plantRenderer: MeshPlantRenderer | null = null;
+  if (!gpu) {
+    plantRenderer = new MeshPlantRenderer(scene);
+    plantRenderer.setGroundMesh(ground);
+    plantRenderer.setGroundQuery(() => 0);
+    plantRenderer.setSunLight(
+      sun.position.clone().normalize(),
+      new THREE.Color('#fff3d6'),
+      sun.intensity,
+    );
+    plantRenderer.updatePlantData(allNodes);
+  }
+  // Exactly one of the two exists: `plantRenderer` is built only when WebGPU is
+  // not in use, and `gpu` only when it is.
+  const activeRenderer: MutationPreviewRenderer = gpu ?? (plantRenderer as MeshPlantRenderer);
+  const rendererName = gpu
+    ? 'WebGPU renderer'
+    : requestedRenderer === 'webgpu'
+      ? 'WebGPU unavailable — mesh renderer'
+      : 'shipping mesh renderer';
+  /** The mutant copy's own plant id, which is what a look is filed under. */
+  const mutantPlantId = mutant[0]?.plantId ?? 'mutant';
 
   // The guard that made the fixed-offset bug visible, narrowed to the joints it
   // can occur at. A whole-plant gap is not enough: the seed-coat children sit
@@ -523,7 +612,6 @@ async function main(): Promise<void> {
   // baseline would swallow a 5 mm lateral drift. A bud's expected point is
   // exactly `branchFraction` along its parent's own segment, so laterals are
   // measured on their own against the shared rule the server ships.
-  const allNodes = [...plain, ...mutant];
   const isBud = (node: PlantNodeData, parent: PlantNodeData): boolean =>
     node.attachFraction !== undefined &&
     node.attachFraction < 1 &&
@@ -580,23 +668,44 @@ async function main(): Promise<void> {
       .join('  ');
   };
 
+  /**
+   * What the server's growth clock is doing right now.
+   *
+   * A renderer draws the `growthProgress` in the last data it was handed, so one
+   * snapshot would freeze every part where the packet caught it. `advanceGrowth`
+   * keeps those progress values moving instead, and this line reports the part
+   * furthest behind.
+   */
+  const growthText = (): string | null => {
+    if (growthSeconds.size === 0) return null;
+    const active = allNodes.filter((node) => (node.growthProgress ?? 1) < 0.999);
+    if (active.length === 0) return 'growth complete · server spawn timing';
+    let part = active[0];
+    for (const node of active) {
+      if ((node.growthProgress ?? 1) < (part.growthProgress ?? 1)) part = node;
+    }
+    return `growing ${part.nodeType} ${Math.round((part.growthProgress ?? 1) * 100)}%`;
+  };
+
   /** One HUD, built from the state that is actually current. */
   const renderHud = (style: MutationVisualStyle | null, look: MutationLookStack): void => {
     const lines = style
       ? [
-          `PLANT LAB — shipping mesh renderer  ·  mutation ${index + 1}/${styles.length}  [${level}] ${style.id}`,
+          `PLANT LAB — ${rendererName}  ·  mutation ${index + 1}/${styles.length}  [${level}] ${style.id}`,
           `target=${style.target}  pattern=${style.pattern}  ${shapeOf(style)}`,
           '',
           describe(look),
         ]
       : [
-          'PLANT LAB — shipping mesh renderer  ·  no mutation',
+          `PLANT LAB — ${rendererName}  ·  no mutation`,
           `${plain.length} vs ${mutant.length} nodes · LEFT: neutral  ·  [ / ] pick a mutation`,
         ];
     lines.splice(2, 0, sourceLine);
+    const growthLine = growthText();
     setHud([
       ...lines.map((line) => line.trimEnd()),
       gapText,
+      ...(growthLine ? [growthLine] : []),
       '',
       '[ / ] step · 1-3 level · 0 clear · G ground · drag to orbit',
     ]);
@@ -613,15 +722,50 @@ async function main(): Promise<void> {
     index = styles.length === 0 ? -1 : Math.max(-1, Math.min(styles.length - 1, next));
     const style = index >= 0 ? styles[index] : null;
     const look = lookFor(style);
-    plantRenderer.setPlantLook('mutant', look);
-    plantRenderer.setPlantAppearance(
-      'mutant',
+    activeRenderer.setPlantLook(mutantPlantId, look);
+    activeRenderer.setPlantAppearance(
+      mutantPlantId,
       appearanceFrom(style ? effectsFor(mutations, style.id) : {}),
     );
     renderHud(style, look);
   };
 
   apply(-1);
+
+  /**
+   * Play the rest of each growing part at the pace the server gave it.
+   *
+   * `spawnTime` is the part's start, so `(now - spawnTime) / duration` is the
+   * same progress the game would see on a later packet. The lab has one packet,
+   * so it advances the targets itself; without this a half-grown stem would be
+   * drawn finished at the percentage it happened to arrive with. No renderer
+   * reads `spawnTime` directly - the SDF shader packs it and reads only the
+   * progress beside it, and the WebGPU mesh shader never reads its attribute - so
+   * feeding progress forward is the only way the timing becomes visible.
+   */
+  let growthDueMs = 0;
+  const advanceGrowth = (nowMs: number): void => {
+    if (nowMs < growthDueMs) return;
+    growthDueMs = nowMs + 100;
+    let changed = false;
+    for (const node of allNodes) {
+      const seconds = growthSeconds.get(node.id);
+      if (seconds === undefined) continue;
+      const progress = Math.min(1, (nowMs - (node.spawnTime ?? 0)) / (seconds * 1000));
+      if (progress > (node.growthProgress ?? 1)) {
+        node.growthProgress = progress;
+        changed = true;
+      }
+    }
+    // No latch: the first tick lands milliseconds after the fetch and moves a
+    // part by less than a pixel, but the next one compares against that move.
+    // Latching "finished" here switched the replay off before it began.
+    if (!changed) return;
+    if (gpu) gpu.updatePlants(allNodes, nowMs);
+    else plantRenderer?.updatePlantData(allNodes);
+    const style = index >= 0 ? (styles[index] ?? null) : null;
+    renderHud(style, lookFor(style));
+  };
 
   const step = (delta: number): void => {
     if (styles.length === 0) return;
@@ -646,14 +790,27 @@ async function main(): Promise<void> {
   // `THREE.Clock` is deprecated in three (r180+); the frame delta is one
   // subtraction and does not need a helper that warns on every load.
   let lastFrameMs = performance.now();
+  window.addEventListener('resize', () => {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    canvasRenderer.setSize(window.innerWidth, window.innerHeight);
+    gpu?.resize(window.innerWidth, window.innerHeight, Math.min(2, window.devicePixelRatio));
+  });
+
   const frame = (): void => {
     const nowMs = performance.now();
     const delta = Math.min(0.05, (nowMs - lastFrameMs) / 1000);
     lastFrameMs = nowMs;
     controls.update();
-    // `render` also runs the growth/emergence passes, so the lab shows the same
-    // 0.9 s emergence the game does instead of a fully-materialised plant.
-    plantRenderer.render(delta);
+    advanceGrowth(nowMs);
+    // The mesh pass also runs the growth/emergence animation, so the lab shows
+    // the same 0.9 s emergence the game does instead of a materialised plant.
+    if (gpu) {
+      gpu.update(delta);
+      gpu.render();
+    } else {
+      plantRenderer?.render(delta);
+    }
     canvasRenderer.render(scene, camera);
     requestAnimationFrame(frame);
   };
@@ -662,19 +819,16 @@ async function main(): Promise<void> {
   (window as unknown as { plantLab: unknown }).plantLab = {
     scene,
     camera,
-    renderer: plantRenderer,
+    renderer: gpu ?? plantRenderer,
+    rendererName,
     styles,
     select: apply,
+    /** The growth replay: the durations it knows, and a way to step it by hand. */
+    growth: { seconds: growthSeconds, advance: advanceGrowth },
     budReport,
     source: { requestedPlantId, inspection },
     plants: { plain, mutant },
   };
 }
-
-window.addEventListener('resize', () => {
-  camera.aspect = window.innerWidth / window.innerHeight;
-  camera.updateProjectionMatrix();
-  canvasRenderer.setSize(window.innerWidth, window.innerHeight);
-});
 
 void main();
