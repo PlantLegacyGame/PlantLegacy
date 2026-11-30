@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { Plant, PlantNode } from '@plant-legacy/shared/growth';
+import { mutationBillDrift, sumMutationBill } from '@plant-legacy/shared/legibility';
 import {
   applyLevelUp,
   buildLevelOffers,
@@ -424,11 +425,49 @@ describe('T04 mutation service', () => {
       assert(def);
       return mutationBilledUpkeep(p, def, cfg, held.level ?? 1);
     });
-    const rowEnergy = rows.reduce((sum, row) => sum + row.energyPerSecond, 0);
-    const rowBiomass = rows.reduce((sum, row) => sum + row.biomassPerSecond, 0);
-    assert.ok(Math.abs(total.energyPerSecond - rowEnergy) < 1e-9);
-    assert.ok(Math.abs(total.biomassPerSecond - rowBiomass) < 1e-9);
+    assert.deepEqual(sumMutationBill(rows), total);
+    assert.equal(mutationBillDrift(total, rows), null);
     assert.ok(total.biomassPerSecond > 0, 'the row sum exercises the biomass bill');
+  });
+
+  it('keeps the total equal to the rows across levels and every mix of held mutations', () => {
+    const cfg = config({
+      upkeepNodeScale: 0.05,
+      upkeepBiomassScale: 0.02,
+      upkeepMaxMultiplier: 2,
+      definitions: [
+        definition('leafy', { maintenance: { energyPerSecond: 0.1, biomassPerSecond: 0.02 } }),
+        definition('barky', { maintenance: { energyPerSecond: 0.07, biomassPerSecond: 0.03 } }),
+        definition('rooty', {
+          maintenance: { energyPerSecond: 0.04, biomassPerSecond: 0.05 },
+          effects: { rootSizeMultiplier: 1.2 },
+        }),
+      ],
+    });
+    const levels = [1, 2, 3];
+    const ids = ['leafy', 'barky', 'rooty'];
+    // Every non-empty subset, at every level, with a body of both layers.
+    for (let mask = 1; mask < 1 << ids.length; mask += 1) {
+      for (const level of levels) {
+        const p = plant();
+        p.nodes.set('leaf', { id: 'leaf', layer: 'canopy', biomass: 3 } as unknown as PlantNode);
+        p.nodes.set('root', { id: 'root', layer: 'root', biomass: 7 } as unknown as PlantNode);
+        p.mutations = ids
+          .filter((_, index) => (mask & (1 << index)) !== 0)
+          .map((id, index) => ({ id, acquiredTick: index + 1, nodeId: null, level }));
+        const rows = p.mutations.map((held) => {
+          const def = cfg.definitions.find((entry) => entry.id === held.id);
+          assert(def);
+          return mutationBilledUpkeep(p, def, cfg, held.level ?? 1);
+        });
+        const total = mutationMaintenance(p, cfg);
+        assert.equal(
+          mutationBillDrift(total, rows),
+          null,
+          `mix ${mask.toString(2)} level ${level} drifted`,
+        );
+      }
+    }
   });
 
   it('derives effect tags from effects, not from a mutation id table', () => {

@@ -10,6 +10,16 @@
  * that decision is testable without a browser.
  */
 
+/**
+ * The first wire version that carries both authoritative upkeep totals.
+ *
+ * v5 is the floor; the client no longer rebuilds either half from the rows.
+ * The handshake already refuses a different version, so this constant exists to
+ * make the contract explicit and to keep a future version from quietly
+ * dropping one of the totals.
+ */
+export const MUTATION_BILL_PROTOCOL_FLOOR = 5;
+
 /** The `MUTATION_STATE` fields the client reads. */
 export interface MutationStateView {
   plantId?: string;
@@ -27,9 +37,10 @@ export interface MutationStateView {
     levelCostBiomass?: number;
     levelBlocked?: string;
   }>;
-  totalUpkeepEnergyPerSecond?: number;
-  /** Authoritative biomass total; older servers omit it and rows are summed. */
-  totalUpkeepBiomassPerSecond?: number;
+  /** Authoritative billed energy total, required since protocol v5. */
+  totalUpkeepEnergyPerSecond: number;
+  /** Authoritative billed biomass total, required since protocol v5. */
+  totalUpkeepBiomassPerSecond: number;
   pressure?: Record<string, number>;
   shedCooldownRemainingS?: number;
   levelOffer?: {

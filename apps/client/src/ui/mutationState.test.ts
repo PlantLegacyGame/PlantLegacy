@@ -1,6 +1,20 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { cooldownRemainingS, mutationShedControl } from './mutationState.ts';
+import { PROTOCOL_VERSION } from '@plant-legacy/shared/protocol';
+import {
+  cooldownRemainingS,
+  MUTATION_BILL_PROTOCOL_FLOOR,
+  mutationShedControl,
+} from './mutationState.ts';
+
+describe('the mutation bill protocol floor', () => {
+  it('is never above the version the client and server actually speak', () => {
+    assert.ok(
+      PROTOCOL_VERSION >= MUTATION_BILL_PROTOCOL_FLOOR,
+      `PROTOCOL_VERSION ${PROTOCOL_VERSION} is below the bill floor ${MUTATION_BILL_PROTOCOL_FLOOR}`,
+    );
+  });
+});
 
 describe('the mutation shed control', () => {
   it('offers a button that sends the id it validated', () => {

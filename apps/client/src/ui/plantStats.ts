@@ -2,6 +2,7 @@
  * Shared plant statistics wording for the inspect panel and the death screen.
  * Pure data in, display strings out; no DOM.
  */
+import { mutationBillDrift } from '@plant-legacy/shared/legibility';
 
 export interface PlantStatsSummary {
   /** Current structural health, 0..1; null when the server has not sent it. */
@@ -33,19 +34,40 @@ export interface MutationUpkeepTotals {
 }
 
 /**
- * The server's billed totals win; row sums are only a fallback for a payload
- * that predates the authoritative biomass total.
+ * The server's billed totals, and only those.
+ *
+ * Both halves are required on the wire since v5. The old fallback rebuilt the
+ * biomass half from the rows when an older server omitted it, which hid a
+ * drifted total behind two different sums; `mutationBillWarning` now reports
+ * that disagreement instead.
  */
 export function mutationUpkeepTotals(
   view: Pick<PlantStatsSummary, 'mutationUpkeepPerSecond' | 'mutationBiomassUpkeepPerSecond'>,
-  rows: readonly { biomassPerSecond?: number }[] = [],
 ): MutationUpkeepTotals {
   return {
     energyPerSecond: view.mutationUpkeepPerSecond,
-    biomassPerSecond:
-      view.mutationBiomassUpkeepPerSecond ??
-      rows.reduce((sum, row) => sum + (row.biomassPerSecond ?? 0), 0),
+    biomassPerSecond: view.mutationBiomassUpkeepPerSecond ?? 0,
   };
+}
+
+/**
+ * A warning for a server whose total does not equal the rows it sent.
+ *
+ * The panel draws the total; if the rows add up to something else, that is a
+ * contract failure worth surfacing to a developer rather than silently
+ * picking one of the two numbers. `null` means they agree.
+ */
+export function mutationBillWarning(
+  total: MutationUpkeepTotals,
+  rows: readonly { energyPerSecond?: number; biomassPerSecond?: number }[],
+  tolerance?: number,
+): string | null {
+  const drift = mutationBillDrift(total, rows, tolerance);
+  if (!drift) return null;
+  const signed = (value: number): string => `${value >= 0 ? '+' : ''}${value.toFixed(6)}`;
+  return `Mutation upkeep drift: rows disagree with the server total by ${signed(
+    drift.energyPerSecond,
+  )} E/s and ${signed(drift.biomassPerSecond)} B/s`;
 }
 
 /** The Inspect panel's mutation summary, using the same authoritative totals. */
@@ -58,7 +80,7 @@ export function mutationSummaryLine(
   shedCooldownS = 0,
 ): string {
   if (rows.length === 0) return 'None held';
-  const totals = mutationUpkeepTotals(stats, rows);
+  const totals = mutationUpkeepTotals(stats);
   const share = stats.biomass > 0 ? (totals.biomassPerSecond / stats.biomass) * 100 : 0;
   return `${rows.length} held \u00B7 ${totals.energyPerSecond.toFixed(2)} E/s \u00B7 ${totals.biomassPerSecond.toFixed(2)} B/s \u00B7 ${share.toFixed(2)}% biomass/s${
     shedCooldownS > 0 ? ` \u00B7 shed cooldown ${Math.ceil(shedCooldownS)}s` : ''

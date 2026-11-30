@@ -16,16 +16,16 @@ import {
   inspectMutationRow,
   type MutationCardPreviewLines,
 } from './legibility.ts';
-import { mutationShedControl } from './mutationState.js';
+import { mutationShedControl } from './mutationState.ts';
 import { ownerPresence } from './ownerPresence.ts';
-import type { PlantPhase } from './PlantStatusHud.js';
+import type { PlantPhase } from './PlantStatusHud.ts';
 import {
   type HealthThresholds,
   nodeHealthLabel,
   nodeHealthStatus,
   plantHealthLabel,
   plantHealthStatus,
-} from './plantHealth.js';
+} from './plantHealth.ts';
 import {
   describeItemUse,
   type ItemUseSummary,
@@ -34,7 +34,7 @@ import {
   type PlantStatsSummary,
   plantStatRows,
   prettyItemId,
-} from './plantStats.js';
+} from './plantStats.ts';
 
 export interface InspectNodeView {
   id: string;
@@ -825,9 +825,9 @@ export function createPlayerPanels(options: PlayerPanelsOptions = {}): PlayerPan
     }
 
     const mutationBox = must<HTMLElement>(inspect, '#pl-mutations');
-    // The stats carry the server's billed totals; the optional split keeps the
-    // energy total authoritative even when a payload only supplied one side.
-    const mutationUpkeep = mutationUpkeepTotals(stats, view.mutations);
+    // The stats carry the server's billed totals; the rows are only counted and
+    // listed, never added up into a second total.
+    const mutationUpkeep = mutationUpkeepTotals(stats);
     const mutationEnergy = mutationUpkeep.energyPerSecond;
     const mutationBiomass = mutationUpkeep.biomassPerSecond;
     // The bar is the combined billed share (E/s + B/s); the upkeep band remains
@@ -1195,6 +1195,7 @@ export function createPlayerPanels(options: PlayerPanelsOptions = {}): PlayerPan
             peakNodeCount: 0,
             mutationCount: 0,
             mutationUpkeepPerSecond: 0,
+            mutationBiomassUpkeepPerSecond: 0,
             ageSeconds: 0,
             dayNumber: 0,
             clock: '00:00',

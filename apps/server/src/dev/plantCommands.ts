@@ -15,6 +15,14 @@ export interface RootGrowth {
   newNodeId?: string;
 }
 
+export type StoredPlantResource = 'water' | 'minerals' | 'energy';
+
+const STORED_RESOURCES: readonly StoredPlantResource[] = ['water', 'minerals', 'energy'];
+
+function storedResource(value: unknown): StoredPlantResource | undefined {
+  return STORED_RESOURCES.find((resource) => resource === value);
+}
+
 export interface PlantCommandPorts {
   /** Sets the growth cooldown this many seconds from now. */
   setGrowthCooldown(seconds: number): void;
@@ -27,8 +35,8 @@ export interface PlantCommandPorts {
   fillEnergy(): void;
   fillTissue(): number;
   fillStoredResources(): { water: number; minerals: number };
-  /** Sets the plant's stored water, clamped to capacity; returns what it took. */
-  setStoredWater(value: number): number;
+  /** Sets one stored resource, clamped to capacity; returns what it took. */
+  setStoredResource(resource: StoredPlantResource, value: number): number;
   /**
    * Grants items through the locked stored mutation. Resolves with the count the
    * row took and rejects when the write failed, so the answer is the commit and
@@ -233,19 +241,29 @@ export function handlePlantCommand(
       });
       return true;
     }
-    case 'dev_set_stored_water': {
+    case 'dev_set_stored_water':
+    case 'dev_set_stored_resource': {
       // The dry condition depends on the plant's own stores, not the soil: the
       // tile can be bone dry while the plant is still full. Draining the tile
       // used to leave the condition healthy, so the only way to exercise dry
-      // was to wait out transpiration. This writes the store directly.
+      // was to wait out transpiration. This writes a store directly. Water is
+      // the original action; the generic one also reaches minerals and energy
+      // so a resource gate can be exercised without filling the whole body.
       if (!ctx.hasPlant) return noPlant(ports, action);
-      const value = finite(action.water);
-      if (value === undefined) {
-        ports.respond(action.type, { ok: false, reason: 'bad_water' });
+      const resource =
+        action.type === 'dev_set_stored_water' ? 'water' : storedResource(action.resource);
+      if (!resource) {
+        ports.respond(action.type, { ok: false, reason: 'bad_resource' });
         return true;
       }
-      const water = ports.setStoredWater(Math.max(0, value));
-      ports.respond(action.type, { ok: true, water });
+      const raw = action.type === 'dev_set_stored_water' ? action.water : action.value;
+      const value = finite(raw);
+      if (value === undefined) {
+        ports.respond(action.type, { ok: false, reason: `bad_${resource}` });
+        return true;
+      }
+      const kept = ports.setStoredResource(resource, Math.max(0, value));
+      ports.respond(action.type, { ok: true, resource, value: kept });
       return true;
     }
     case 'dev_grant_item': {

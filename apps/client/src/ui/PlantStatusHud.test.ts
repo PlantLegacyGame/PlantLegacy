@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { Window } from 'happy-dom';
 import {
   createPlantStatusHud,
   formatClock,
@@ -9,40 +10,9 @@ import {
   weatherLabel,
 } from './PlantStatusHud.ts';
 
-class FakeElement {
-  className = '';
-  id = '';
-  textContent = '';
-  readonly children: FakeElement[] = [];
-  readonly dataset: Record<string, string> = {};
-  readonly style: Record<string, string> = { cssText: '' };
-
-  append(...children: FakeElement[]): void {
-    this.children.push(...children);
-  }
-
-  appendChild(child: FakeElement): FakeElement {
-    this.children.push(child);
-    return child;
-  }
-
-  addEventListener(): void {}
-
-  remove(): void {}
-
-  setAttribute(): void {}
-}
-
-Object.defineProperty(globalThis, 'document', {
-  configurable: true,
-  value: {
-    body: new FakeElement(),
-    createElement: () => new FakeElement(),
-    documentElement: { dataset: {} },
-    getElementById: () => null,
-    head: new FakeElement(),
-  },
-});
+const dom = new Window();
+Object.defineProperty(globalThis, 'document', { configurable: true, value: dom.document });
+Object.defineProperty(globalThis, 'window', { configurable: true, value: dom });
 
 describe('plant status HUD rules', () => {
   it('names every phase', () => {
@@ -85,9 +55,12 @@ describe('plant status HUD rules', () => {
     assert.equal(weatherLabel('something_new'), 'something new');
   });
 
-  it('renders the server mutation totals in the HUD line', async () => {
-    const hud = createPlantStatusHud({ updateIntervalMs: 50 });
-    await new Promise((resolve) => setTimeout(resolve, 60));
+  it('renders the server mutation totals in the HUD line without waiting on a clock', () => {
+    let nowMs = 0;
+    const hud = createPlantStatusHud({
+      updateIntervalMs: 50,
+      now: () => nowMs,
+    });
     hud.update({
       biomass: 1,
       biomassRatePerSecond: 0,
@@ -97,11 +70,34 @@ describe('plant status HUD rules', () => {
       mutationBiomassUpkeepPerSecond: 0.07,
       rerootWindowRemainingS: null,
     });
+    // The first update is never skipped, so the test reads the real painted DOM
+    // instead of sleeping 60 ms and hoping the interval fired.
+    const spans = hud.element.querySelectorAll('span');
+    assert.equal(spans[1]?.textContent, '2 mutations \u00B7 0.40 E/s \u00B7 0.07 B/s');
 
-    assert.equal(
-      hud.element.children[0]?.children[1]?.textContent,
-      '2 mutations \u00B7 0.40 E/s \u00B7 0.07 B/s',
-    );
+    // A second sample inside the 50 ms window is coalesced, then the next one
+    // lands; the clock is the only thing that decides.
+    hud.update({
+      biomass: 1,
+      biomassRatePerSecond: 0,
+      phase: 'rooted',
+      mutationCount: 1,
+      mutationUpkeepPerSecond: 9,
+      mutationBiomassUpkeepPerSecond: 9,
+      rerootWindowRemainingS: null,
+    });
+    assert.equal(spans[1]?.textContent, '2 mutations \u00B7 0.40 E/s \u00B7 0.07 B/s');
+    nowMs = 51;
+    hud.update({
+      biomass: 1,
+      biomassRatePerSecond: 0,
+      phase: 'rooted',
+      mutationCount: 1,
+      mutationUpkeepPerSecond: 9,
+      mutationBiomassUpkeepPerSecond: 9,
+      rerootWindowRemainingS: null,
+    });
+    assert.equal(spans[1]?.textContent, '1 mutation \u00B7 9.00 E/s \u00B7 9.00 B/s');
     hud.dispose();
   });
 });

@@ -5,6 +5,7 @@
  * world. `PlantWorld` calls them from the growth and upkeep paths.
  */
 import type { Plant } from '@plant-legacy/shared/growth';
+import { type MutationBill, sumMutationBill } from '@plant-legacy/shared/legibility';
 import { addPressure, decayPressure, type Pressure, pressureMultiplier } from './pressure.ts';
 import {
   MULTIPLIER_EFFECT_KEYS,
@@ -201,7 +202,7 @@ export function mutationBilledUpkeep(
   definition: MutationDefinition,
   config: MutationsConfig,
   level: number,
-): { energyPerSecond: number; biomassPerSecond: number } {
+): MutationBill {
   const scale = mutationUpkeepScale(plant, definition, config);
   // A level is a bigger commitment: the running bill climbs with every level.
   const levelScale = 1 + config.levelUp.upkeepPerLevel * (Math.max(1, level) - 1);
@@ -212,20 +213,16 @@ export function mutationBilledUpkeep(
   };
 }
 
-export function mutationMaintenance(
-  plant: Plant,
-  config: MutationsConfig,
-): { energyPerSecond: number; biomassPerSecond: number } {
-  let energy = 0;
-  let biomass = 0;
+export function mutationMaintenance(plant: Plant, config: MutationsConfig): MutationBill {
+  const rows: MutationBill[] = [];
   for (const held of plant.mutations ?? []) {
     const definition = config.definitions.find((entry) => entry.id === held.id);
     if (!definition) continue;
-    const billed = mutationBilledUpkeep(plant, definition, config, mutationLevel(held));
-    energy += billed.energyPerSecond;
-    biomass += billed.biomassPerSecond;
+    rows.push(mutationBilledUpkeep(plant, definition, config, mutationLevel(held)));
   }
-  return { energyPerSecond: energy, biomassPerSecond: biomass };
+  // One sum for the total and for every caller that checks the total against
+  // the rows: a second loop here is how the two numbers drifted apart.
+  return sumMutationBill(rows);
 }
 
 export interface ResolvedMutationEffects {

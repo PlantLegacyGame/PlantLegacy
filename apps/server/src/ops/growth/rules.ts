@@ -14,7 +14,6 @@ import type {
   PlantNode,
 } from '@plant-legacy/shared/growth';
 import {
-  getNodeTypeDefinition,
   NODE_GROWTH_CONSTRAINTS,
   nodeRenderRadius,
   plantHealth,
@@ -368,12 +367,8 @@ export function validateGrowthDirection(
   _parentNode: PlantNode,
   targetType: NodeType,
   dir: { x: number; y: number; z: number },
-  config: GrowthConfig,
+  _config: GrowthConfig,
 ): { ok: boolean; reason?: string } {
-  // Get the node definition for growth bias
-  const targetDef = getNodeTypeDefinition(config, targetType);
-  const growthBias = targetDef.growth_direction_bias;
-
   // Get authoritative constraints from shared config
   const constraints = NODE_GROWTH_CONSTRAINTS[targetType] ?? NODE_GROWTH_CONSTRAINTS.stem;
 
@@ -408,27 +403,10 @@ export function validateGrowthDirection(
     };
   }
 
-  // Check if direction aligns with growth bias (lenient).
-  let biasAlignment = 0;
-  switch (growthBias) {
-    case 'downward':
-      biasAlignment = -dir.y; // positive when growing down
-      break;
-    case 'upward':
-      biasAlignment = dir.y; // positive when growing up
-      break;
-    case 'outward':
-      biasAlignment = Math.sqrt(dir.x * dir.x + dir.z * dir.z); // horizontal distance
-      break;
-    case 'horizontal':
-      biasAlignment = Math.sqrt(dir.x * dir.x + dir.z * dir.z);
-      break;
-  }
-
-  // Direction should align with bias (cosine similarity > 0.1 - very lenient)
-  if (biasAlignment < 0.1) {
-    return { ok: false, reason: `Direction does not match ${targetType} growth pattern` };
-  }
-
+  // Bias is a preference, not a second bound. The sector above already says
+  // which directions are legal, and the client sends the clamp's own output; a
+  // bias test that refused a vector inside that sector made a mapped type
+  // unusable (a rhizome without its own config fell back to the root's
+  // downward bias, so its legal near-horizontal band was refused).
   return { ok: true };
 }

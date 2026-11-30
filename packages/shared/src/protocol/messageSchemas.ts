@@ -760,12 +760,13 @@ export const MESSAGE_SCHEMAS: Record<number, Record<string, FieldRule>> = {
   },
   35: {
     // MUTATION_STATE (server -> client): the held set, billed per-mutation
-    // upkeep, level/cost fields and the optional level-up preview. The biomass
-    // total is optional for a client paired with an older server.
+    // upkeep, level/cost fields and the optional level-up preview. Both totals
+    // are required: the client no longer reconstructs one from the rows, and a
+    // payload without them is not the v5 contract.
     plantId: { type: 'string', required: true },
     mutations: { type: 'array', required: true, items: mutationRow },
     totalUpkeepEnergyPerSecond: { type: 'number', required: true },
-    totalUpkeepBiomassPerSecond: { type: 'number', required: false },
+    totalUpkeepBiomassPerSecond: { type: 'number', required: true },
     appearance: {
       type: 'object',
       required: false,

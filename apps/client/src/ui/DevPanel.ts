@@ -525,6 +525,22 @@ export function createDevPanel(config: DevPanelConfig): DevPanelAPI {
       build: (container, cfg) => {
         const pw = cfg.plantWorld;
         const send = cfg.sendToServer;
+        const askStoredResource = (input: {
+          resource: 'water' | 'minerals' | 'energy';
+          label: string;
+          detail: string;
+        }): void =>
+          askConfirm({
+            message: `Set stored ${input.label}`,
+            detail: input.detail,
+            confirmLabel: `Set ${input.label}`,
+            field: { placeholder: `${input.label} value`, value: '0' },
+            onConfirm: (raw) => {
+              const value = Number(raw);
+              if (!Number.isFinite(value)) return;
+              send(8, { type: 'dev_set_stored_resource', resource: input.resource, value });
+            },
+          });
         addSection(container, 'Growth', [
           createNumberInput(
             'Root Speed',
@@ -647,19 +663,33 @@ export function createDevPanel(config: DevPanelConfig): DevPanelAPI {
             {
               // Draining the tile is not enough for the dry condition: the
               // plant keeps its own store, so this is the only quick way to
-              // reach the state the condition is actually based on.
+              // reach the state the condition is actually based on. Minerals
+              // and energy use the same action so any resource gate can be
+              // reached without filling the whole body first.
               label: 'Set Stored Water',
               action: () =>
-                askConfirm({
-                  message: 'Set stored water',
+                askStoredResource({
+                  resource: 'water',
+                  label: 'water',
                   detail: 'Enter a number. 0 drains the plant; capacity clamps the top.',
-                  confirmLabel: 'Set water',
-                  field: { placeholder: 'water value', value: '0' },
-                  onConfirm: (raw) => {
-                    const value = Number(raw);
-                    if (!Number.isFinite(value)) return;
-                    send(8, { type: 'dev_set_stored_water', water: value });
-                  },
+                }),
+            },
+            {
+              label: 'Set Stored Minerals',
+              action: () =>
+                askStoredResource({
+                  resource: 'minerals',
+                  label: 'minerals',
+                  detail: 'Enter a number. 0 empties the store; capacity clamps the top.',
+                }),
+            },
+            {
+              label: 'Set Stored Energy',
+              action: () =>
+                askStoredResource({
+                  resource: 'energy',
+                  label: 'energy',
+                  detail: 'Enter a number. 0 empties the store; capacity clamps the top.',
                 }),
             },
             {

@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   describeItemUse,
   formatAge,
+  mutationBillWarning,
   mutationSummaryLine,
   mutationUpkeepLine,
   mutationUpkeepTotals,
@@ -52,7 +53,7 @@ test('unknown health and rate say so instead of inventing a number', () => {
   assert.equal(row(unknown, 'Growth rate'), 'Unknown');
 });
 
-test('Inspect totals prefer the server values when rows disagree', () => {
+test('Inspect totals use the server values and report rows that disagree', () => {
   const rows = [{ biomassPerSecond: 8 }, { biomassPerSecond: 8 }];
   const serverTotals = {
     ...stats,
@@ -61,10 +62,21 @@ test('Inspect totals prefer the server values when rows disagree', () => {
     mutationBiomassUpkeepPerSecond: 0.07,
   };
 
-  assert.deepEqual(mutationUpkeepTotals(serverTotals, rows), {
+  assert.deepEqual(mutationUpkeepTotals(serverTotals), {
     energyPerSecond: 0.4,
     biomassPerSecond: 0.07,
   });
+  assert.match(
+    mutationBillWarning({ energyPerSecond: 0.4, biomassPerSecond: 0.07 }, rows) ?? '',
+    /drift/,
+  );
+  assert.equal(
+    mutationBillWarning({ energyPerSecond: 0.4, biomassPerSecond: 0.07 }, [
+      { energyPerSecond: 0.3, biomassPerSecond: 0.04 },
+      { energyPerSecond: 0.1, biomassPerSecond: 0.03 },
+    ]),
+    null,
+  );
   assert.equal(mutationUpkeepLine(serverTotals), '2 mutations \u00B7 0.40 E/s \u00B7 0.07 B/s');
   assert.equal(
     mutationSummaryLine(serverTotals, rows),

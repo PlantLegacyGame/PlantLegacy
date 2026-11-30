@@ -4011,11 +4011,14 @@ class World {
         plant.storedMinerals = capacity.minerals;
         return { water: capacity.water, minerals: capacity.minerals };
       },
-      setStoredWater: (value) => {
+      setStoredResource: (resource, value) => {
         if (!plant) return 0;
-        const capacity = computePlantCapacity(plant, this.plantWorld.getConfig()).water;
-        plant.storedWater = Math.max(0, Math.min(capacity, value));
-        return plant.storedWater;
+        const capacity = computePlantCapacity(plant, this.plantWorld.getConfig());
+        const kept = Math.max(0, Math.min(capacity[resource], value));
+        if (resource === 'water') plant.storedWater = kept;
+        else if (resource === 'minerals') plant.storedMinerals = kept;
+        else plant.totalEnergy = kept;
+        return kept;
       },
       grantItem: (itemId, count) => {
         if (!player) return Promise.reject(new Error('no_player'));

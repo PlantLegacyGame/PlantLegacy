@@ -2,15 +2,21 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { ConfigFile } from '@plant-legacy/shared/config';
 import {
+  clampGrowthDirectionByGene,
+  directionInsideEnvelope,
   type GrowthIntent,
   getAvailableGrowthTypes,
+  growthEnvelopeFor,
   MID_SEGMENT_BRANCH_TYPES,
+  NODE_GROWTH_CONSTRAINTS,
+  type NodeType,
   nodeAttachmentPoint,
+  type PlantNode,
   plantHealth,
 } from '@plant-legacy/shared/growth';
 import { worldFingerprint } from '../sim/worldFingerprint.ts';
 import { buildGrowthOptions } from './growth/options.ts';
-import { canGrow } from './growth/rules.ts';
+import { canGrow, validateGrowthDirection } from './growth/rules.ts';
 import { loadGrowthConfig } from './growth.ts';
 import type { MutationDefinition, MutationsConfig } from './mutations/types.ts';
 import { PlantWorld } from './plantWorld.ts';
@@ -320,6 +326,44 @@ function makeTestPlantWorld(overrides: Record<string, unknown> = {}) {
 }
 
 describe('PlantWorld', () => {
+  it('accepts every clamped envelope edge for every node type', () => {
+    // The client and the server share the clamp, but only the server's
+    // `validateGrowthDirection` decides whether a grow is refused. Walk every
+    // type's legal bands at their edges and at the equator, from eight
+    // headings, and prove the exact vector the client sends back is legal. A
+    // corner where the clamp lands and the validator says no is the bug that
+    // made a stem grow with no branches.
+    const config = makeTestGrowthConfig();
+    const parent = {} as PlantNode;
+    for (const type of Object.keys(NODE_GROWTH_CONSTRAINTS) as NodeType[]) {
+      const envelope = growthEnvelopeFor(type);
+      for (const band of envelope.bands) {
+        const heights = [band.lowY, (band.lowY + band.highY) / 2, band.highY];
+        for (const y of heights) {
+          const horizontal = Math.sqrt(Math.max(0, 1 - y * y));
+          for (let step = 0; step < 8; step += 1) {
+            const angle = (step * Math.PI) / 4;
+            const requested = {
+              x: Math.cos(angle) * horizontal,
+              y,
+              z: Math.sin(angle) * horizontal,
+            };
+            const clamped = clampGrowthDirectionByGene(type, requested);
+            assert.ok(
+              directionInsideEnvelope(type, clamped),
+              `${type} clamp left the envelope at y=${y.toFixed(3)} heading ${step}`,
+            );
+            const check = validateGrowthDirection(parent, type, clamped, config);
+            assert.ok(
+              check.ok,
+              `${type} clamp was refused at y=${y.toFixed(3)} heading ${step}: ${check.reason}`,
+            );
+          }
+        }
+      }
+    }
+  });
+
   it('creates a plant with a seed node', () => {
     const world = makeTestPlantWorld();
     const plant = world.createPlant('player_1', 'world_0', 0, 0);

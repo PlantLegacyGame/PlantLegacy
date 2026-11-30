@@ -7,6 +7,8 @@
  * the latches are what keep a boundary from flickering.
  */
 
+export * from './mutationBill.ts';
+
 export type ConditionAxis = 'water' | 'light' | 'minerals' | 'health';
 
 export type ConditionState = 'thriving' | 'holding' | 'strained' | 'wilting';

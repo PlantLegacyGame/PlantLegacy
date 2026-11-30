@@ -203,6 +203,10 @@ describe('validateMessage', () => {
     assert.ok(
       codes(35, { ...state, totalUpkeepBiomassPerSecond: '0.004' }).includes('message.field_type'),
     );
+    // Both totals are the contract now: a payload with only one half is not
+    // accepted, because the client no longer rebuilds the missing half.
+    const { totalUpkeepBiomassPerSecond: _omitted, ...withoutBiomass } = state;
+    assert.ok(codes(35, withoutBiomass).includes('message.field_missing'));
   });
 
   it('shapes the three client messages that used to be object-only', () => {

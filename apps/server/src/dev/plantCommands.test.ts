@@ -45,8 +45,8 @@ function createPorts(overrides: Partial<PlantCommandPorts> = {}) {
       calls.push('stored');
       return { water: 10, minerals: 5 };
     },
-    setStoredWater: (value) => {
-      calls.push(`water:${value}`);
+    setStoredResource: (resource, value) => {
+      calls.push(`${resource}:${value}`);
       return Math.min(value, 10);
     },
     grantItem: async (itemId, count) => {
@@ -127,6 +127,7 @@ describe('handlePlantCommand', () => {
       'dev_fill_biomass',
       'dev_fill_resources',
       'dev_set_stored_water',
+      'dev_set_stored_resource',
       'dev_regenerate_plant',
       'dev_seed_rings',
     ];
@@ -210,18 +211,57 @@ describe('handlePlantCommand', () => {
     assert.deepEqual(
       responses.map((r) => r.payload),
       [
-        { ok: true, water: 0 },
-        { ok: true, water: 10 },
-        { ok: true, water: 0 },
+        { ok: true, resource: 'water', value: 0 },
+        { ok: true, resource: 'water', value: 10 },
+        { ok: true, resource: 'water', value: 0 },
       ],
     );
   });
 
-  it('refuses a stored-water write that is not a number', () => {
+  it('sets minerals and energy through the same stored-resource action', () => {
+    const { ports, responses, calls } = createPorts();
+    handlePlantCommand(
+      ports,
+      { type: 'dev_set_stored_resource', resource: 'minerals', value: 4 },
+      both,
+    );
+    handlePlantCommand(
+      ports,
+      { type: 'dev_set_stored_resource', resource: 'energy', value: 99 },
+      both,
+    );
+    assert.deepEqual(calls, ['minerals:4', 'energy:99']);
+    assert.deepEqual(
+      responses.map((r) => r.payload),
+      [
+        { ok: true, resource: 'minerals', value: 4 },
+        { ok: true, resource: 'energy', value: 10 },
+      ],
+    );
+  });
+
+  it('refuses a stored-resource write with no resource or no number', () => {
     const { ports, responses, calls } = createPorts();
     handlePlantCommand(ports, { type: 'dev_set_stored_water', water: 'dry' }, both);
+    handlePlantCommand(
+      ports,
+      { type: 'dev_set_stored_resource', resource: 'spores', value: 1 },
+      both,
+    );
+    handlePlantCommand(
+      ports,
+      { type: 'dev_set_stored_resource', resource: 'minerals', value: 'lots' },
+      both,
+    );
     assert.deepEqual(calls, []);
-    assert.deepEqual(responses[0]?.payload, { ok: false, reason: 'bad_water' });
+    assert.deepEqual(
+      responses.map((r) => r.payload),
+      [
+        { ok: false, reason: 'bad_water' },
+        { ok: false, reason: 'bad_resource' },
+        { ok: false, reason: 'bad_minerals' },
+      ],
+    );
   });
 
   it('fills energy, biomass and stored resources through one port each', () => {

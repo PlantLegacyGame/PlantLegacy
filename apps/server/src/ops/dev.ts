@@ -244,6 +244,7 @@ export type DevActionType =
   | 'dev_fill_biomass'
   | 'dev_fill_resources'
   | 'dev_set_stored_water'
+  | 'dev_set_stored_resource'
   | 'dev_kill_plant'
   | 'dev_set_tick_rate'
   | 'dev_pause_simulation'

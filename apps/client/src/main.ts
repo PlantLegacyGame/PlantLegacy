@@ -316,7 +316,7 @@ import {
   type ItemDefinitionView,
   type PlayerPanelsAPI,
 } from './ui/PlayerPanels.js';
-import type { PlantStatsSummary } from './ui/plantStats.js';
+import { mutationBillWarning, type PlantStatsSummary } from './ui/plantStats.js';
 import { refusalCopy } from './ui/refusalCopy.js';
 import {
   clockChip,
@@ -849,7 +849,6 @@ let uprootWindowEndsAtMs = 0;
 let plantStructure: { damageHp: number; threshold: number } | null = null;
 let plantMutationCount = 0;
 let plantMutationUpkeep = 0;
-let plantMutationEnergyUpkeep = 0;
 let plantMutationBiomassUpkeep = 0;
 let lastBiomassSample: { value: number; atMs: number } | null = null;
 let smoothedBiomassRate: number | null = null;
@@ -858,6 +857,8 @@ const rerootKeys = new Set<RerootDirection>();
 let playerPanels: PlayerPanelsAPI | null = null;
 let settingsPanel: SettingsPanelAPI | null = null;
 let mutationState: MutationStateView | null = null;
+/** One drift report per session; a bad contract should not spam every packet. */
+let warnedMutationBillDrift = false;
 /** When that snapshot arrived: `shedCooldownRemainingS` counts down from here. */
 let mutationStateAtMs = 0;
 /** Last mutation-id set for the current plant; never a first-state receipt. */
@@ -1876,9 +1877,13 @@ function updateGrowthAimCompass(): void {
   const optionType = drawing?.selectedOptionType ?? 'stem';
   const width = envelopeWidth(growthEnvelopeFor(optionType).spanDeg, geneticLegibilityConfig);
   const envelopeWord = isGrowthAngleClamped ? 'held at the edge' : width;
-  const words = `${handle}${growthAimCompassWords()} · allowed arc ${envelopeWord} · orange ring moves the joint · green arrow turns the aim`;
-  // A polite live region is announced on every change, so only write when the
-  // words actually change: a drag frame with the same reading must stay quiet.
+  // The live numbers and the fixed instruction used to share this one live
+  // region, so every aim change announced the whole sentence, controls and all.
+  // The controls have their own hint; this line is the reading.
+  const words = `${handle}${growthAimCompassWords()} · allowed arc ${envelopeWord}`;
+  // It is a reading, not an announcement: a drag changes the numbers every
+  // frame, and a screen reader should hear only the transition into and out of
+  // the edge (the aim hint), not every pixel of it.
   if (words !== lastGrowthAimCompassText) {
     lastGrowthAimCompassText = words;
     element.textContent = words;
@@ -2101,7 +2106,9 @@ function ensureGrowthFooter(): HTMLButtonElement | null {
     // The heading first: the player reads where the arrow goes, then presses.
     const compass = document.createElement('span');
     compass.id = 'growth-aim-compass';
-    compass.setAttribute('aria-live', 'polite');
+    // Visual readout only. `ContextHint` owns the polite live region and speaks
+    // when the aim enters or leaves the gene's edge, not on every drag frame.
+    compass.setAttribute('aria-live', 'off');
     footer.appendChild(compass);
     const growBtn = document.createElement('button');
     growBtn.type = 'button';
@@ -9026,7 +9033,6 @@ function handleOwnPlantLoss(
   plantEnergy = 0;
   plantMutationCount = 0;
   plantMutationUpkeep = 0;
-  plantMutationEnergyUpkeep = 0;
   plantMutationBiomassUpkeep = 0;
   mutationState = null;
   mutationStateAtMs = 0;
@@ -12490,17 +12496,24 @@ function handleMutationState(payload: unknown): void {
   );
   mutationState = state;
   mutationStateAtMs = performance.now();
-  plantMutationCount = state.mutations?.length ?? 0;
-  plantMutationEnergyUpkeep = state.mutations.reduce(
-    (sum, mutation) => sum + (mutation.energyPerSecond ?? 0),
-    0,
-  );
-  plantMutationBiomassUpkeep = state.mutations.reduce(
-    (sum, mutation) => sum + (mutation.biomassPerSecond ?? 0),
-    0,
-  );
-  plantMutationBiomassUpkeep = state.totalUpkeepBiomassPerSecond ?? plantMutationBiomassUpkeep;
-  plantMutationUpkeep = state.totalUpkeepEnergyPerSecond ?? plantMutationEnergyUpkeep;
+  const mutationRows = state.mutations ?? [];
+  plantMutationCount = mutationRows.length;
+  // The server's totals are the contract, not a hint that the rows can replace.
+  plantMutationUpkeep = state.totalUpkeepEnergyPerSecond;
+  plantMutationBiomassUpkeep = state.totalUpkeepBiomassPerSecond;
+  if (!warnedMutationBillDrift && import.meta.env.DEV) {
+    const warning = mutationBillWarning(
+      {
+        energyPerSecond: state.totalUpkeepEnergyPerSecond,
+        biomassPerSecond: state.totalUpkeepBiomassPerSecond,
+      },
+      mutationRows,
+    );
+    if (warning) {
+      warnedMutationBillDrift = true;
+      console.warn(`[PlantLegacy] ${warning}`);
+    }
+  }
   updatePlantStatusHud();
   if (state.appearance) {
     plantRenderer?.setMutationAppearance(state.appearance);

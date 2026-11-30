@@ -68,6 +68,8 @@ export interface PlantStatusHudOptions {
   vignetteDurationMs?: number;
   /** Health word thresholds (ui.health_*_fraction). */
   healthThresholds?: HealthThresholds;
+  /** Injectable monotonic clock, so a test does not have to sleep. */
+  now?: () => number;
 }
 
 export interface PlantStatusHudAPI {
@@ -327,7 +329,8 @@ export function createPlantStatusHud(options: PlantStatusHudOptions = {}): Plant
 
   let interval: ReturnType<typeof setInterval> | null = null;
   let currentView: PlantStatusView | null = null;
-  let lastRenderAtMs = 0;
+  const nowMs = options.now ?? (() => performance.now());
+  let lastRenderAtMs = Number.NEGATIVE_INFINITY;
   const updateIntervalMs = Math.max(50, options.updateIntervalMs ?? 100);
   const vignetteDurationMs = Math.max(100, options.vignetteDurationMs ?? 420);
   // One cue at a time. PLANT_DAMAGE can arrive at 10 Hz (and once per tick for
@@ -378,7 +381,7 @@ export function createPlantStatusHud(options: PlantStatusHudOptions = {}): Plant
     element: panel,
     update: (view) => {
       currentView = view;
-      const now = performance.now();
+      const now = nowMs();
       // HUD values update at most 10 Hz (DESIGN 18.2); skip a render that would
       // only repaint the same numbers.
       if (now - lastRenderAtMs < updateIntervalMs) return;
@@ -392,7 +395,7 @@ export function createPlantStatusHud(options: PlantStatusHudOptions = {}): Plant
       ) {
         return;
       }
-      const now = performance.now();
+      const now = nowMs();
       if (
         !damageCueDue({
           nowMs: now,
