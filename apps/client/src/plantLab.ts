@@ -445,7 +445,10 @@ async function startWebGPU(
     canvas.remove();
     return null;
   }
-  const renderer = new WebGPURenderer(device, { maxPlants: 4 });
+  // `rainParticleCount` defaults to 1,500 and the pass keeps drawing them with
+  // no weather to justify it: in the lab that read as white streaks over a clear
+  // sky. The lab shows a plant, not a forecast.
+  const renderer = new WebGPURenderer(device, { maxPlants: 4, rainParticleCount: 0 });
   if (!(await renderer.initialize())) {
     renderer.destroy();
     device.destroy();

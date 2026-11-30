@@ -15,7 +15,7 @@ The mesh path is the default. `?renderer=webgpu` draws the same two plants throu
 http://127.0.0.1:4173/plant-lab.html?plant=<id>&renderer=webgpu
 ```
 
-It is the shipping `WebGPURenderer` with `PlantMeshBuilder` geometry, not a stand-in: its `maxPlants` is 4 and the lab's flat ground is handed to it as `setGroundHeightAt(() => 0)`. The overlay clears to `alpha: 0`, so the three.js ground and grid stay visible underneath, but the pass has its own lighting and soil: the mesh path's ink and the three.js shadow are not part of it, and `G` only hides the three.js ground. When the browser or adapter cannot give a device, the lab falls back to the mesh renderer and its first HUD line says `WebGPU unavailable — mesh renderer`.
+It is the shipping `WebGPURenderer` with `PlantMeshBuilder` geometry, not a stand-in: its `maxPlants` is 4, rain is switched off (its default 1,500 particles drew white streaks in clear weather), and the lab's flat ground is handed to it as `setGroundHeightAt(() => 0)`. The overlay clears to `alpha: 0` and draws no ground of its own — hiding the three.js canvas leaves the plants on the page background — so the ground and grid stay the three.js scene's, and `G` still hides them. What the pass does not share is the mesh path's look: its organ colours come from its own textures rather than `/config/palette`, and its ink and the three.js ground shadow are absent, so a stem reads darker here than in the mesh path. When the browser or adapter cannot give a device, the lab falls back to the mesh renderer and its first HUD line says `WebGPU unavailable — mesh renderer`.
 
 ## Running it
 
