@@ -76,11 +76,12 @@ downloadable build that bundles the existing server. The calendar baseline is
 
 Specs for every task in this list are in [`DESIGN.md` Part 11](../../DESIGN.md).
 
-This table is **not** the whole programme. `DESIGN.md` Part 11 carries 58 task
+This table is **not** the whole programme. `DESIGN.md` Part 11 carries 59 task
 headings; 28 have a row here. A task with no row has no record, so check here
 before quoting it as done. The 30 without a row on 2026-11-23 are C05, C06, C07,
 C09, H01, O02, T06A, T08, T08B, T10, T12, T13, T13A, T14, T15, T16, T17, T20,
-T23, T24, T26, T40, T41, T42, T43, T44, T45, T46, T50 and T51.
+T23, T24, T26, T40, T41, T42, T43, T44, T45, T46, T50 and T51. T60, added
+2026-11-30, also has no row yet.
 
 ## Status
 
@@ -115,6 +116,7 @@ T23, T24, T26, T40, T41, T42, T43, T44, T45, T46, T50 and T51.
 | C21-A | The twenty-one defects, Wave A | `[x]` Items 1, 2, 3, 9, 10, 11, 12, 15, 16, 19: title orb ordering and backstep hold, persistent drag, config home zoom, no public regenerate key, target-derived pan heading, free camera rig (`camera_mode`), named rival owners, distance-scaled tags, day-part clock. 25 tests and a measured browser pass. Waves B–E (weather, volume terrain, items/palette, the planet) are planned, not started | [bugfix-c21.md](./bugfix-c21.md) |
 | AL-01 | Benchmark and six fixed poses | `[x]` implemented 2026-11-15 (P0): six poses with nearest-rank p50/p95/p99, warm-up frames discarded | [AL-01.md](./AL-01.md) |
 | AL-03 | GPU-band quality controller | `[x]` implemented 2026-11-15 (P0): real GPU frame time from `EXT_disjoint_timer_query_webgl2`, closed loop over measured cost | [AL-03.md](./AL-03.md) |
+| AL-05 | Determinism, soil coverage, conservation, wear | `[x]` built and tested 2026-11-28: `world.seed` and keyed random streams, tick-count tier scheduling, a 600-tick golden replay with a stored digest, soil covering the whole 620 m disc at 5 m with 1 m chunks near plants, mineral-overflow and groundwater conservation, an append-only spore ledger, and a wear value the rainfall partition reads. The fine chunks are driven by the soil step (sleep for the coarse pass, wake on the plants just stepped) and their stores are added back to every published number. Wear is raised by a reroot crawl and a tumble landing, read by the rainfall partition and decayed by regrowth. **Open:** drops and sway are not wired as wear sources, and `RESOURCE_UPDATE` does not carry wear, so no shader draws it | [AL-05.md](./AL-05.md) |
 | AL-04 | Atmosphere, sky and post | `[~]` partial, started 2026-11-15 (P1): the shared atmosphere model landed and the ground and plant materials use it; sky, water and post remain | [AL-04.md](./AL-04.md) |
 | DOC-01 | Documentation truth | `[~]` the 24 quoted defaults are cleared and `docs:check` treats them as an error; D-01, D-02, D-04 and D-05 are tracked as FIX-04/FIX-05 | [DOC-01.md](./DOC-01.md) |
 | W6 | Water, rebuilt on fewer surfaces | `[ ]` proposal, not built — a design to cut the stacked water surfaces, not a task in the work order | [W6-water.md](./W6-water.md) |

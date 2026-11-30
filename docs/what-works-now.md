@@ -8,6 +8,8 @@ Entries are chronological: a later entry supersedes an earlier one. The
 2026-11-27 ground rebuild is the current architecture, so older "detail patch",
 "outer patch" and "180 m/560 m ring" descriptions are historical.
 
+- **The crust is streamed in halo-welded chunks with real colliders (2026-11-30):** the body under the player is no longer one 30 m square that is rebuilt whole when the eye leaves it. `packages/shared/src/world/crustChunks.ts` cuts the analytic field into chunks a quarter of `crust_extent_m` across (7.8 m at the shipped 30 m / 0.6 m settings), samples one cell of halo past every side, and lets exactly one chunk emit each quad: the chunk that owns the cell on the quad's edge axis. Border cells are therefore meshed twice from the same field values and arithmetic, so their vertices land on identical world positions - the seam is welded by construction, with no duplicate faces and no merge tolerance. The floor follows the local column (a flat floor at each chunk's lowest sample stepped at every seam on a slope); beds use absolute height so neighbouring chunks share the same colour phase. `EnvironmentRenderer.followCrust` replans when the eye has moved a quarter of a chunk, keeps every chunk whose square comes within 15 m, drops the rest, and builds two nearest-first per frame. Each add/remove is mirrored into physics: `main.ts` creates a fixed Rapier trimesh body from the chunk's own vertices and indices and removes it with the chunk, so the earth a buried eye stands in is solid. The one authored arch, which is a single region rather than tiled ground, gets one fixed trimesh at boot (3,264 triangles). Verified in the running client: an 80 m teleport left 18 chunks and 18 trimesh bodies around the new position; a camera 3 m under the surface saw all 18 chunks and a ray up hit the crust top at 2.65 m (0.35 m under the drawn ground) while a ray down hit its floor at 3.35 m (the 6 m layer); a downward ray over the arch hit its trimesh top at 19.19 m, matching the drawn mesh's 19.22 m top. Node tests cover chunk tiling, determinism, strata length and shared border vertices between adjacent chunks, including a sloped border. That slope test found two real seam defects: each chunk anchored its Y grid to its own lowest floor, and `edgeRange.y` dropped top quads above the chunk's cell count even though Y has no halo; the Y grid now snaps to the world lattice and quads are owned on X/Z only. Measured in the client after the fix (`__pl.crustStats()`): 1.20 ms meshing, 0.19 ms drawable and 1.06 ms collider per chunk over 81 builds from 15 m teleports, and 2.08 / 0.10 / 0.65 ms over a 6 s walk; a two-chunk replan frame costs about 6 ms (CPU p95 6.9 ms). At a live seam, 60/60 border vertices and 26/26 seam edges matched, colours were identical and the largest normal delta was 0.00143. The single-block builder and renderer were deleted with it; the chunk mesher and its tests are the only path now.
+- **Craters are cut into the soil, the ground settles, and the client's own ground lowers (2026-11-30):** a season-end impact is no longer a number applied to plants. The damage class table also sizes a real crater (`packages/shared/src/damage/crater.ts`: rim, depth, volume from impactor diameter, speed, angle and body gravity), `TerrainService.applyCrater` carves it into the stored chunk cells, stopped per cell at `maxDepthAt`, and leaves a `crater` edit carrying rim and depth. The plants standing under the new ground are settled rigidly by `settleOntoGround` (a move that keeps their depth below the surface, not an uproot), and damage is billed afterwards so the event charges once. One authored 64 m deep crust region (21, -11) is the only place a root may go below 12 m; `recordRootTunnel` and `PlantWorld.tryGrow`/`handleGermination` refuse `below_crust` elsewhere. The client applies the crater to the ground itself: `terrain/deformedSurface.ts` is the one surface function, the play disc is lowered in place from it, every ground query (`clientTerrainY`, `bindGroundY`, camera floors, seed footing, drop seating) reads it, and both Rapier heightfields are rebuilt from the same heights (`terrain/groundCollider.ts`): the fine play disc and the coarse band that spans four times its radius. The band's interior is sunk below the disc, because a 38.75 m grid left on the surface sat metres above the fine collider on slopes and, un-rebuilt, was a lid over every crater. Verified in the running client (2026-11-30): a season-end crater inside the disc dropped the drawn disc, the ground query and the play heightfield by the same 12 m; raycasts against the rebuilt collider at its cell corners matched the query to 1.4e-5 m, and the band sat 494 m below them inside the disc. The first rebuild froze the frame for 1.5-1.7 s. It is incremental and time-sliced now: the disc's cached base heights and normals mean a vertex only subtracts the drop (normals and baked AO are resampled only where the ground moved), and the play heightfield subtracts the drop from corners sampled once at boot instead of resampling the relief. The disc and the transition ring advance as frame-budgeted jobs (10 ms a frame, 1,024-vertex chunks that upload only the range they wrote), and the two colliders sample their heights in 6 ms slices, swapping in when complete; the previous colliders stay in place meanwhile, and a new crater that carves nothing new is a no-op. Measured in the running client on a season-end crater that carved fresh ground (node 17.75 m -> 5.74 m): 20 surface slices of 6-10 ms, collider fills of at most 4 ms, no long task over 28 ms and no frame gap over 35 ms (it was 202 ms before slicing). The transition ring and the coarse band follow the same offset, so a crater wider than the play disc no longer leaves a 12 m cliff at the 620 m rim: the ring moves in place from cached heights instead of being rebuilt (150 ms), and its inner row matches the disc's rim within 3 cm. Ground meshes carry a 64 m margin on their bounding sphere so an update never rescans 600k vertices to recompute it. Terrain edits are also replayed on reconnect: after WELCOME the client requests the play disc's edits once (message 32, `editsRadiusM`), because WELCOME carries the plant, not the ground it was settled into; a reload now comes back with the crater in place, pinned by replaying the same records twice in `planetSurface.test.ts`. Server node heights keep their settled frame (`nodeWorldY`), so a plant the server already lowered is not sunk twice. The separate crater bowl mesh, its material and the soil shader's rim discard are gone: there is one ground again. `craterField.ts` keeps the newest eight records so a long session cannot grow the drop loop. Tests: `crater.test.ts` (9), `terrain.test.ts` (16, incl. rolled crater and floor clamp), `plantWorld.test.ts` (settle and root gate), `craterField.test.ts` (3), `deformedSurface.test.ts` (4), `groundCollider.test.ts` (3), `planetSurface.test.ts` (the lowered disc and ring sit on the same heights their queries return, a replay is idempotent, and small chunks land on the same surface as one pass), `terrainPersistence.test.ts`. Also verified in the running client: after a full reload the replayed crater put the disc, ring, queries and both colliders back on the carved surface (ring inner row within 3 cm, play corners within 1.6e-5 m, band 491 m below inside the disc).
 - **Seed archetypes, a spawn scene and paid ground (2026-11-27):** Play no longer
   connects straight into the old plant. It opens a full-screen `SpawnScene` with
   four archetypes, their multipliers, a free wild spawn, four named areas, an
@@ -92,7 +94,24 @@ Entries are chronological: a later entry supersedes an earlier one. The
   falls (0.35 mm/s against 1.8 mm/s), so a shower actually builds standing water:
   it flows downhill, gathers in hollows and drains over the next minute or two.
   Pools can be 24 cm deep, the shoreline is the depth ramp itself (no hard
-  discard), and rain streaks are half as long, thinner and dimmer.
+  discard), and rain streaks are half as long, thinner and dimmer. The sheet's
+  **rim fade is asserted every frame** from the mesh's own placement
+  (`uSheetCenter`, `uSheetFade` in `surfaceWaterMesh.ts`): it used to be written
+  only at the end of a field `sync`, so a sync that returned early left both at
+  zero and the sheet drew as a flat disc ending on a ruler-straight line. From
+  the spawn camera - an eye about a metre off the ground - that disc covered the
+  whole lower screen and the dry terrain past its rim read as a **brown band
+  across the view**; measured live, `uSheetFade` was `(0, 0)` where it should have
+  been `(0.8, 0.99) x extent`, and setting it removed the band without moving the
+  camera.
+- **A season ring is a record, so an empty season draws nothing.** The live
+  server keeps a ring for the season in progress from the moment a plant is
+  planted, so every fresh seed wore a pale 35 mm hoop around it - on screen a
+  halo on the soil, not history. `ringLayout` drops a season with no growths, no
+  damage events, no biomass lost and no nodes lost; a season that only took
+  damage still draws, and the first drawn ring still starts at the plant's base
+  radius. Measured live: a brand-new plant had two season-ring meshes before the
+  change and none after.
 
 - Monorepo, CI, config validator with the rarity ban, Docker image and compose
   stack, `/health` and `/ready`.
@@ -1318,8 +1337,11 @@ phone.
 nothing yet lets the eye reach it: river depth is 0.02–0.6 m and the rain sheet is
 centimetres, so immersion needs burrowing, the underground water table or a dev
 flood (W2). Caustics, god rays, foam and a swim/wade camera are the rest of the
-plan's water slice. The earth is still a carved skin plus a cavity bowl rather than
-a volume, so Root Sight has no strata to cut through (A1).
+plan's water slice. The earth still has no strata to cut through (A1): what it has
+since 2026-11-28 is a closed body - surface, a 20 m wall round the play disc's
+rim and a floor under it - so an eye inside it is inside earth rather than under
+a skin, but the material between the surface and the floor is still drawn by one
+soil shader on those faces, not solved as a volume.
 
 **Inventory caveat.** The pouch and purse are **persisted for signed-in
 accounts** (2026-11-22): `player_state` holds one row per account, `main.ts`
@@ -1333,13 +1355,18 @@ yet. Guests have no restart copy. Treat it
 as a restart copy, not as the finished economy; details
 in [`docs/tasks/T08A.md`](./tasks/T08A.md).
 
-**Calamities are still one global event (2026-11-21).** The season now defaults
-to 90 days in `config/world.json`, but the shipped boundary still runs the old
-single global death. The zoned, repeated, survivable calamity director is a
-recorded direction with a design ([`calamities.md`](./calamities.md), ADR-078),
-not a feature. There is no `calamities.json`, no zone math, no dev-panel aiming
-and no natural schedule yet. The old "kills every plant" behaviour is the known
-divergence described below.
+**Calamities are placed and survivable at the season boundary (2026-11-28).**
+The season defaults to 90 days in `config/world.json`, and the boundary now runs
+one *placed* event instead of a global wipe: `config/calamities.json` holds a
+four-level threat table (minor / moderate / severe / catastrophic) with weight,
+radius and damage, the event lands on a plant's neighbourhood, exposure falls off
+linearly to a floor at the rim, and the damage is capped at a share of the
+plant's own biomass so the worst roll wounds a seed instead of executing it.
+Damage goes through the ordinary damage pipeline, so a survivor keeps its
+seasons and a plant at the rim keeps everything. The zoned, repeated,
+multi-hazard director is still direction only ([`calamities.md`](./calamities.md),
+ADR-078): one event per season, no natural schedule between seasons, no
+dev-panel aiming, and no burial of the dead yet.
 
 **V5.4 extension program (approved 2026-11-09, not built):** reactive fauna, material
 simulation, volumetric terrain, parametric terrain features, streamed world
@@ -1393,8 +1420,9 @@ The Abyssal material was reviewed against this file and `DESIGN.md`. Nine
 decisions are recorded as ADR-041 to ADR-049 in
 [`decisions.md`](./decisions.md). What they change about the state described above:
 
-- **Known divergence: the season-end calamity.** The shipped tick still kills
-  every plant and the next season starts from bare soil. RULE_8 (clarified
+- **Narrowed divergence: the season-end calamity.** The boundary no longer kills
+  every plant (2026-11-28: one placed, capped event, survivors carry over), so
+  what is still owed is the burial half and the director. RULE_8 (clarified
   2026-11-09) and ADR-044 make a calamity a *burial*: dead biomass must become an
   organic-matter soil field, and terrain edits and voids persist. ADR-078 now
   also changes the event itself: many placed, survivable calamities, with
@@ -2266,12 +2294,21 @@ outcome the players have not built themselves.
   pass on the same frame and phase, and the backstep hold is 0.0015 day instead of
   0.02. Measured unpinned over 3.2 s: 193 frames, 2.087 px of travel, a largest
   frame step of 0.014 px, no backwards step and none over 1 px.
-- **The camera stays on the ground.** `camera_mode: ground` is the default: the
-  rig follows the terrain, floors the orbit target and rescues an eye that a drag
-  has already carried under the soil. A 400 px upward orbit drag at a fresh spawn
-  stopped the eye **0.02 m above the drawn surface** instead of leaving it under
-  the world. `camera_mode: free` remains available for fly-through inspection: it
-  has no terrain follow, no target floor and no ground or cavity clamp.
+- **The camera is a free orbit.** `camera_mode: free` is the default: no terrain
+  follow, no target floor and no ground or cavity clamp, so the eye is not dragged
+  around by the ground under it, and it may be flown under the soil (measured: an
+  orbit drag carried the eye 15.75 m below the drawn surface while playing).
+  Movement keys and arrows travel the view - the orbit target and the eye move
+  together - and clicking a plant or part frames it, with Space returning to the
+  player's own plant. Holding the pivot still while the keys moved only the eye
+  was tried and reverted: it turns W into a dolly that stops at the 1 m close-up
+  limit, which is exactly where a fresh spawn frames, so the keys read as dead.
+  A spectating player (no plant) always uses this rig, whatever the mode says a
+  living player uses. `camera_mode: ground` keeps the older walking rig: the
+  pivot is the patch of soil under the player, the rig follows the terrain,
+  floors the orbit target and rescues an eye a drag has carried under the soil (a
+  400 px upward drag at a fresh spawn stopped the eye 0.02 m above the drawn
+  surface).
 - **Name tags are things in the world.** Their screen size follows
   `render/tagScale.ts` (22 px cap, 16 px at 20 m, 7 px floor) and the texture is
   drawn at `min(2, devicePixelRatio)`. Measured in the mutation gallery at exactly
@@ -2688,3 +2725,103 @@ Known limits, stated plainly: I could not reproduce a visible sky-flip in this b
 Checks: `pnpm verify` exit 0 (client 1050, server 527), `docs:check`, typecheck, biome. Frames: the sea at 2 km and 30 km in clear weather; the play-area ground before and after the 3D field.
 
 Known limits: Root Sight's sky floor (`uEyeInPit`, earth below `dir.y < 0` for an eye standing in the opening) is still in place and still correct, but in every pose I could put an eye in - a forced 3 m aperture, the eye 1 m under the sheet inside the column, looking level and looking down - the cavity geometry covers the region below the horizon, so the dome is never visible there and the before/after frames are pixel-identical. I have not reproduced a visible sky-flip in this build; the pale plate that looks like one under a pit eye is the ocean showing through a hole in the ground.
+## The earth has a body under the whole play area (2026-11-28)
+
+**A metre under the soil, the world was sky.** An eye below the drawn ground saw
+black sky with stars, a mauve strip of air at the horizon, and one brown band
+across the bottom of the frame - which is what "the underground band" was. Two
+things made it, and neither was the shader.
+
+*The body was the wrong size.* `createSoilSlab` builds the walls and the floor
+that give the surface thickness, and it was built to `min(180, patchRadiusM * 2)
+- 4`: a 176 m square at the world's centre, a bounding radius of 125 m. The play
+disc is 620 m, so a player past ±88 m stood **outside the earth body entirely** -
+the reported pose was 570 m out - and past its rim there was nothing to be inside
+of. It is now a disc of `terrain_radius - SOIL_SLAB_INSET_M` (616 m), because the
+ground it fills is round and a square of that width would stand its corners 250 m
+outside the rim; the wall follows the rim on 1 290 segments, the floor is a polar
+grid, and the body is 19 k vertices. Measured `slabOptions`: `depthM 20`,
+`discRadiusM 616`.
+
+*It was 1.6 m thick.* `soil_depth_m` is the topsoil layer the strata and the
+roots live in, and the body used to be exactly that - a sheet with a lid, so a
+camera a couple of metres down was under the planet, looking at its own floor
+from outside with the sky behind it. The body is now at least
+`SOIL_BODY_MIN_DEPTH_M` (20 m): the deepest burrow the config allows (12 m) plus
+headroom, and `getSoilBodyDepthM` raises the burrow clamp with it.
+
+**And the ground was hidden while the eye was under it.** `EnvironmentRenderer`
+set `visible = false` on every surface mesh when `eyeUnderSoil`, so a buried eye
+had no surface above it at all - only the body's wall and the dome. The surface
+stays drawn now: the soil shader already had the view from inside the earth (its
+`uEyeUnderGround` branch) and the camera-centred near-side cut that drops the
+pit-facing cap of a 0.45 m bubble round the eye, so the surface reads as the roof
+and walls of the space the eye is in, and the roots stay visible through the cut.
+
+Measured in the running client at the recorded buried pose (eye y 0.815, ground
+1.763, so 0.95 m under): seven screen rays from centre to corners hit
+`planet-play-disk` or `planet-soil-slab` at 1.29-216.6 m, and no ray reaches the
+sky dome. Before, the band rows hit an unnamed sky dome at about 925 m and the
+slab's far wall at 461-524 m. Eight metres down at the same spot, five rays hit
+soil at 11.5-167 m; the roof is 1-2 m above the eye and the floor 20 m below it.
+From (560, 12) - twelve metres over the play disc near its rim, looking out - the
+ground runs to a clean horizon with no wall, step or slab edge in frame.
+
+Checks: `pnpm verify` exit 0 (client 1 116, server 651, shared 283, weather 24),
+`docs:check`, typecheck, biome. Frames: the buried pose at 21:00 and at noon, and
+the rim from above. Known limits: at 1 m of burial the eye is in a space 1 m high,
+so most of the frame is the underside of the surface close up and reads as flat
+earth - the soil's grain and clods are there but there are no bedding planes to
+see, because the material is still a shader on faces rather than a volume (A1),
+and this pile of work does not attempt the SDF volume of D02/T56.
+
+
+## The ground under the player is a body (2026-11-28)
+
+**T56's payoff slice, taken before chunking because the underground view is what
+was wrong.** The walkable ground is one value per column, so it has no underside
+and no inside; every underground frame so far was a trick (a sky dome painted
+brown, then a flat fill) and every one of them read as a band, because a solid
+colour is not soil. The crust block under the player is real earth instead: a
+signed-distance field - solid below `ground(x, z) - crust_skin_m`, above
+`ground - crust_skin_m - crust_depth_m`, inside a `crust_extent_m` square, air
+sampled round it - meshed by the same surface nets as the arch, so it has a top,
+four walls, a floor and a bed fraction per vertex.
+
+Three things make it safe to have next to the surface. Its top sits
+`crust_skin_m` (0.35 m) under the drawn sheet and the builder refuses to go
+shallower than half a cell plus a centimetre, because surface nets lands a face's
+vertices within half a cell of the plane the field put there - the test asserts no
+vertex gets closer, so the opaque sheet is always in front from above and the
+surface view cannot change. The ground is sampled **once per column** and read
+back for every sample above it (the aperture body's build was 95 ms of terrain
+calls for 1 200 columns before the same cache made it 22 ms; the test pins the
+call count to the column count). And its material is double-sided, because the eye
+that needs this body is inside it.
+
+**Historical; removed with the chunk streamer (2026-11-30).** `EnvironmentRenderer`
+drew it while the eye was buried - the opposite of the arch's rule, which hides
+surface scenery under the soil - and it was hidden only in planet view. It also
+followed the eye: the old `crustNeedsRebuild` held the block until the eye drifted
+a quarter of its width from the centre (7.5 m for the 30 m block) and the
+renderer then rebuilt the same object's geometry where the eye was,
+so a camera that flies does not leave its earth behind. The rebuild was measured
+before it was put in a frame: 10.8 ms at the old 0.5 m cell, **6.3 ms at the
+shipped 0.6 m** (6 826 vertices, 13 648 triangles), so the cell moved to 0.6 m and
+following costs one frame's spare time every 7.5 m of travel. The mesher is the
+cost, not the ground: 4 356 terrain samples take 1.3 ms, a constant-ground build
+still takes 9.6 ms, so the column cache is not where the milliseconds are.
+
+Measured in the running client at the spawn pose (`0, 18, 26`): `crust-volume`
+with **14 216 vertices / 28 428 triangles**, bounding radius 22.2 m, centre
+`(0, 12.7, 26)`, vertex colours present, material double-sided; the arch beside it
+is unchanged at 1 628 vertices. Build cost is not timed: it runs once, during
+world construction.
+
+Checks: `pnpm verify` exit 0 (client 1 119, server 651, shared 290 - 7 of them
+new for the crust field, mesh, column cache and the follow rule - weather 24),
+`docs:check`, `config:validate`, `config:keys`, typecheck and biome. Known
+limits: the block is 30 m across, so one frame's rebuild covers the eye and not
+the ground between two teleports; it has no collision (physics is still the
+heightfield); and it does not cut the Root Sight aperture - the bowl and the
+sheet still own the opening.

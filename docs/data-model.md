@@ -36,6 +36,7 @@ T14/T29/T45 build on this path.
 | `owner_id` | `uuid` | FK → `accounts` (or `anon_<plantId>`) |
 | `snapshot` | `bytea` | Versioned binary envelope (PLNT magic, u16 ver, u32 len, u32 CRC32) |
 | `event_log` | `jsonb` | `PlantEvent[]`, bounded by `world.event_log_compaction_threshold` (default 10000) |
+| `season_rings` | `jsonb` | `SeasonRing[]`, one summary per season, bounded by `world.season_rings_max` (default 40). Fed by the event log's own append path, not a second event stream; outlives the log's compaction and the row's deletion (it is copied into the `plant_death` world event) |
 | `root_node_id` | `text` | |
 | `total_biomass` | `numeric` | |
 | `total_upkeep` | `numeric` | |
@@ -163,6 +164,7 @@ Append-only: a row is written once and never updated. Indexed by `(world_id, tic
 | File | Creates |
 |---|---|
 | `001_create_plants_table.sql` | `world_plants`, `world_events` |
+| `009_add_season_rings.sql` | `world_plants.season_rings` |
 | `002_create_accounts_table.sql` | `accounts`, `sessions`, `rate_limits` |
 | `003_add_refresh_token_lookup_hash.sql` | Deterministic refresh-token lookup column |
 | `004_rate_limits_unique_constraint.sql` | `(ip_address, endpoint)` unique key for the atomic upsert |

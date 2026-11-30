@@ -6,6 +6,8 @@ belongs to, so a fix lands on a system and a system cannot be audited twice.
 
 What this file is not: it does not restate a defect, a tunable or a task spec.
 Defects live in `bug-inventory.md`, values in `config/`, task scope in `DESIGN.md`.
+What these features are for — the verbs a player has and how each scenario is
+meant to feel — is [`game-vision.md`](./game-vision.md).
 
 ## How to use a row
 
@@ -30,6 +32,7 @@ Defects live in `bug-inventory.md`, values in `config/`, task scope in `DESIGN.m
 | F05 | One session per account (`SESSION_REPLACED`) | T08C | `ops/accounts/service.ts` | ✔ | — | — | P3 |
 | F06 | Server-unreachable overlay and retry | C01 | `ui/ServerUnreachableOverlay.ts` | ✔ | 2-C readable error mapping | — | P2 |
 | F07 | Title world clock from the server hour | C03 | `environment/worldClock.ts`, `GET /world/time` | ✔ | — | — | P3 |
+| F91 | Spawn scene: archetype cards, named areas, exact coordinates, paid ground | T12 | `ui/SpawnScene.ts`, `ui/spawnSceneModel.ts`, `ops/spawnConfig.ts` | ✔ | — | — | P2 |
 
 ## Connection and world
 
@@ -57,7 +60,8 @@ Defects live in `bug-inventory.md`, values in `config/`, task scope in `DESIGN.m
 | F22 | Plant and node health, wilt appearance | C04 | `ui/plantHealth.ts`, `plant/organShading.ts` | ✔ | E14 closed | — | P3 |
 | F23 | Death and the death screen | C04 | `ui/DeathScreen.ts`, `PLANT_REMOVED` | ✔ | — | — | P3 |
 | F24 | Onboarding and contextual hints | T00A | `ui/ContextHint.ts`, `config/onboarding.json` | ✔ | — | — | P3 |
-| F25 | Season clock and `SEASON_UPDATE` | T03/T07 | `ops/weather`, `main.ts` | ◐ | Calamity director unbuilt (ADR-078) | — | P2 |
+| F25 | Season clock, `SEASON_UPDATE` and the season-end calamity | T03/T07 | `ops/weather`, `ops/calamity.ts`, `main.ts` | ◐ | The event itself is built (roll, placement, exposure, survival cap, crater); the catalogue, forecasts and zone shapes in `docs/calamities.md` are not | D2 applies the crater to cells | P2 |
+| F92 | Heirloom seed at death: ancestor rings, inherited mutation set, persisted across restart | T06A | `ui/DeathScreen.ts`, `main.ts` seed planting, `ops/persistence/plantPersistence.ts` | ◐ | The gene-item and spore-retrieval paths are not verified end to end | Verify all three paths | P2 |
 
 ## Mutations
 
@@ -74,7 +78,7 @@ Defects live in `bug-inventory.md`, values in `config/`, task scope in `DESIGN.m
 
 | ID | Feature | Task | Code home | Status | Open issues | Next action | Pri |
 |---|---|---|---|---|---|---|---|
-| F32 | Four-source damage pipeline | T06 | `ops/damage/` | ✔ | E1 closed | — | P2 |
+| F32 | Five-source damage pipeline (`weather`, `tool`, `herbivore`, `terrain`, `starvation`) | T06 | `ops/damage/`, `shared/src/damage/index.ts` | ✔ | E1 closed; `starvation` added by E18 | — | P2 |
 | F33 | Structural damage and uproot thresholds | T06 | `ops/damage/damagePipeline.ts` | ◐ | In-browser checklist never run | Checklist | P1 |
 | F34 | Reroot crawl, steering and starvation | T06 | `ops/damage/`, `ui/PlayerPanels.ts` | ◐ | Substrate multiplier 1.0; G1–G5, R15 closed | — | P2 |
 | F35 | Tumbling | T06 | `config/tumbling.json`, `damagePipeline.ts` | ◐ | Integrates on a flat plane (3-B) | — | P2 |
@@ -107,7 +111,7 @@ Defects live in `bug-inventory.md`, values in `config/`, task scope in `DESIGN.m
 
 | ID | Feature | Task | Code home | Status | Open issues | Next action | Pri |
 |---|---|---|---|---|---|---|---|
-| F50 | Planet sphere, 620 m play disc, 20 km ring and global globe | T25/C03b | `environment/planetSurface.ts`, `ground.ts` | ◐ | D02: the authored arch is the only real volume; the aperture body was retired 2026-11-27 when its collar moved into the cavity bowl; the planet is still a skin | T56 volume (started) | P0 |
+| F50 | Planet sphere, 620 m play disc, 20 km ring and global globe | T25/C03b | `environment/planetSurface.ts`, `ground.ts` | ◐ | D02: the authored arch is the only real volume; the aperture body was retired 2026-11-27 when its collar moved into the cavity bowl; the planet is still a skin, though the crust block under the player is a real volume since 2026-11-28 | T56 volume (started) | P0 |
 | F51 | Sparse soil edits, root tunnels, collapse | T25 | `terrain/terrainState.ts`, `TERRAIN_EDITS` | ◐ | Client height texture (3-A); D02 | — | P1 |
 | F52 | Spherical tile addressing and resource grid | T25 | `shared/world/sphericalGrid.ts` | ✔ | No dense planet grid (by design) | — | P3 |
 | F53 | Raymarched SDF organism renderer | C02 | `renderers/PlantRenderer.ts`, `plant/` | ✔ | — | — | P2 |
@@ -123,6 +127,8 @@ Defects live in `bug-inventory.md`, values in `config/`, task scope in `DESIGN.m
 | F63 | Ink, outlines and organ shading | C02 | `plant/organShading.ts`, `plant/mutations.ts` | ✔ | C-120–C-133 closed (the hyphenated Fixed list in `bug-inventory.md`) | — | P3 |
 | F64 | Camera rig: orbit, pan, zoom, recenter, clamps | C01 | `main.ts` camera block, `player/cameraAim.ts`, `player/cameraOrbit.ts`, `player/recenterView.ts` | ◐ | U01, U02, U05 fixed and measured; U04 | Free camera after D02 | P0 |
 | F65 | Underwater medium | T31 | `environment/underwater.ts` | ◐ | D04 volume | — | P2 |
+| F89 | Crater arithmetic, one class table for damage and crater size, and a record applied to soil | D1/D2 (`docs/design/diggable-planet.md` §7) | `packages/shared/src/damage/crater.ts`, `ops/calamity.ts` `carveSeasonCalamity`, `ops/terrain.ts` `applyCrater` | ✔ | The season-end path carves to the crust floor, broadcasts the edit and settles the plants whose ground fell; the client lowers its own ground from the edit: the play disc, the collider and every ground query share one surface (`terrain/deformedSurface.ts`, `terrain/groundCollider.ts`) | Check a crater in the drawn ground | P3 |
+| F90 | One authored deep crust region (64 m) | D2 | `config/terrain.json` `deep_region_*`, `ops/terrain.ts` `maxDepthAt`/`rootFitsAt`, `plantWorld.ts` root gate | ◐ | Depth limit, root refusal (`below_crust`) and persistence are pinned by tests; no collider, and nothing draws a root down to it | D2 collider | P2 |
 
 ## Interface
 

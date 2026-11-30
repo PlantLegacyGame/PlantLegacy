@@ -2,7 +2,9 @@
 
 **Status:** in use (T00). Owned by the C-series rendering tasks; updated at every gate. The pillars, the organism anatomy, the mutation-signature rules and the water rules are populated; audio direction (C06) and the sky/weather palette notes (C03) are still open.
 **Source of truth:** DESIGN.md Part 19. This file exists so every AI session shares
-one visual language; it is not a second spec.
+one visual language; it is not a second spec. The experience these pillars are in
+service of — how each place and moment is meant to feel — is
+[`game-vision.md`](./game-vision.md).
 
 ## Pillars
 
@@ -75,11 +77,11 @@ never authored.
 
 | Ramp | Use | 100 | 300 | 500 | 700 | 900 |
 |---|---|---|---|---|---|---|
-| `soil` | ground, cut faces, the pit wall and every dust the world kicks up | `#eee2d8` | `#ceb19b` | `#a27553` | `#66442c` | `#2c1e16` |
+| `soil` | ground, cut faces, the pit wall and every dust the world kicks up | `#eee2d8` | `#d2b094` | `#a07659` | `#654435` | `#2e1d17` |
 | `bark` | stems, branches and the woody rim of a junction | `#ece2dd` | `#c8b2a7` | `#9a7866` | `#60473a` | `#291f1b` |
 | `foliage` | blades, sprouts, the lit side of a canopy and the plant's own glow | `#dfe9d4` | `#a7c194` | `#609047` | `#315925` | `#162614` |
-| `water` | the sheet, the body of a pool and the medium under it | `#d8e8ea` | `#99bfc6` | `#4a8b9a` | `#245461` | `#14242a` |
-| `sky` | the dome, fog and the horizon line the eye reads height against | `#dee6eb` | `#a9bac8` | `#6a839a` | `#3e4f60` | `#1c2229` |
+| `water` | the sheet, the body of a pool and the medium under it | `#d8e8ea` | `#9bc0be` | `#578b8c` | `#26555b` | `#14242a` |
+| `sky` | the dome, fog and the horizon line the eye reads height against | `#dde6ed` | `#a8baca` | `#69839d` | `#394f69` | `#192230` |
 | `ember` | heat, hazard and the one warm accent the interface may use | `#faded2` | `#e6a68e` | `#c45e3d` | `#7e311d` | `#351811` |
 | `ink` | outlines and the seams between organs; warm near-neutral, never black | `#e7e4e1` | `#bdb6af` | `#897e74` | `#534b44` | `#24211e` |
 
@@ -89,10 +91,10 @@ The name a surface should ask for, so no material quotes a step directly.
 
 | Role | Step | Hex | Use |
 |---|---|---|---|
-| `soil_lit` | `soil.300` | `#ceb19b` | ground facing the sun |
-| `soil_mid` | `soil.500` | `#a27553` | ground in plain light |
-| `soil_shade` | `soil.700` | `#66442c` | ground under the canopy or in a pit |
-| `soil_wet` | `soil.900` | `#2c1e16` | damp soil and the stain a shore leaves |
+| `soil_lit` | `soil.300` | `#d2b094` | ground facing the sun |
+| `soil_mid` | `soil.500` | `#a07659` | ground in plain light |
+| `soil_shade` | `soil.700` | `#654435` | ground under the canopy or in a pit |
+| `soil_wet` | `soil.900` | `#2e1d17` | damp soil and the stain a shore leaves |
 | `bark_mid` | `bark.500` | `#9a7866` | stems and branches |
 | `bark_shade` | `bark.700` | `#60473a` | underside of a limb |
 | `bark_pale` | `bark.300` | `#c8b2a7` | roots and the pale wood below the soil line |
@@ -100,14 +102,14 @@ The name a surface should ask for, so no material quotes a step directly.
 | `leaf_body` | `foliage.500` | `#609047` | the plant's base colour |
 | `leaf_shade` | `foliage.700` | `#315925` | blade in shadow |
 | `leaf_sprout` | `foliage.100` | `#dfe9d4` | new growth and the rim of a tip |
-| `water_shallow` | `water.300` | `#99bfc6` | a film of water over soil |
-| `water_body` | `water.500` | `#4a8b9a` | the body colour of a pool |
-| `water_deep` | `water.700` | `#245461` | absorption at depth |
-| `sky_horizon` | `sky.100` | `#dee6eb` | the horizon band and distant fog |
-| `sky_zenith` | `sky.700` | `#3e4f60` | overhead, before the sun tints it |
+| `water_shallow` | `water.300` | `#9bc0be` | a film of water over soil |
+| `water_body` | `water.500` | `#578b8c` | the body colour of a pool |
+| `water_deep` | `water.700` | `#26555b` | absorption at depth |
+| `sky_horizon` | `sky.100` | `#dde6ed` | the horizon band and distant fog |
+| `sky_zenith` | `sky.700` | `#394f69` | overhead, before the sun tints it |
 | `ink_line` | `ink.900` | `#24211e` | every outline |
 | `paper` | `soil.100` | `#eee2d8` | panel fill where the interface must sit on the world |
-| `ui_ground` | `soil.900` | `#2c1e16` | the HUD's dark ground |
+| `ui_ground` | `soil.900` | `#2e1d17` | the HUD's dark ground |
 | `accent_life` | `foliage.500` | `#609047` | health, growth, the plant's own accent |
 | `accent_hazard` | `ember.500` | `#c45e3d` | harm, drought and warnings |
 | `flower` | `ember.300` | `#e6a68e` | petals, the plant's one warm bloom |
@@ -116,10 +118,10 @@ The name a surface should ask for, so no material quotes a step directly.
 | `ink_dim` | `ink.300` | `#bdb6af` | secondary text and hairlines |
 | `ink_pale` | `ink.100` | `#e7e4e1` | a pale neutral surface, cooler than paper |
 | `accent_sprout` | `foliage.300` | `#a7c194` | new growth in the interface and the plant's tender parts |
-| `accent_sky` | `sky.500` | `#6a839a` | the informational accent, read as distance |
-| `accent_soil` | `soil.500` | `#a27553` | earth in an icon or a chart |
+| `accent_sky` | `sky.500` | `#69839d` | the informational accent, read as distance |
+| `accent_soil` | `soil.500` | `#a07659` | earth in an icon or a chart |
 | `sunlight` | `soil.100` | `#eee2d8` | the sun's own colour, on a lit edge and wherever a shader adds light |
-| `sky_bounce` | `sky.500` | `#6a839a` | sky light falling back onto the ground, so a slope stays readable under cloud |
+| `sky_bounce` | `sky.500` | `#69839d` | sky light falling back onto the ground, so a slope stays readable under cloud |
 <!-- palette:end -->
 
 ### The plant

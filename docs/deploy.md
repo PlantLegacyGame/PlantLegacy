@@ -49,7 +49,7 @@ Create an **empty** repository on GitHub first: <https://github.com/new>. Do
 **not** add a README, .gitignore or license.
 
 ```powershell
-cd C:\Users\khmer\PlantLegacy
+cd ~/PlantLegacy
 
 git config --global user.name "Your Name"
 git config --global user.email "you@example.com"
@@ -77,15 +77,38 @@ personal access token scoped to this repository (Contents = Read and write).
 
 The client URL is `https://plantlegacygame.github.io/PlantLegacy/`. The build
 injects `STAGING_SERVER_ORIGIN` into `<meta name="server-origin">`; if the
-variable is empty the page loads but `/config/*` and `/ws` are called on the
-Pages host and fail.
+variable is empty the page still loads with its configs baked into the bundle
+(`pnpm bake:config`, run by the client build), but `/health`, `/world/time`,
+`/spawn/options` and `/ws` are called on the Pages host and fail.
+
+### A config change is a new build
+
+The client's `/config/*` documents are baked into the bundle at build time
+(`pnpm bake:config`, run by the client build) because a Patch release is served
+from Patch's host, where there is no server to fetch them from. `config/*.json`
+is therefore no longer live for a deployed client: editing a tunable changes the
+server on the next restart and the dev client on the next page reload, but it
+does not reach the browser of anyone playing a release.
+
+- **Client-readable config means rebuild.** Any system under `apps/client/src`'s
+  `/config/<system>` reads goes into the bundle. The list is generated rather
+  than written down (`node tools/bake-config/build.mjs` prints it), so treat
+  "does the client read this file?" as the question, not a memorised list.
+- **`pnpm bake:check` is the alarm.** It fails when `bakedConfig.ts` no longer
+  matches `config/*.json`, and it runs in `verify` and in CI before typecheck.
+- **A release then goes through review again.** On Patch, config that changes
+  play for players is a new build, a new version and a new review — plan a
+  tuning change as a release, not a hotfix.
+- **The server-only systems are unaffected.** `net_proto`, `ops`, `world` and
+  the rest of the simulation's own tunables are read at boot by the server and
+  were never in the bundle; changing those is still a restart.
 
 ## 3. Start the server and Postgres
 
 Create `ops/.env` once (gitignored; never commit it):
 
 ```powershell
-cd C:\Users\khmer\PlantLegacy
+cd ~/PlantLegacy
 
 @'
 NODE_ENV=staging
@@ -219,22 +242,90 @@ until O02 adds a supervisor and backup/restore drill.
 - [ ] `ops/.env` and `STAGING_SERVER_ORIGIN` are updated together when the
       tunnel URL changes.
 
-## 9. Persistent host (accepted, waiting on donations)
+## 9. Persistent host: the free options
 
-A VM or a named tunnel removes the dependency on the local PC and the rotating
-URL. A named tunnel is the accepted staging path; a persistent free host follows
-when donation funding arrives. The quick tunnel stays a development convenience.
+A machine you own with a named Cloudflare tunnel in front, or a free VM, removes
+the dependency on the rotating quick-tunnel URL. Neither costs anything: the
+tunnel needs no card and no domain if you use a free delegated subdomain, and
+Oracle's Always Free tier needs a card only to verify identity. The quick tunnel
+stays a development convenience.
 
 - **Named Cloudflare tunnel (free, fixed URL):** Zero Trust → Networks → Tunnels
   → create → `cloudflared service install <token>`. Set
   `STAGING_SERVER_ORIGIN` once.
-- Providers: Oracle Cloud Always Free (needs card verification, best specs,
-  ARM), Fly.io (card), Railway (trial), Koyeb (no card, 512 MB), Render (no
-  card, sleeps after 15 min idle). A sleeping host misses ticks, so prefer one
-  that does not sleep.
+- **Free hosts, checked 2026-11-28.** Oracle Cloud Always Free: 2 ARM OCPUs and
+  12 GB (cut from 4/24 in June 2026), 200 GB of block storage, 10 TB of egress a
+  month, free with no end date, a card for identity verification, and idle
+  instances can be reclaimed. Google Cloud e2-micro: one free instance-month in
+  us-west1/us-central1/us-east1, 1 GB RAM, 30 GB disk, billing account required.
+  Render: no card, 750 instance-hours a month, 512 MB, spins down after 15
+  minutes without traffic and its free Postgres expires after 30 days. Koyeb now
+  wants a card and a $29 hold; Railway gives $1 of credit a month and sleeps;
+  Fly.io has no free allowance left.
+- A sleeping host misses ticks, so do not run the world on Render. Postgres is
+  the other half: Neon's free plan (1 GB, 100 compute-hours a month, no card,
+  scales to zero when idle) is the usual answer when the database is not on the
+  same box as the server.
+- **Recommendation for this project:** Oracle Cloud Always Free, one A1 instance
+  running `ops/compose.yml` with a named tunnel in front. It is the only free
+  host here that is always on with the RAM and disk for Postgres beside the
+  server. Named Cloudflare tunnels need a domain you own (a `.com` is about
+  $10/year); a quick tunnel's URL changes on every restart and is a development
+  convenience only.
+- **Hosting it at home (also free):** a Cloudflare Tunnel on a machine you own is
+  the one home route Patch accepts. `cloudflared` dials out, so there is no port
+  forwarding, CG-NAT does not matter and the home IP stays hidden; the tunnel
+  gives a stable HTTPS/WSS hostname that `connects_to` can name. A *named* tunnel
+  needs a hostname in a Cloudflare zone: a domain you own (~$10/year) or a free
+  subdomain whose DNS is delegated to Cloudflare (`eu.org`, `us.kg` — free but a
+  manual signup and a wait). A quick tunnel (`trycloudflare.com`) needs nothing
+  and is enough for a private release while you decide.
+  - **Port forwarding plus DuckDNS does not work for Patch.** The declared host
+    must be an `https://`/`wss://` *host name*, so it needs a certificate and a
+    stable name; a home IP, or `IP:port`, is neither.
+  - **Tailscale cannot serve players.** It is the right tool for reaching the box
+    yourself (SSH, a phone test), but a player's browser cannot join a tailnet.
+  - **The real cost of home hosting is uptime, not money.** Windows Update
+    reboots, a power cut or a sleeping laptop stops the world mid-season, and a
+    published release stays published while it is down. Electricity for a
+    desktop left on is roughly $5–13/month; a laptop or mini PC is less.
 
 On the host, use the same compose file and put a TLS proxy (Caddy, nginx) or a
 named tunnel in front of `:8080`; never expose `:8080` or `:5432` directly.
+
+With the tunnel there is no proxy left to run: Cloudflare terminates TLS and
+`cloudflared` dials out, so neither port is reachable from outside.
+
+### Home tunnel: the two committed files
+
+`ops/cloudflared/config.yml` names the tunnel, its credentials file and the
+hostname; `ops/compose.home.yml` adds `cloudflared` beside the server and sets
+`TRUST_PROXY=true`, so the rate limiter sees players rather than the tunnel. The
+credentials JSON is the tunnel's key: it is gitignored, and it is the one file
+you create locally and never commit.
+
+```bash
+cd ~/PlantLegacy
+cloudflared tunnel login                  # browser: choose the zone
+cloudflared tunnel create plantlegacy     # prints <TUNNEL_ID>
+cloudflared tunnel route dns plantlegacy game.example.com
+
+cp ~/.cloudflared/<TUNNEL_ID>.json ops/cloudflared/<TUNNEL_ID>.json
+# edit ops/cloudflared/config.yml: tunnel: <TUNNEL_ID>,
+# credentials-file: /etc/cloudflared/<TUNNEL_ID>.json, hostname: game.example.com
+cloudflared --config ops/cloudflared/config.yml tunnel ingress validate   # prints OK
+
+docker compose -f ops/compose.yml -f ops/compose.home.yml up -d --build
+
+curl https://game.example.com/health
+curl https://game.example.com/ready
+```
+
+Before any DNS exists, a quick tunnel proves the server end to end with no
+account at all: `cloudflared tunnel --url http://localhost:8080` prints an
+`https://<random>.trycloudflare.com` URL that serves `/health`, `/ws` and a
+private Patch release. It changes on every restart, so never name it in
+`connects_to` for anything but a throwaway test.
 
 ```bash
 sudo apt update && sudo apt install -y docker.io docker-compose-plugin
@@ -255,6 +346,27 @@ curl http://localhost:8080/ready
 
 GitHub Pages is HTTPS, so the API origin must be HTTPS too or the browser blocks
 it as mixed content.
+
+### Pointing a Patch release at this server
+
+A release calls the API from `https://<project-id>-production.patchusercontent.com`.
+`ops.cors_origins` admits it with one wildcard label
+(`https://*-production.patchusercontent.com`); the WebSocket handshake asks the
+same policy, so HTTP and the socket agree. Patch itself has to be told the host,
+in the game's settings, and a person there reviews it before a release goes out:
+
+```bash
+curl -X PATCH https://patch.gg/api/v1/games/<owner>/<slug>/settings \
+  -H "Authorization: Bearer $PATCH_API_KEY" -H 'content-type: application/json' \
+  -d '{"connects_to": ["https://api.example.com", "wss://api.example.com"]}'
+```
+
+Host and optional port only, no path. The production boot has three requirements
+of its own: `NODE_ENV=production`, `JWT_SECRET` of at least 32 characters (the
+server refuses to start without it), and an allowlist with at least one
+non-loopback origin (also refused at start, because every browser would be
+403'd). Behind a tunnel or a VM's TLS proxy set `TRUST_PROXY=true` so rate
+limits see the player's address rather than the proxy's.
 
 ## 10. What O02 adds
 

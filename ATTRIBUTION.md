@@ -75,6 +75,7 @@ font file is committed, so the asset manifest stays empty.
 | `@types/jsonwebtoken` | 9.0.7 | MIT | jwt types |
 | `@vitejs/plugin-legacy` | 8.2.3 | MIT | Legacy browser support |
 | `@webgpu/types` | 0.1.74 | Apache-2.0 | WebGPU types |
+| `glslang-wasm` | 1.1.1 | MIT (wrapper), BSD-3-Clause (glslang), Apache-2.0 (SPIRV-Cross) | Khronos glslang in WebAssembly: compiles the orbital fragment shader in `node --test`, with no GPU and no browser |
 | `tsx` | 4.23.15 | MIT | TypeScript execution |
 | `typescript` | 5.9.3 | Apache-2.0 | TypeScript compiler |
 | `vite` | 8.3.5 | MIT | Build tool |

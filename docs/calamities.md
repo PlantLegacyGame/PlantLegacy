@@ -1,9 +1,17 @@
 # Calamities
 
 **Status:** direction and core mechanics accepted by the owner on 2026-11-21
-and 2026-11-22; not shipped behaviour. No calamity director, zone system or
-natural schedule exists in the build yet. `config/world.json` now defaults a
-season to 90 real days (ADR-078). The settled rules are survivor carry-over,
+and 2026-11-22. One slice shipped on 2026-11-28: the season boundary runs a
+single placed, survivable event from `config/calamities.json` (four threat
+levels, linear falloff to a floor, damage capped by a share of the plant's own
+biomass) through the ordinary damage pipeline, and the survivors carry their
+seasons into the next one. There is still no calamity director, no zone system,
+no dev-panel aiming and no natural schedule between boundaries. The rolled
+crater is now applied to the stored cells (clamped per cell to the crust
+floor), the plants standing under it settle with the ground, and the client
+draws the bowl; mechanics and evidence in
+[`design/diggable-planet.md`](./design/diggable-planet.md) §7.
+`config/world.json` defaults a season to 90 real days (ADR-078). The settled rules are survivor carry-over,
 time acceleration, no luck roll, survivor state, downloadable demo packaging and
 the revised gate baseline.
 
@@ -297,6 +305,10 @@ the core, and a label with the radius and affected count.
 - Every dev trigger is logged with the caller, event id, zone and seed.
 
 ## 7. Player-facing presentation
+
+The intended atmosphere of an event, its aftermath and the crater it leaves is
+written as a playable vignette in [`game-vision.md`](./game-vision.md) §6.12; this
+section is the mechanical contract.
 
 - **Forecast:** a plain statement of what is coming, where, and when. No
   editorial language (RULE_13). Example: "Coastal inundation expected in 2 days.

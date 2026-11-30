@@ -23,7 +23,8 @@ collectible drops; in-browser checklist pending), **T13/C05** (spore purse and
 shop), **T08A** (inventory UI, pouch and purse, row-locked in Postgres; trade,
 mail and listings still open), and
 **T25** (shared terrain field, LOD ground colliders, plant colliders, sparse
-persistent soil edits; client height-texture application still pending).
+persistent soil edits, one authored 64 m crust and the D1/D2 crater law applied
+to soil and drawn as a bowl; client height-texture application still pending).
 
 ## Quick start
 
@@ -76,7 +77,7 @@ packages/shared/      Types, config loader/validator, protocol, events, ids
 tools/config-validator/  CLI used by CI and `pnpm config:validate`
 tools/docs-check/     Documentation guardrail (`pnpm docs:check`)
 tools/dev.mjs         One-command local stack
-config/               83 tunable files in extended-1 format + _meta (count owned by docs/tunables.md)
+config/               84 tunable files in extended-1 format, plus _meta/ schema and rules (count owned by docs/tunables.md)
 docs/                 Design notes, tunables, task records, checklists
 ops/                  Docker compose, staging `.env`, deploy and backup placeholders
 .github/workflows/    CI (verify) and staging static deploy
@@ -148,6 +149,10 @@ together.
 
 ## Documentation
 
+New to the project: [`docs/game-vision.md`](./docs/game-vision.md) says what the
+game is trying to feel like, [`DESIGN.md`](./DESIGN.md) says what it is allowed to
+be, and the table below is the single home for everything else.
+
 | Topic | Single home |
 |---|---|
 | What the game is: philosophy, humour, the 31 rules, every task spec | [`DESIGN.md`](./DESIGN.md) — source of truth, not summarized elsewhere |
@@ -155,6 +160,7 @@ together.
 | How the built system actually works | [`CONTEXT.md`](./CONTEXT.md), [`docs/protocol.md`](./docs/protocol.md), [`docs/data-model.md`](./docs/data-model.md), [`docs/state-machines-and-invariants.md`](./docs/state-machines-and-invariants.md) |
 | Config files: owner, status, value count | [`docs/tunables.md`](./docs/tunables.md) — values live in `config/` |
 | What is built, what is not, known gaps | [`docs/what-works-now.md`](./docs/what-works-now.md) |
+| How the game should feel, what a player can do, and the atmosphere of each scenario | [`docs/game-vision.md`](./docs/game-vision.md) |
 | The 90-day season, calamity catalogue, zones and dev-panel aiming | [`docs/calamities.md`](./docs/calamities.md) — direction accepted, not built |
 | What happened, when | [`docs/history.md`](./docs/history.md) — append-only, not current state |
 | What comes next | [`docs/tasks/README.md`](./docs/tasks/README.md) — the ordered backlog; renderer work is ranked in [`docs/abyssal-garden-source-analysis.md`](./docs/abyssal-garden-source-analysis.md) Part II §15 |
@@ -162,7 +168,11 @@ together.
 | The 2026-11-16 defect pass, fix by fix (resolved; kept as a record) | [`docs/bugfix-plan.md`](./docs/bugfix-plan.md) |
 | What is broken right now, with evidence and status | [`docs/bug-inventory.md`](./docs/bug-inventory.md) |
 | Every feature the game contains, one row per feature | [`docs/feature-inventory.md`](./docs/feature-inventory.md) |
+| Where a destructible-planet design fits this game, what it would cost, and what is refused | [`docs/design/diggable-planet.md`](./docs/design/diggable-planet.md) |
+| How genetics, mutation, growth and lineage could become the character sheet, with a source check and what is refused | [`docs/design/genetic-survival.md`](./docs/design/genetic-survival.md) |
 | Which part of an external procedural-systems guide we already had, took, or refused, and why | [`docs/procedural-systems.md`](./docs/procedural-systems.md) |
+| What a CUDA civilisation-sim review gave us, what it got wrong, and what was refused | [`docs/plant-legacy-cuda-review.md`](./docs/plant-legacy-cuda-review.md) |
+| The 100 feature ideas, each reviewed against the rulings: what to build next, what waits for the demo to end, what is already built, and what was refused and replaced | [`docs/Plant Legacy 100 Feature Ideas Ranked by Fun.md`](./docs/Plant Legacy 100 Feature Ideas Ranked by Fun.md) |
 | How to ship it | [`docs/deploy.md`](./docs/deploy.md) |
 | What the interface is made of, surface by surface | [`docs/ui-inventory.md`](./docs/ui-inventory.md) |
 | Per-task evidence and checklists | [`docs/tasks/`](./docs/tasks/), [`docs/checklists/`](./docs/checklists/) |

@@ -2234,3 +2234,145 @@ authoritative surface, one capped visual, and the same compaction policy as any
 other terrain edit (Part 16 item 21). T55 keeps the 3D grid for what genuinely
 needs volume. A new granular material must declare which of the two forms it
 takes before it is specified.
+
+## ADR-088 — One world seed keys every simulation random stream
+
+**Status:** accepted 2026-11-28. Config: `world.seed`.
+
+**Context.** Generation was already deterministic per system (`terrain.seed`,
+`climate.seed`, `terrain_volume.seed`), and `hash32`/`hash01`/`mulberry32` were
+used for anything visual tied to a node id. The decisions were not: mutation
+rolls, the damage pipeline, the lightning strike, the spawn position and the dev
+stress plants all defaulted to `Math.random`. A single sequence also mixes them:
+the number a strike rolls depends on how many drops and swarms came before it, so
+two servers with the same inputs could disagree without either having a bug.
+
+**Decision.** `config/world.json` owns one `seed`. A roll is drawn from
+`rngFor(seed, ...parts)` — a `mulberry32` seeded by `hash32` of the seed plus the
+thing that needed the number (source, plant id, tick) — so it is a function of the
+event rather than of draw order. Generation seeds stay separate overrides.
+`PlantWorld` keeps its injectable generator for tests; with a seed set the streams
+take precedence.
+
+**Consequences.** A server and the golden replay agree bit for bit. A new random
+consumer must key its stream; adding one cannot silently shift another's numbers.
+`Math.random` remains only where nothing is decided (dev ids, cosmetic picks).
+
+## ADR-089 — Slower plant tiers step on tick counts, not banked milliseconds
+
+**Status:** accepted 2026-11-28.
+
+**Context.** Near and Dormant banked elapsed milliseconds and ran once per
+interval. That kept every rate at exactly what config says (ADR-… the 1-A pass),
+but it made the schedule depend on wall-clock timing: a tick that took longer
+banked more, `tickClock` drops ticks beyond `max_frame_time_ms`, and the dt handed
+to a tier was whatever had accumulated. Dormant catch-up already measured its own
+span in ticks (`currentTick - lastTick`), so the two halves disagreed under load.
+
+**Decision.** A tier steps when `tick % everyTicks === 0`, where `everyTicks` is
+`round(activeHz / tierHz)` (4 for a 5 Hz Near at 20 Hz, 600 for a 30 s Dormant),
+and receives exactly `everyTicks / activeHz` seconds. The accumulators are gone.
+A structural-mass reconcile now also runs on the transition into Dormant and on
+load, because a tier that steps every 600 ticks must not be the only place a
+zeroed accumulator is repaired.
+
+**Consequences.** The schedule is replayable. A long tick no longer buys a tier
+extra time; it delays the whole clock, which is what the frame cap already did.
+
+## ADR-090 — The soil covers the play disc at 5 m, with 1 m chunks near plants
+
+**Status:** accepted 2026-11-28; chunks driven by the soil step since the same
+day.
+
+**Context.** `config/resources.json` was 256 x 256 at 1 m — a 256 m square
+centred on the world box — while the play disc is 620 m in radius and the world
+box is +/-1000 m. A plant past 128 m therefore read and deposited into a boundary
+tile: `getTileResources`, `depositMinerals` and `takeFromTile` all clamp. That was
+a correctness bug, not only a resolution ceiling, and it was invisible because the
+first plants grow at the origin.
+
+**Decision.** The coarse grid is **5 m over 248 x 248 cells (1240 m)**: the whole
+disc for the same order of cell count the old patch used for a sixth of it
+(61,504 against 65,536). Detail near a plant is a *chunk* of 1 m tiles that
+borrows its coarse cell's stores when it wakes and returns the totals when it
+sleeps (`ops/fineSoilChunks.ts`), so the coarse grid stays the account of record.
+The planet-scale coarse layer remains refused; this is the disc.
+
+**Consequences.** Soil is coarser than the ground, so a root competes with its
+near neighbours rather than for a square metre; that is a gameplay change recorded
+here, not a rendering one. Measured: 40 soil steps cost 274-417 ms before and
+271-310 ms after (noise), for 16x the covered area.
+
+The hookup is the soil step, not a second simulation. A chunk is **exactly one
+coarse cell** cut into `fine_chunk_cells`² tiles: every step sleeps every chunk,
+runs the coarse passes on the authoritative cells, then wakes the chunks under the
+plants it just stepped, up to `fine_chunk_max`. Uptake between steps debits a
+fine tile, the next sleep returns it, and the broadcast, `getTileResourcesAt` and
+`getTileTotals` all add the fine store back to the emptied cell, so the number a
+client sees and the number the audit reads are the same either way. The cost is
+two sums of at most 64 x 6400 floats per soil step, not a second grid pass.
+
+An awake chunk empties a cell, so **every read and every publish** goes through
+one place (`publishedStores`) that adds the fine store back: the dirty delta, the
+first full grid, `getAllTiles` (which is what `RESOURCE_QUERY` encodes for the
+client), a point read, `getTileResourcesAt` and `getTileTotals`. A write through
+`setTileResources` sleeps the chunk first, because a value parked in an emptied
+cell is invisible to all of them. Each of those is pinned by a test.
+
+That store is resolved **by cell, not by lattice tile**. Near a pole two tiles
+sample one cell (6,447 of 55,057 on the shipped sphere), so a lookup keyed by the
+point would report an emptied cell through the half that did not wake the chunk.
+`CoarseSoilPort.canonicalCell` gives every tile of a cell the one chunk identity,
+which also means two plants on two tiles of a pole cell reach the same chunk.
+
+**A root reaches its whole cell.** The split is only an order: `takeFrom` drains
+the root's own fine tile first and then the rest of the chunk, and every read
+reports the cell. Measured before that rule: a root took 0.57 units where the same
+root on a sleeping chunk took 10.00, and a full five-second run absorbed 50.26
+where the coarse grid absorbed 96.00 — a plant starving in water. After it, the
+same run takes 96.00, exactly the coarse-only number, and the remaining soil
+matches cell for cell. A point read of one tile's share is also what would have
+broken every cell-calibrated threshold: reroot needs 18 and a tile of a full cell
+only holds 4.
+
+## ADR-091 — Ground wear is a soil value, not a decoration
+
+**Status:** accepted 2026-11-28; the reroot crawl and a tumble landing raise it.
+
+**Context.** Nothing in the server knew where anything had crossed the ground.
+The reference project's "paths worn into the grass by agent traffic" is the one
+living-ground idea this game could use, but this game's agents are plants: the
+only traffic is a reroot crawl, a tumble and its landing, and a drop being picked
+up. Fauna (T54) do not exist yet.
+
+**Decision.** Wear is a 0..1 value per soil cell (`resources.json`
+`wear_decay_per_s`, `wear_rain_decay_multiplier`, `wear_runoff_max`). It is raised
+by movement events, lowered by regrowth and faster by rain, and **read by the
+rainfall partition**: a worn tile sheds up to `wear_runoff_max` of a shower, so
+the water solver sees the path. The shader reading the same value is presentation.
+
+**Consequences.** The value links two systems that were separate without adding a
+second simulation. The two wired sources are `uproot.wear_per_metre_crawled`
+(the drag, at the ground under the body) and `uproot.wear_per_impact` (each
+landing) in `damagePipeline.ts`. A drop being collected and a sway would be the
+next sources; fauna (T54) are what would make it a landscape. Until then it is a
+coupling and a look, and no client shader reads it yet.
+
+## ADR-092 — The spore purse keeps an append-only ledger
+
+**Status:** accepted 2026-11-28.
+
+**Context.** `LEDGER_LIMIT = 14` in `packages/shared/src/economy/ledger.ts` is a
+client screenful: the last entries, cleared on reload, never totalled. The purse
+is server-owned and spores are the currency a real-money pass will sit on, so
+"where did this balance come from" had no answer the server could give.
+
+**Decision.** `spore_ledger` (migration 008) holds one row per purse change —
+owner, world, reason, signed amount, balance after — inserted **inside the same
+transaction** as the `player_state` update that moved the purse. `SUM(amount)` for
+an owner therefore equals that owner's purse by construction; a mismatch is a bug.
+The fourteen-entry client list stays as display.
+
+**Consequences.** Every purse change is explainable and auditable without a log
+parser. A new purse writer must go through `PlayerStateStore.mutate`, which is
+already the rule (ADR-081); a write that bypasses it now shows as a mismatch.

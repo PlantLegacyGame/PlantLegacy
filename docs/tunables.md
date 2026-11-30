@@ -60,6 +60,7 @@ owning task fills it.
 | `archetypes` | T12 | active | 1 |
 | `audio` | C06 | stub | 0 |
 | `boosters` | T13A | stub | 0 |
+| `calamities` | T20 | active | 3 |
 | `campaign` | T32 | stub | 0 |
 | `chat` | T05 | active | 5 |
 | `climate` | T07 | active | 22 |
@@ -80,6 +81,7 @@ owning task fills it.
 | `gift_bundles` | T45 | stub | 0 |
 | `gift_packs` | T50 | stub | 0 |
 | `gifts` | T29 | stub | 0 |
+| `genetic_legibility` | T60 | active | 20 |
 | `growth` | T01 | active | 67 |
 | `growth_scale` | T23 | stub | 0 |
 | `guilds` | T44 | stub | 0 |
@@ -111,11 +113,11 @@ owning task fills it.
 | `prestige` | T08B | stub | 0 |
 | `profiles` | T47 | stub | 0 |
 | `relics` | T18 | stub | 0 |
-| `render` | C01 | active | 139 |
+| `render` | C01 | active | 145 |
 | `reports` | T05 | active | 5 |
 | `reproduction` | T53 | stub | 0 |
 | `reputation` | T43 | stub | 0 |
-| `resources` | T00A | draft | 51 |
+| `resources` | T00A | draft | 56 |
 | `root_sight` | T02 | active | 28 |
 | `session` | T08 | stub | 0 |
 | `shop` | C05 | active | 4 |
@@ -125,23 +127,23 @@ owning task fills it.
 | `spores` | T13 | active | 6 |
 | `status` | T46 | stub | 0 |
 | `symbiosis` | T09 | stub | 0 |
-| `terrain` | T25 | active | 33 |
-| `terrain_volume` | T56 | active | 13 |
+| `terrain` | T25 | active | 37 |
+| `terrain_volume` | T56 | active | 18 |
 | `territory` | T49 | stub | 0 |
 | `tumbling` | T06 | active | 10 |
 | `tutorial` | T33 | stub | 0 |
 | `ui` | C01 | active | 36 |
-| `uproot` | T06 | active | 19 |
+| `uproot` | T06 | active | 21 |
 | `water` | T31 | active | 39 |
 | `weather` | T07 | active | 18 |
-| `world` | T03 | active | 17 |
+| `world` | T03 | active | 19 |
 
 
-Total: **83 files**; 36 populated and 47 stubs (4 of them `draft`, 2 `deprecated`).
+Total: **85 files**; 38 populated and 47 stubs (4 of them `draft`, 2 `deprecated`).
 
 **This line owns the count.** Other documents link here rather than quoting a
 number (ADR-049).
-Populated: `accounts`, `archetypes`, `chat`, `climate`, `compliance`, `controls`, `damage`, `daynight`, `dev`, `emotes`, `growth`, `items`, `mutations`, `mutation_visuals`, `net_proto`, `network`, `onboarding`, `ops`, `paid_spawn`, `palette`, `physics`, `plant_renderer`, `render`, `reports`, `resources`, `root_sight`, `shop`, `spores`, `terrain`, `terrain_volume`, `tumbling`, `ui`, `uproot`, `water`, `weather`, `world`.
+Populated: `accounts`, `archetypes`, `chat`, `climate`, `compliance`, `controls`, `damage`, `daynight`, `dev`, `emotes`, `genetic_legibility`, `growth`, `items`, `mutations`, `mutation_visuals`, `net_proto`, `network`, `onboarding`, `ops`, `paid_spawn`, `palette`, `physics`, `plant_renderer`, `render`, `reports`, `resources`, `root_sight`, `shop`, `spores`, `terrain`, `terrain_volume`, `tumbling`, `ui`, `uproot`, `water`, `weather`, `world`.
 
 ## One key name, two files
 
@@ -189,7 +191,7 @@ what runs (E21).
 ## Approved V5.4 config files (not created yet)
 
 These are specified in `DESIGN.md` Part 11 and named in the tables below. They
-are **not** in `config/` yet, so the validator count stays at 83.
+are **not** in `config/` yet, so the Total above does not include them.
 
 | File | Owner | Purpose |
 |---|---|---|

@@ -14,13 +14,16 @@ shedding rule does not.
 ## What exists (verified against the code 2026-11-16)
 
 - `PlantWorld.step()` returns `{ activeMs, nearMs, dormantMs, totalMs }`.
-- Tiers are **scheduled, not scaled**: `near` and `dormant` accumulate elapsed
-  milliseconds and step once per interval. Near has a rate of its own
+- Tiers are **scheduled, not scaled**, and since ADR-089 the schedule is in
+  ticks: `near` and `dormant` step when `tick % everyTicks === 0`, where
+  `everyTicks = round(activeHz / tierHz)` (4 for Near at 5 Hz on a 20 Hz clock,
+  600 for a 30 s Dormant), and each step is handed exactly
+  `everyTicks / activeHz` seconds. Near has a rate of its own
   (`near_tick_rate_hz`, 5); Dormant is configured as an interval
-  (`dormant_step_interval_sec`, 30) and the code takes its reciprocal
-  (`dormantTickRateHz` = 1/30 Hz), which is why there is no
-  `dormant_tick_rate_hz` key. A tier therefore runs at exactly its configured
-  rate instead of being stretched by a per-tick `dt` multiplier.
+  (`dormant_step_interval_sec`, 30) and the code takes its reciprocal, which is
+  why there is no `dormant_tick_rate_hz` key. A tier therefore runs at exactly
+  its configured rate instead of being stretched by a per-tick `dt` multiplier,
+  and it no longer runs a different number of times because a tick took longer.
 - `checkTickBudget` runs on **every tick** (not every 100) and publishes
   `GAME_EVENTS.TICK_BUDGET_WARNING` when Active's share of the tick exceeds
   `tick_budget_active_share`, **or** when Active time exceeds
@@ -59,9 +62,9 @@ authoritative value (the dead `world.tick_rate_hz` was removed in 1-A).
   simulation time; persistence slice cost and send-queue depth are not in it.
 - **No tier yielding.** The old rule "if the tick runs long, Dormant slips
   first, then Near, never Active" is not implemented. `step()` runs Active, then
-  Near if its accumulator is due, then Dormant if its accumulator is due; there
-  is no remaining-budget check between them. A long tick delays the next tick
-  rather than shedding work. `overBudgetTicks` and `peakActiveShare` now provide
+  Near if this tick is one of its multiples, then Dormant if it is one of its own;
+  there is no remaining-budget check between them. A long tick delays the next
+  tick rather than shedding work. `overBudgetTicks` and `peakActiveShare` now provide
   the trigger such a rule would read, and nothing reads it yet.
 
 ## Network side (added after this file was written)

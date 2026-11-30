@@ -76,6 +76,7 @@ is too abrupt.
 | Material | shared soil shader | procedural, per fragment | world-space soil, clods, moisture, wetness, water-table response |
 | Water | local shallow-water field plus cave river, river channel, sea dome/planet sea | 96 m surface field around the player; local channels | surface puddles, cave aquifer, carved river, whole-body sea |
 | Edits | server-owned sparse soil edits | 0.5 m cells, 16 m chunks, 64 active chunks, 12 m max depth, 4 m³ per edit | root tunnels, collapse and backfill; persisted; not a general voxel planet |
+| Soil resources | server-owned resource grid (`config/resources.json`) | 5 m over 248 × 248 = the whole 620 m disc; 1 m chunks near plants (ADR-090) | light, moisture, minerals, groundwater and wear for the disc; the fine chunks sleep for each coarse soil pass and wake on the plants that were stepped |
 
 The play disc is not a square patch with an outer ring any more. It is a
 circular mesh at one resolution with a buried 8 m rim. The ring exists because
