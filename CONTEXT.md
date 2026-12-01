@@ -324,7 +324,8 @@ Browser (Vite + Three.js) ──HTTP /health,/ready,/config/*──▶ Server (n
 - **Database:** optional locally (`DATABASE_URL` unset → `skipped`), required in
   compose/staging (`READINESS_REQUIRES_DB=true`).
 - **Deploy split:** client on GitHub Pages; server + Postgres in Docker compose,
-  currently exposed through a Cloudflare quick tunnel rather than a VM. They are
+  currently exposed through a Tailscale Funnel
+  (`https://plantlegacy-api.tail5b64b6.ts.net`) rather than a VM. They are
   deployed separately on purpose.
 
 ## 5. Interfaces

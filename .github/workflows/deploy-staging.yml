@@ -5,6 +5,8 @@ name: deploy-staging
 #
 # Required repo setting: Settings > Pages > Source = GitHub Actions.
 # Required repo variable: STAGING_SERVER_ORIGIN (e.g. https://api.example.dev)
+# It is a repository *variable*, not a secret: the client bakes it into the
+# bundle at build time, so it ends up in public JavaScript anyway.
 
 on:
   push:
@@ -39,13 +41,14 @@ jobs:
       - run: pnpm install --frozen-lockfile
 
       - name: Build client
+        # The client builds with a relative base so a Patch release works at any
+        # path; Pages still serves this preview from /PlantLegacy/.
+        env:
+          PL_CLIENT_BASE: /PlantLegacy/
+          # Baked in at build time (apps/client/vite.config.ts). Unset leaves the
+          # origin empty, which the app reports instead of calling a guessed host.
+          PL_PATCH_SERVER_ORIGIN: ${{ vars.STAGING_SERVER_ORIGIN }}
         run: pnpm --filter @plant-legacy/client build
-
-      - name: Point the client at the staging server
-        if: ${{ vars.STAGING_SERVER_ORIGIN != '' }}
-        run: |
-          sed -i "s|content=\"\"|content=\"${{ vars.STAGING_SERVER_ORIGIN }}\"|" \
-            apps/client/dist/index.html
 
       - uses: actions/configure-pages@v6
 

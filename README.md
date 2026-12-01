@@ -99,14 +99,15 @@ The staging compose stack reads `ops/.env` (gitignored). Do not commit it.
 The client is a static build in `apps/client/dist`, published by
 `.github/workflows/deploy-staging.yml` to GitHub Pages at
 <https://plantlegacygame.github.io/PlantLegacy/>. The server and Postgres run
-through `docker compose -f ops/compose.yml up -d --build`; the staging API is
-the local compose stack behind a Cloudflare quick tunnel, not a persistent VM.
+through `docker compose -f ops/compose.yml up -d --build`; the staging API is the
+local compose stack behind a Tailscale Funnel
+(`https://plantlegacy-api.tail5b64b6.ts.net`), not a persistent VM.
 CI and the release gate are in `.github/workflows/ci.yml`. Details:
 [`docs/deploy.md`](./docs/deploy.md).
 
-The Pages build injects `STAGING_SERVER_ORIGIN` into `meta[name=server-origin]`.
-A quick-tunnel URL changes when the tunnel restarts, so the repository variable
-and the server's `CORS_ORIGINS` must change together.
+The Pages build bakes `STAGING_SERVER_ORIGIN` into the bundle as the API origin.
+The Funnel origin is stable, so the repository variable and the server's
+`CORS_ORIGINS` only change together when the Tailscale device is renamed.
 
 ## Documentation map
 

@@ -1,10 +1,11 @@
 # Deploy and environments
 
 **Status:** O01 shipped the pipeline. Staging is a GitHub Pages client plus the
-local Docker compose stack. The quick tunnel is dev-only; the accepted path is a
-**named Cloudflare Tunnel** with a persistent free host once donation funding
-arrives (ADR-079, ADR-080). The pre-alpha release is a single-player itch.io
-demo, not the staging multiplayer server.
+local Docker compose stack, exposed at a stable HTTPS origin by a **Tailscale
+Funnel** (`https://plantlegacy-api.tail5b64b6.ts.net`). A **named Cloudflare
+Tunnel** with a domain you own stays the long-term path (ADR-079, ADR-080); a
+quick tunnel is a throwaway test only. The pre-alpha release is a single-player
+itch.io demo, not the staging multiplayer server.
 
 This is the single operations document: environments, the command-by-command
 first deploy, daily start/stop, troubleshooting, secrets and the security
@@ -29,15 +30,15 @@ list from [`what-works-now.md`](./what-works-now.md).
 | Environment | Client | Server | Postgres | `NODE_ENV` |
 |---|---|---|---|---|
 | Local | Vite dev server `http://localhost:4173` | `http://127.0.0.1:8080` | optional, compose on `127.0.0.1:5432` | `local` |
-| Staging | GitHub Pages URL | Docker compose on a Docker host, exposed by a Cloudflare quick tunnel | same compose stack, named volume | `staging` |
+| Staging | GitHub Pages URL | Docker compose on this PC, exposed by a Tailscale Funnel | same compose stack, named volume | `staging` |
 | Production | same static build, separate origin | VM or larger host | managed or same host | `production` |
 
 Environment is selected **only** by `NODE_ENV`; it is never inferred from a
 hostname. The same image and the same static build move between environments.
 
-Staging is **not independent** right now: it needs the Docker host, the compose
-stack and the `cloudflared` process to stay running. If the PC sleeps or the
-tunnel restarts, staging goes down or the URL changes.
+Staging is **not independent** right now: it needs this PC, the compose stack and
+the Tailscale Funnel to stay running. If the PC sleeps or the stack stops,
+staging goes down — but the URL no longer changes when it comes back.
 
 **What you need:** a GitHub account, Node 24 and pnpm 10, Docker Desktop (WSL 2
 backend on Windows), `cloudflared`, and the repository
@@ -70,16 +71,17 @@ personal access token scoped to this repository (Contents = Read and write).
 
 1. **Settings → Pages → Build and deployment → Source = GitHub Actions.**
 2. **Settings → Secrets and variables → Actions → Variables → New repository
-   variable**: `STAGING_SERVER_ORIGIN` = the tunnel origin from step 4
-   (`https://random-words.trycloudflare.com`). No trailing slash, no path. It
+   variable**: `STAGING_SERVER_ORIGIN` = the Funnel origin from step 4
+   (`https://plantlegacy-api.tail5b64b6.ts.net`). No trailing slash, no path. It
    must be the **server** origin, never the Pages URL.
 3. Run **Actions → deploy-staging → Re-run all jobs** (or push again).
 
 The client URL is `https://plantlegacygame.github.io/PlantLegacy/`. The build
-injects `STAGING_SERVER_ORIGIN` into `<meta name="server-origin">`; if the
-variable is empty the page still loads with its configs baked into the bundle
-(`pnpm bake:config`, run by the client build), but `/health`, `/world/time`,
-`/spawn/options` and `/ws` are called on the Pages host and fail.
+bakes `STAGING_SERVER_ORIGIN` into the bundle as the API origin (through
+`PL_PATCH_SERVER_ORIGIN`); if the variable is empty the page still loads with
+its configs baked into the bundle (`pnpm bake:config`, run by the client build),
+but `/health`, `/world/time`, `/spawn/options` and `/ws` are called on the Pages
+host and fail.
 
 ### A config change is a new build
 
@@ -112,7 +114,7 @@ cd ~/PlantLegacy
 
 @'
 NODE_ENV=staging
-CORS_ORIGINS=https://plantlegacygame.github.io,https://<current-tunnel>.trycloudflare.com,http://localhost:4173,http://127.0.0.1:4173,http://localhost:4174
+CORS_ORIGINS=https://plantlegacygame.github.io,https://plantlegacy-api.tail5b64b6.ts.net,https://*-production.patchusercontent.com,https://*.createsummer.com,http://localhost:4173,http://127.0.0.1:4173,http://localhost:4174
 JWT_SECRET=<paste a 48-byte base64url secret>
 '@ | Set-Content ops/.env
 ```
@@ -132,34 +134,41 @@ Expected: both 200; `/health` shows `"database":"ok"` and `"config_files":80`
 (the count is owned by `docs/tunables.md`); `/ready` shows `"ready":true`. Compose auto-loads `ops/.env`; the server itself
 reads `process.env` directly and has no dotenv loader (ADR-011).
 
-## 4. Start the quick tunnel
+## 4. Expose the server with Tailscale Funnel
 
-In a second terminal:
+Install Tailscale and sign in once, then enable Funnel for the tailnet (the same
+page also turns on HTTPS certificates). After that, in a second terminal:
 
 ```powershell
-cloudflared tunnel --url http://localhost:8080
+tailscale set --hostname plantlegacy-api   # overrides the OS hostname; do not rename Windows
+
+tailscale funnel --bg 8080
 ```
 
-It prints the HTTPS origin for this session. The URL **changes every restart**;
-closing either terminal takes staging down. The tunnel forwards only `:8080` —
-Postgres stays bound to `127.0.0.1:5432` and is never exposed.
+It prints the origin, and unlike a quick tunnel this one is stable across
+restarts: `https://plantlegacy-api.tail5b64b6.ts.net`. Funnel forwards only
+`:8080` — Postgres stays bound to `127.0.0.1:5432` and is never exposed. Funnel is
+a beta feature: traffic is bandwidth-capped and the origin is reachable by
+anyone who has it, so the server's own origin policy and accounts are the gate.
 
 ```powershell
-curl.exe https://<tunnel>/health
-curl.exe https://<tunnel>/ready
-curl.exe https://<tunnel>/config/plant_renderer
+curl.exe https://plantlegacy-api.tail5b64b6.ts.net/health
+curl.exe https://plantlegacy-api.tail5b64b6.ts.net/ready
+curl.exe https://plantlegacy-api.tail5b64b6.ts.net/config/plant_renderer
 ```
 
 ## 5. Connect the two halves
 
-1. Put the tunnel origin in `ops/.env` (`CORS_ORIGINS`), then restart the server:
+1. Put the Funnel origin in `ops/.env` (`CORS_ORIGINS`), then restart the server:
    `docker compose -f ops/compose.yml up -d server`.
-2. Set the `STAGING_SERVER_ORIGIN` repository variable to the same origin.
+2. Set the `STAGING_SERVER_ORIGIN` repository variable to the same origin,
+   `https://plantlegacy-api.tail5b64b6.ts.net` (a variable, not a secret).
 3. Re-run `deploy-staging` (or push a commit).
 4. Open <https://plantlegacygame.github.io/PlantLegacy/>.
 
 Expected in the browser: the canvas renders; the hint card appears after
-`WELCOME`; DevTools → Network shows `wss://<tunnel>/ws` with status **101**;
+`WELCOME`; DevTools → Network shows `wss://plantlegacy-api.tail5b64b6.ts.net/ws`
+with status **101**;
 `/config/onboarding` and `/config/plant_renderer` return **200**; no
 `THREE.WebGLProgram` or CORS errors. Two tabs show two plants.
 
@@ -177,7 +186,7 @@ locally.
 |---|---|
 | Start staging stack | `docker compose -f ops/compose.yml up -d --build` |
 | Stop staging stack | `docker compose -f ops/compose.yml down` (add `-v` only to lose `ops_pgdata`) |
-| Start tunnel | `cloudflared tunnel --url http://localhost:8080` |
+| Start Funnel | `tailscale funnel --bg 8080` |
 | Trigger deploy | `git commit --allow-empty -m "deploy" && git push origin main` |
 | Logs | `docker compose -f ops/compose.yml logs server` (or `postgres`) |
 
@@ -233,22 +242,24 @@ until O02 adds a supervisor and backup/restore drill.
 **Security checklist**
 
 - [ ] `ops/.env` is not committed (`git status` must not list it).
-- [ ] `CORS_ORIGINS` contains only the Pages origin, the current tunnel origin
-      and local dev origins.
+- [ ] `CORS_ORIGINS` contains only the Pages origin, the current tunnel origin,
+      the store origins (`https://*-production.patchusercontent.com`,
+      `https://*.createsummer.com`) and local dev origins.
 - [ ] Postgres is bound to `127.0.0.1`, never tunnelled.
 - [ ] The GitHub token is scoped to this repository.
-- [ ] `curl https://<tunnel>/health` works and no plain `http://` origin is
-      exposed publicly.
-- [ ] `ops/.env` and `STAGING_SERVER_ORIGIN` are updated together when the
-      tunnel URL changes.
+- [ ] `curl https://plantlegacy-api.tail5b64b6.ts.net/health` works and no plain
+      `http://` origin is exposed publicly.
+- [ ] `ops/.env` and `STAGING_SERVER_ORIGIN` name the same Funnel origin. It no
+      longer rotates; they only change if the Tailscale device is renamed.
 
 ## 9. Persistent host: the free options
 
-A machine you own with a named Cloudflare tunnel in front, or a free VM, removes
-the dependency on the rotating quick-tunnel URL. Neither costs anything: the
-tunnel needs no card and no domain if you use a free delegated subdomain, and
-Oracle's Always Free tier needs a card only to verify identity. The quick tunnel
-stays a development convenience.
+A machine you own with a named Cloudflare tunnel or a Tailscale Funnel in front,
+or a free VM, removes the dependency on the rotating quick-tunnel URL. None of
+these costs money: a Tailscale Funnel needs no domain at all, a named Cloudflare
+tunnel needs a domain (or a free delegated subdomain), and Oracle's Always Free
+tier needs a card only to verify identity. The quick tunnel stays a development
+convenience.
 
 - **Named Cloudflare tunnel (free, fixed URL):** Zero Trust → Networks → Tunnels
   → create → `cloudflared service install <token>`. Set
@@ -283,8 +294,12 @@ stays a development convenience.
   - **Port forwarding plus DuckDNS does not work for Patch.** The declared host
     must be an `https://`/`wss://` *host name*, so it needs a certificate and a
     stable name; a home IP, or `IP:port`, is neither.
-  - **Tailscale cannot serve players.** It is the right tool for reaching the box
-    yourself (SSH, a phone test), but a player's browser cannot join a tailnet.
+  - **Tailscale Funnel can serve players, within limits.** Plain Tailscale is for
+    reaching the box yourself (SSH, a phone test): a player's browser cannot join
+    a tailnet. Funnel publishes one port at
+    `https://<device>.<tailnet>.ts.net`, so it needs no domain, but it is beta,
+    bandwidth-capped and has no WAF or caching — which is why a named Cloudflare
+    Tunnel remains the long-term path.
   - **The real cost of home hosting is uptime, not money.** Windows Update
     reboots, a power cut or a sleeping laptop stops the world mid-season, and a
     published release stays published while it is down. Electricity for a

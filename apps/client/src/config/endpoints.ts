@@ -13,8 +13,9 @@
  * 1. `__PL_SERVER_ORIGIN__`, baked in at build time from `PL_PATCH_SERVER_ORIGIN`.
  *    The Patch release has no same-origin server, so the origin has to travel
  *    with the bundle; an empty value is normal for a local dev build.
- * 2. `meta[name="server-origin"]`, which the GitHub Pages workflow rewrites at
- *    deploy time.
+ * 2. `meta[name="server-origin"]`, a fallback for a host that can rewrite the
+ *    page without rebuilding it. The Pages workflow bakes the variable at build
+ *    time instead, so this is normally empty.
  * 3. Nothing: local dev, where the Vite proxy answers on the page's own origin.
  */
 const buildOrigin = typeof __PL_SERVER_ORIGIN__ === 'string' ? __PL_SERVER_ORIGIN__.trim() : '';
@@ -22,7 +23,7 @@ const metaOrigin =
   document.querySelector('meta[name="server-origin"]')?.getAttribute('content')?.trim() ?? '';
 const serverOrigin = buildOrigin || metaOrigin;
 
-// Use the meta tag if present (production/staging deployment sets it). In local
+// Use the meta tag if present. In local
 // dev the Vite server proxies /config, /ws, /health -> :8080, so we use the same
 // origin as the page (empty string = relative URLs) rather than pointing
 // directly at :8080, which breaks when the browser is on a different port or the
