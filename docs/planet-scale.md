@@ -149,6 +149,59 @@ The server does not send terrain meshes. It sends the seed and the sparse
 edits. A client that leaves an area can rebuild it from the same seed later and
 land on the same height. The base field is not persisted row by row.
 
+**The parity contract (2026-12-01).** "Built from the same field" is a claim a
+build can check without a GPU. `pnpm terrain:check` rebuilds the shipped play
+disc with `createPlayDisk` and the detail patch with `createTerrainDetailGrid`,
+reads both back as triangles, and compares a barycentric sample of the *drawn*
+surface with `patchLocalSurfaceY` at points spread over the area — and every
+drawn vertex against the field it claims to sample.
+
+Three budgets, none of them chosen:
+
+- **The detail patch** (0.25 m cells) is the ground a plant stands on:
+  `clientTerrainY` answers from `detailGridHeightAt`, its collider is that same
+  grid, and `DrawnGround` — which seats drops, seed coats and footprints — is
+  handed `planet-terrain-detail`, this mesh. Its budget is the drawn radius of a
+  seed, `nodeRenderRadius('seed', 1)`, 75 mm: a plant is placed at the field
+  height, so while the drawn ground stays within one seed radius the seed's own
+  body still overlaps the surface it rests on. Measured 68 mm.
+- **Every vertex** must equal the field, within a thousandth of its own cell
+  (2 mm at 2 m, 0.25 mm at 0.25 m). A vertex has no interpolation in it, so a
+  correct mesh is exact to float32 — this is the leg an ordinary regression hits:
+  an offset cell, a stale field, a skin counted twice. Measured 0.0 mm over
+  601,933 disc vertices and 263,169 patch corners.
+- **The play disc** (2 m cells) is measured, not gated, and the numbers are
+  printed anyway: 311 mm at worst, 35.7 mm RMS, against an ideal *triangulated*
+  grid of the same cell on the same field (620.7 mm, split on the detail patch's
+  own p00-p11 diagonal). It has no interior gate because nothing reads its
+  heights — `DrawnGround` and `MeshPlantRenderer` are given the patch, the Rapier
+  colliders skip `planet-play-disk` by name and walk heightfields instead, and the
+  horizon ring reads only its `userData` radii — and because a 2 m cell on this
+  ground cannot do better than its cell allows, so the number is context rather
+  than a pass mark. Its vertices are still gated: resolution excuses interpolation,
+  not a corner sampled somewhere else.
+
+The sensitivity therefore lives in the vertex leg, not in the interior one: a 4 mm
+drift of a sampled corner fails outright, while the interior numbers stay visible
+for anyone reading the report or changing the cell. None of the numbers come from
+the renderer's own output, which matters: a budget fitted to the current result
+can only ever confirm it. A curvature bound was considered and rejected on
+principle rather than convenience — the field is only Lipschitz, its slope has
+kinks, and its second difference grows without bound as the sample step shrinks
+(0.83 to 5.27 /m2 as the step falls from 1 m to 0.25 m), so the textbook
+`h²/8 · |H″|` bound would diverge and mean nothing.
+
+**The fallback ladder** answers one question: could the disc ever carry contact?
+It walks the cells the builder will actually build (2 m and 1 m; `createPlayDisk`
+floors the cell at 1 m), measures each in millimetres against the contact budget —
+458.6 mm at 2 m, 182.7 mm at 1 m on the 128 m sub-disc — and names the coarsest
+rung that fits. None does: 1 m still costs 2.4x the seed radius, for about 2.4 M
+vertices over the full disc. That is the documented reason the 0.25 m patch carries
+contact and the disc stays a backdrop, and what a consumer of the disc's heights
+would cost. What the check cannot see: it runs no shader, so a vertex-shader
+displacement is outside it, and it compares the uploaded buffer rather than the
+GPU's interpolation of it.
+
 ### 3.3 Small numbers at the GPU
 
 Patch-local metres remain the rule. A vertex stores its height above the pole
