@@ -4,6 +4,9 @@ node_modules/
 
 # build output
 dist/
+
+# A store upload artifact, built by `pnpm release:zip`.
+apps/client/plant-legacy-web.zip
 *.tsbuildinfo
 
 # environment / secrets — never committed (DESIGN.md Part 9)
@@ -12,9 +15,17 @@ dist/
 !.env.example
 secrets.md
 
+# Cloudflare tunnel credentials (ops/cloudflared): the tunnel's key. The config
+# beside them is committed; these are not.
+/ops/cloudflared/*.json
+/ops/cloudflared/cert.pem
+
 # logs and local data
 *.log
 coverage/
+/shots/
+/.agents/
+/skills-lock.json
 .tmp/
 .tmp-dev/
 # A stray frame/scratch buffer at the root is not source.
@@ -34,6 +45,14 @@ coverage/
 # Abyssal Garden reference checkout (MIT, study only — never imported by code)
 /tools/abyssal-garden-reference/
 
+# Third-party game checkouts and the extracted/annotated copies made from them
+# (study only — see docs/*-source-analysis.md; never imported by code)
+/research/
+
 # sim-bots run output
 /tools/sim-bots/last-run.json
 /tools/bot/last-run/
+
+# Freebuff agent metadata and attachments: local only, never in a clone
+.freebuff/
+.cloud-attachments/
