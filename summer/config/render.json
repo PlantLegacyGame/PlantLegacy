@@ -1,0 +1,1421 @@
+{
+  "_meta": {
+    "system": "render",
+    "version": "0.1.0",
+    "schema": "extended-1",
+    "owner_task": "C01",
+    "status": "active",
+    "notes": "C01 client foundation: quality tiers, resolution floor, camera smoothing, idle-drop timeout. C02/C03 own the plant and environment shader values."
+  },
+  "values": {
+    "target_fps": {
+      "type": "integer",
+      "value": 60,
+      "range": [
+        30,
+        120
+      ],
+      "notes": "Render-loop target frames per second on the current tier."
+    },
+    "fps_warning_threshold": {
+      "type": "number",
+      "value": 0.7,
+      "range": [
+        0.5,
+        0.95
+      ],
+      "notes": "Fraction of target_fps at which the client downgrades resolution."
+    },
+    "resolution_floor": {
+      "type": "number",
+      "value": 1,
+      "range": [
+        0.1,
+        1
+      ],
+      "notes": "Minimum renderer pixel ratio. 1 is one drawn pixel per CSS pixel: the floor at which the frame is still 1:1 and nothing is upscaled. It was 0.9, and 0.75 before that: whenever the scene got heavier - more plants, a finer terrain level - the band spent resolution first, and the whole frame, the raymarched plant most of all, was drawn below the screen's own size and upscaled, which is the blur a player notices as soon as the world grows. The band still has a resolution lever: on a dense display the ceiling is the display's own ratio (1.425 here), so it can spend 1.425 down to 1.0, and below that it spends draw distance and then the tier. renderConfig.test.ts asserts that a lever above the floor still exists."
+    },
+    "resolution_floor_emergency": {
+      "type": "number",
+      "value": 1,
+      "range": [
+        0.5,
+        1
+      ],
+      "notes": "AL-03: the lower floor the band may use only after the frame has stayed over budget for quality_emergency_after_ms. It may never sit below resolution_floor: the emergency band exists to let a GPU-bound machine reach its target through draw distance and tier, not to reintroduce the quarter-scale upscale this file was changed to remove. With both floors at 1 the emergency branch is inert by construction, and a config edit that lowers it below the normal floor fails renderConfig.test.ts."
+    },
+    "quality_emergency_after_ms": {
+      "type": "integer",
+      "value": 5000,
+      "range": [
+        1000,
+        20000
+      ],
+      "notes": "AL-03: sustained over-budget time before the emergency resolution floor is allowed, and sustained headroom before it is given back. Long enough that a load spike does not soften the picture; short enough that a permanently GPU-bound machine reaches a playable rate."
+    },
+    "max_pixel_ratio": {
+      "type": "number",
+      "value": 2,
+      "range": [
+        1,
+        4
+      ],
+      "notes": "Maximum renderer pixel ratio. The band never recovers past the display's own density, so this is the absolute bound: on a 150% display it stops at 1.5 and on a 2x display it may use 2."
+    },
+    "max_render_pixels": {
+      "type": "integer",
+      "value": 3700000,
+      "range": [
+        500000,
+        35000000
+      ],
+      "notes": "Hard ceiling on rendered pixels (CSS width x height x pixel ratio squared). The pixel ratio is lowered to meet it even when resolution_floor would ask for more, so a 4K monitor cannot spend 8.3 MP just because its density is 1. 3.7 MP is the same target the reference renderer used. 0 would mean no ceiling, but the range starts above it on purpose: a shipped budget is a number, not an opt-out."
+    },
+    "camera_smoothing": {
+      "type": "number",
+      "value": 0.14,
+      "range": [
+        0,
+        0.5
+      ],
+      "notes": "OrbitControls dampingFactor. Damping is per frame, so 0.05 (Three's default) is a ~0.3 s glide at 60 fps and a ~0.7 s glide at 27 fps: dragging the camera read as input lag rather than weight."
+    },
+    "camera_mode": {
+      "type": "enum",
+      "enum": [
+        "free",
+        "ground"
+      ],
+      "value": "free",
+      "notes": "The camera rig. free: a free orbit - W/A/S/D and the arrows travel the view along the whole view vector (orbit target and eye together), the eye is not clamped out of the terrain and may be flown under the soil, a click frames a plant or part and Space returns to the player's own plant. A spectating player always uses it. ground: the old ground-following rig, where the rig rises with the terrain, the pivot is the soil under the player and the eye is kept out of the dirt."
+    },
+    "camera_min_distance": {
+      "type": "number",
+      "value": 1,
+      "range": [
+        0.1,
+        100
+      ],
+      "notes": "Minimum orbit distance."
+    },
+    "camera_min_distance_root": {
+      "type": "number",
+      "value": 0.15,
+      "range": [
+        0.02,
+        1
+      ],
+      "notes": "Minimum orbit distance while inspecting the root layer (Root Sight on, or the camera/target below the surface), so root tips stay readable without letting the camera enter the seed above ground."
+    },
+    "camera_max_distance": {
+      "type": "number",
+      "value": 2000,
+      "range": [
+        50,
+        20000
+      ],
+      "notes": "Maximum orbit distance."
+    },
+    "camera_max_polar_angle": {
+      "type": "number",
+      "value": 3.1,
+      "range": [
+        0,
+        3.14
+      ],
+      "notes": "Max polar angle in radians (~177 degrees, allows looking straight down)."
+    },
+    "camera_pole_lock_angle": {
+      "type": "number",
+      "value": 0.35,
+      "range": [
+        0,
+        1.5
+      ],
+      "notes": "Radians from the top or bottom of the orbit inside which the camera keeps its previous screen-up instead of taking the surface normal. At the top the eye is above the target and the normal lies along the view, so the picture rolled about the view axis as the hand drifted: measured 84 degrees of roll from a 180 px sideways drag. Inside this cap the roll is carried over, so looking straight down stays level."
+    },
+    "camera_start_distance": {
+      "type": "number",
+      "value": 6,
+      "range": [
+        1,
+        100
+      ],
+      "notes": "Initial and recenter orbit distance from the player plant. Close enough to read a seedling."
+    },
+    "camera_pan_speed": {
+      "type": "number",
+      "value": 8,
+      "range": [
+        0.5,
+        100
+      ],
+      "notes": "WASD/arrow camera pan speed in world units per second."
+    },
+    "camera_zoom_speed": {
+      "type": "number",
+      "value": 4,
+      "range": [
+        0.5,
+        10
+      ],
+      "notes": "Dolly speed for the - and + keys in metres per second: the camera travels towards or away from its orbit target, the field of view never changes."
+    },
+    "camera_collision_enabled": {
+      "type": "boolean",
+      "value": true,
+      "notes": "Pull the camera in when the line of sight from its target would pass through a solid physics collider (terrain)."
+    },
+    "camera_collision_margin": {
+      "type": "number",
+      "value": 0.3,
+      "range": [
+        0.05,
+        2
+      ],
+      "notes": "Gap kept between the camera and whatever solid object it is pushed away from."
+    },
+    "idle_drop_timeout_ms": {
+      "type": "integer",
+      "value": 30000,
+      "range": [
+        0,
+        120000
+      ],
+      "notes": "Ms of no input before the render loop throttles to 10 fps."
+    },
+    "shadow_map_size": {
+      "type": "integer",
+      "value": 1024,
+      "range": [
+        512,
+        4096
+      ],
+      "notes": "Directional light shadow map dimension."
+    },
+    "shadow_bias": {
+      "type": "number",
+      "value": -0.0002,
+      "range": [
+        -0.01,
+        0.01
+      ],
+      "notes": "Depth offset for the sun shadow map. Kept near zero: grazing-sun self-shadowing is held off by the normal bias, and a large negative value bought dashed acne instead."
+    },
+    "shadow_normal_bias": {
+      "type": "number",
+      "value": 0.3,
+      "range": [
+        0,
+        2
+      ],
+      "notes": "Normal-aligned shadow offset in metres. The sun shadow camera covers 56 m in a 1024 map (5.5 cm per texel), so the offset that hides grazing acne is small again - a large one would detach the plant shadow from its base."
+    },
+    "planet_radius_m": {
+      "type": "number",
+      "value": 100000,
+      "range": [
+        50,
+        1000000
+      ],
+      "notes": "Radius of the planet the world is the surface of. The play area is a cap at its pole; 0 keeps a flat plane."
+    },
+    "planet_view_distance_multiplier": {
+      "type": "number",
+      "value": 3,
+      "range": [
+        1.5,
+        10
+      ],
+      "notes": "Orbit-view camera distance from the planet centre, as a multiple of planet_radius_m."
+    },
+    "planet_view_far_multiplier": {
+      "type": "number",
+      "value": 12,
+      "range": [
+        4,
+        40
+      ],
+      "notes": "Orbit-view far plane, as a multiple of planet_radius_m."
+    },
+    "planet_view_min_distance_multiplier": {
+      "type": "number",
+      "value": 1.0002,
+      "range": [
+        1.0002,
+        4
+      ],
+      "notes": "Hard lower bound on the orbit's distance from the planet centre, as a multiple of planet_radius_m. It is the absolute floor; the working floor is planet_view_clearance_m above the relief under the eye, so the orbit can reach the ground anywhere on the planet instead of only the detailed patch. At 1.004 it sat 400 m up and that was the whole of the 'cannot zoom into the planet' defect."
+    },
+    "planet_view_clearance_m": {
+      "type": "number",
+      "value": 60,
+      "range": [
+        5,
+        2000
+      ],
+      "notes": "How close the orbit view may come to the soil, in metres. It is measured above the drawn relief under the eye, not above the mean sphere, so it is what keeps the camera outside a mountain as well as outside the planet; the near and far planes follow the altitude."
+    },
+    "planet_view_zoom_speed": {
+      "type": "number",
+      "value": 0.9,
+      "range": [
+        0.1,
+        5
+      ],
+      "notes": "OrbitControls dolly rate in planet view. The orbit crosses a whole planet, so the wheel notch that feels right at arm's length overshoots a continent here."
+    },
+    "planet_view_rotate_speed": {
+      "type": "number",
+      "value": 0.55,
+      "range": [
+        0.05,
+        2
+      ],
+      "notes": "OrbitControls rotate rate in planet view, a fraction of the local rig's: a 100 km globe is many screens of drag per quarter turn."
+    },
+    "planet_relief_amplitude_m": {
+      "type": "number",
+      "value": 650,
+      "range": [
+        0,
+        5000
+      ],
+      "notes": "Peak relief of the whole planet outside the authored play patches, in metres. Zero leaves the bare sphere and no global sea. Was 160: a hundred-metre island world whose highest ground stood thirty metres over the sea, so every frame below a hundred metres was a coastline - there was nowhere on the body to stand and see a hill. At 650 the dry continents read as hills from orbit instead of a pale sheet, and there is no sea to reserve headroom for now. The field is faded to exactly zero at the patch radius, so this never changes the ground a plant stands on."
+    },
+    "planet_view_near_multiplier": {
+      "type": "number",
+      "value": 0.01,
+      "range": [
+        0.001,
+        0.1
+      ],
+      "notes": "Orbit-view near plane, as a multiple of planet_radius_m. Keeps depth precision usable at planetary distances."
+    },
+    "quality_tiers": {
+      "type": "schema_array",
+      "schema": {
+        "name": "string",
+        "pixel_ratio": "number",
+        "shadow_map_size": "integer",
+        "max_triangles": "integer",
+        "antialiasing": "boolean",
+        "ground_cover_density": "number",
+        "rain_particle_scale": "number"
+      },
+      "value": [
+        {
+          "name": "low",
+          "pixel_ratio": 0.85,
+          "shadow_map_size": 1024,
+          "max_triangles": 50000,
+          "antialiasing": false,
+          "ground_cover_density": 0.35,
+          "rain_particle_scale": 0.55
+        },
+        {
+          "name": "medium",
+          "pixel_ratio": 1,
+          "shadow_map_size": 1024,
+          "max_triangles": 200000,
+          "antialiasing": true,
+          "ground_cover_density": 0.65,
+          "rain_particle_scale": 0.8
+        },
+        {
+          "name": "high",
+          "pixel_ratio": 1.25,
+          "shadow_map_size": 2048,
+          "max_triangles": 500000,
+          "antialiasing": true,
+          "ground_cover_density": 1,
+          "rain_particle_scale": 1
+        }
+      ]
+    },
+    "ground_cover_enabled": {
+      "type": "boolean",
+      "value": true,
+      "notes": "Draw the instanced ground-cover layer around the player. It is visual only: no collider, no resource draw and no gameplay state."
+    },
+    "ground_cover_max_instances": {
+      "type": "integer",
+      "value": 30000,
+      "range": [
+        0,
+        120000
+      ],
+      "notes": "Instance budget at tier density 1. The active tier's ground_cover_density scales this; the layer never allocates or draws more than this number."
+    },
+    "ground_cover_radius_m": {
+      "type": "number",
+      "value": 24,
+      "range": [
+        5,
+        120
+      ],
+      "notes": "Radius of the cover field around the player's feet. Blades shrink to nothing over the last ground_cover_fade_start share of it."
+    },
+    "ground_cover_cell_m": {
+      "type": "number",
+      "value": 0.3,
+      "range": [
+        0.1,
+        2
+      ],
+      "notes": "World grid cell the cover is hashed into. Smaller cells make denser grass; the instance budget still caps the total, so the cell is widened automatically when density would exceed it."
+    },
+    "ground_cover_height_m": {
+      "type": "number",
+      "value": 0.34,
+      "range": [
+        0.05,
+        2
+      ],
+      "notes": "Mean blade height in metres, before per-instance variation."
+    },
+    "ground_cover_height_variation": {
+      "type": "number",
+      "value": 0.45,
+      "range": [
+        0,
+        1
+      ],
+      "notes": "Share of the mean height a blade may gain or lose. 0 is a mown lawn; 1 lets short and tall blades stand together."
+    },
+    "ground_cover_width_ratio": {
+      "type": "number",
+      "value": 0.09,
+      "range": [
+        0.02,
+        0.5
+      ],
+      "notes": "Blade width as a share of its height. The geometry tapers to a point so the silhouette reads as a blade rather than a card."
+    },
+    "ground_cover_slope_limit_rad": {
+      "type": "number",
+      "value": 0.95,
+      "range": [
+        0,
+        1.5
+      ],
+      "notes": "Steepest terrain slope that holds cover, radians from vertical. Bare rock and the walls of a crater stay bare."
+    },
+    "ground_cover_water_margin_m": {
+      "type": "number",
+      "value": 0.02,
+      "range": [
+        0,
+        0.5
+      ],
+      "notes": "How far above a water surface ground must stand before cover is placed. Keeps blades out of puddles, lakes and the sea."
+    },
+    "ground_cover_fade_start": {
+      "type": "number",
+      "value": 0.7,
+      "range": [
+        0.2,
+        1
+      ],
+      "notes": "Fraction of ground_cover_radius_m where the distance shrink begins. The field has no hard circular edge because blades reach zero scale at the radius."
+    },
+    "ground_cover_wind_strength": {
+      "type": "number",
+      "value": 0.18,
+      "range": [
+        0,
+        1
+      ],
+      "notes": "Sideways bend at the blade tip as a share of its height."
+    },
+    "ground_cover_wind_speed": {
+      "type": "number",
+      "value": 1.7,
+      "range": [
+        0,
+        10
+      ],
+      "notes": "Wind oscillation rate, radians per second. Each blade has its own phase and a world-space offset, so the field moves in gusts rather than as one sheet."
+    },
+    "ground_cover_rebuild_m": {
+      "type": "number",
+      "value": 2,
+      "range": [
+        0.25,
+        20
+      ],
+      "notes": "How far the player may walk before the world-anchored cover grid is rebuilt. Rebuilding on a threshold keeps blades planted in the world instead of sliding with the camera."
+    },
+    "ground_cover_refresh_s": {
+      "type": "number",
+      "value": 1,
+      "range": [
+        0.1,
+        10
+      ],
+      "notes": "How often a stationary player's cover is re-checked against water and the Root Sight opening, so a new puddle or cavity clears the blades under it."
+    },
+    "debug_overlay_enabled": {
+      "type": "boolean",
+      "value": true,
+      "notes": "Toggle the C01 debug overlay (fps, triangles, draw calls, memory, network). Its key lives in controls.json as the debug_toggle action."
+    },
+    "pause_on_hidden": {
+      "type": "boolean",
+      "value": true,
+      "notes": "Pause the render loop and stop sending INPUT when the tab is hidden."
+    },
+    "sky_zenith_day": {
+      "type": "color",
+      "value": "#3E6E9C",
+      "notes": "Sky zenith color during clear day."
+    },
+    "sky_horizon_day": {
+      "type": "color",
+      "value": "#BBD2E2",
+      "notes": "Sky horizon color during clear day."
+    },
+    "sky_zenith_dusk": {
+      "type": "color",
+      "value": "#2B2340",
+      "notes": "Sky zenith color during dawn/dusk transitions."
+    },
+    "sky_horizon_dusk": {
+      "type": "color",
+      "value": "#E26A3C",
+      "notes": "Sky horizon color during dawn/dusk transitions."
+    },
+    "sky_zenith_night": {
+      "type": "color",
+      "value": "#0A0F18",
+      "notes": "Sky zenith color during night."
+    },
+    "sky_horizon_night": {
+      "type": "color",
+      "value": "#222A38",
+      "notes": "Sky horizon color during night."
+    },
+    "sky_night_min_light": {
+      "type": "number",
+      "value": 0.12,
+      "range": [
+        0,
+        1
+      ],
+      "notes": "Floor on the weather light that scales the night sky palette: a stormy night is darker than a clear one, but never so dark the palette disappears."
+    },
+    "skylight_desaturation": {
+      "type": "number",
+      "value": 0.34,
+      "range": [
+        0,
+        1
+      ],
+      "notes": "How far the fill light's sky colour is pulled to neutral. At 0 every upward-facing surface (the inside of the Root Sight pit included) is tinted the sky's full blue; at 1 the skylight is grey."
+    },
+    "sky_zenith_rain": {
+      "type": "color",
+      "value": "#33404B",
+      "notes": "Sky zenith color during rain."
+    },
+    "sky_horizon_rain": {
+      "type": "color",
+      "value": "#61747F",
+      "notes": "Sky horizon color during rain."
+    },
+    "sky_zenith_storm": {
+      "type": "color",
+      "value": "#181C22",
+      "notes": "Sky zenith color during thunderstorm."
+    },
+    "sky_horizon_storm": {
+      "type": "color",
+      "value": "#2C333D",
+      "notes": "Sky horizon color during thunderstorm."
+    },
+    "sky_zenith_telegraph": {
+      "type": "color",
+      "value": "#242820",
+      "notes": "Sky zenith color during storm telegraph phase."
+    },
+    "sky_horizon_telegraph": {
+      "type": "color",
+      "value": "#454A36",
+      "notes": "Sky horizon color during storm telegraph phase."
+    },
+    "sun_color_day": {
+      "type": "color",
+      "value": "#FFF7E8",
+      "notes": "Directional sun color during clear day."
+    },
+    "sun_color_dusk": {
+      "type": "color",
+      "value": "#FFA066",
+      "notes": "Directional sun color during dusk/dawn."
+    },
+    "sun_color_night": {
+      "type": "color",
+      "value": "#7088A8",
+      "notes": "Directional celestial light color during night (moonlight)."
+    },
+    "sun_intensity_day": {
+      "type": "number",
+      "value": 1.4,
+      "range": [
+        0.1,
+        3
+      ],
+      "notes": "Direct solar light intensity at peak noon."
+    },
+    "sun_intensity_night": {
+      "type": "number",
+      "value": 0.6,
+      "range": [
+        0.01,
+        0.8
+      ],
+      "notes": "Direct celestial light intensity at midnight. Lifted from 0.15 so night is dark, not blind: the ground keeps its texture and a plant reads as a silhouette. At 0.6 it is twice the night ambient, so the moon is the brightest light there is: a surface facing it is moonlit, one facing away falls back on the ambient instead of both sitting at the same value."
+    },
+    "ambient_intensity_day": {
+      "type": "number",
+      "value": 0.6,
+      "range": [
+        0.05,
+        1.5
+      ],
+      "notes": "Ambient light intensity during day."
+    },
+    "ambient_intensity_night": {
+      "type": "number",
+      "value": 0.28,
+      "range": [
+        0.01,
+        0.8
+      ],
+      "notes": "Ambient light intensity during night. Lifted from 0.15 with the moonlight: below that, night on the young-plant framing was indistinguishable from a black screen."
+    },
+    "ambient_fade_tau_s": {
+      "type": "number",
+      "value": 0.35,
+      "range": [
+        0.01,
+        5
+      ],
+      "notes": "Time constant in seconds for the ambient day/night fade. The frame step is exp(-dt/tau), so dusk takes the same wall-clock time at 30, 60 or 144 fps; the old fixed 0.3-per-frame step ran three times faster at 144 fps."
+    },
+    "fog_near_clear": {
+      "type": "number",
+      "value": 70,
+      "range": [
+        10,
+        200
+      ],
+      "notes": "Fog near distance during clear weather."
+    },
+    "fog_far_clear": {
+      "type": "number",
+      "value": 320,
+      "range": [
+        100,
+        800
+      ],
+      "notes": "Fog far distance during clear weather."
+    },
+    "fog_near_rain": {
+      "type": "number",
+      "value": 25,
+      "range": [
+        5,
+        100
+      ],
+      "notes": "Fog near distance during rain."
+    },
+    "fog_far_rain": {
+      "type": "number",
+      "value": 160,
+      "range": [
+        50,
+        400
+      ],
+      "notes": "Fog far distance during rain."
+    },
+    "fog_near_storm": {
+      "type": "number",
+      "value": 15,
+      "range": [
+        2,
+        50
+      ],
+      "notes": "Fog near distance during active storm."
+    },
+    "fog_far_storm": {
+      "type": "number",
+      "value": 100,
+      "range": [
+        30,
+        300
+      ],
+      "notes": "Fog far distance during active storm."
+    },
+    "rain_particle_count": {
+      "type": "integer",
+      "value": 4000,
+      "range": [
+        0,
+        5000
+      ],
+      "notes": "Number of precipitation particles simulated in camera volume."
+    },
+    "rain_particle_speed": {
+      "type": "number",
+      "value": 28,
+      "range": [
+        5,
+        60
+      ],
+      "notes": "Vertical descent speed of rain particles in m/s."
+    },
+    "rain_box_width": {
+      "type": "number",
+      "value": 60,
+      "range": [
+        20,
+        200
+      ],
+      "notes": "Horizontal dimensions of rain bounding volume centered on camera."
+    },
+    "rain_box_height": {
+      "type": "number",
+      "value": 35,
+      "range": [
+        10,
+        100
+      ],
+      "notes": "Vertical dimension of rain bounding volume."
+    },
+    "rain_particle_size": {
+      "type": "number",
+      "value": 0.25,
+      "range": [
+        0.05,
+        1.5
+      ],
+      "notes": "Rendered size of rain streaks."
+    },
+    "rain_streak_length": {
+      "type": "number",
+      "value": 0.55,
+      "range": [
+        0.2,
+        4
+      ],
+      "notes": "Length of rain streaks in world units. 1.1 m at 28 m/s is the distance a drop covers in a twenty-fifth of a second - true, and far too long to read as water: the shower looked like white dashes drawn on the sky. A little over half a metre still shows the fall at arm's length and reads as a drop rather than a line."
+    },
+    "rain_streak_width": {
+      "type": "number",
+      "value": 0.007,
+      "range": [
+        0.002,
+        0.05
+      ],
+      "notes": "Width of rain streaks in world units. Thinner than the old 12 mm so the head stays a bead and the tail a hair, which is what makes it read as water instead of a white tick."
+    },
+    "rain_max_velocity": {
+      "type": "number",
+      "value": 35,
+      "range": [
+        10,
+        100
+      ],
+      "notes": "Maximum rain particle velocity for streak scaling."
+    },
+    "lightning_flash_duration_ms": {
+      "type": "integer",
+      "value": 120,
+      "range": [
+        20,
+        500
+      ],
+      "notes": "Duration of an atmospheric lightning flash in milliseconds."
+    },
+    "lightning_intensity_boost": {
+      "type": "number",
+      "value": 4,
+      "range": [
+        1,
+        10
+      ],
+      "notes": "Peak light intensity multiplier during lightning flash."
+    },
+    "rain_slant": {
+      "type": "number",
+      "value": 0.12,
+      "range": [
+        0,
+        1
+      ],
+      "notes": "Horizontal drift of rain streaks per unit fallen; the fall angle."
+    },
+    "sun_orbital_distance": {
+      "type": "number",
+      "value": 120,
+      "range": [
+        20,
+        1000
+      ],
+      "notes": "Orbit radius that places the directional light on the visual sun."
+    },
+    "weather_transition_ms": {
+      "type": "integer",
+      "value": 6000,
+      "range": [
+        0,
+        30000
+      ],
+      "notes": "Cross-fade between weather sky/fog presets; short values snap, long values smear."
+    },
+    "lightning_max_intensity": {
+      "type": "number",
+      "value": 1,
+      "range": [
+        0.05,
+        5
+      ],
+      "notes": "Peak flash intensity the storm weather state emits."
+    },
+    "soil_grain_strength": {
+      "type": "number",
+      "value": 0.02,
+      "range": [
+        0,
+        0.2
+      ],
+      "notes": "Per-pixel mineral hash on the ground. The old 0.08 speckled the dirt; the Root Sight dome colour is the smoother target."
+    },
+    "soil_mineral_strength": {
+      "type": "number",
+      "value": 0.05,
+      "range": [
+        0,
+        0.5
+      ],
+      "notes": "How much the per-tile mineral channel tints the ground."
+    },
+    "terrain_mesh_subdivisions": {
+      "type": "integer",
+      "value": 256,
+      "range": [
+        8,
+        256
+      ],
+      "notes": "Subdivision segments of the detailed inner terrain patch. At 180 m width, 256 gives ~0.70 m cells, enough to resolve the terrain field instead of flattening its divots and burying the seed."
+    },
+    "terrain_radius": {
+      "type": "number",
+      "value": 620,
+      "range": [
+        50,
+        800
+      ],
+      "notes": "World radius of the ground terrain mesh."
+    },
+    "terrain_amplitude_m": {
+      "type": "number",
+      "value": 6,
+      "range": [
+        0,
+        40
+      ],
+      "notes": "Peak procedural relief above the base surface, in metres. The shared terrain field reads the same value server-side."
+    },
+    "soil_depth_m": {
+      "type": "number",
+      "value": 1.6,
+      "range": [
+        0.1,
+        8
+      ],
+      "notes": "Depth of the topsoil layer below the surface; below it is subsoil, then bedrock."
+    },
+    "camera_pivot_height_m": {
+      "type": "number",
+      "value": 1.6,
+      "range": [
+        0,
+        3
+      ],
+      "notes": "Height of the orbit pivot above the player's feet. A pivot on the ground cannot look up: every angle that points above the horizon puts the eye underground, so the ground clamp pulls it back. Orbiting at head height lets the eye stand on the terrain and look at the sky."
+    },
+    "node_pick_tie_m": {
+      "type": "number",
+      "value": 0.02,
+      "range": [
+        0,
+        0.2
+      ],
+      "notes": "Two pick spheres the ray meets within this distance are the same point on screen, so the deeper node wins. A parent's sphere contains its child; without the tie rule a click on the child selected the parent."
+    },
+    "drop_pick_distance_m": {
+      "type": "number",
+      "value": 6,
+      "range": [
+        0.5,
+        40
+      ],
+      "notes": "How far the pointer may reach to pick up a world drop. Drops are small markers; without a reach limit a click on the horizon would collect one across the field."
+    },
+    "camera_ground_touch_m": {
+      "type": "number",
+      "value": 0.02,
+      "range": [
+        0,
+        0.5
+      ],
+      "notes": "How close the eye may get to the ground when Root Sight is closed. It may touch the dirt and look along it, never pass through: this is a contact epsilon, not a stand-off."
+    },
+    "player_gravity_mps2": {
+      "type": "number",
+      "value": 9.81,
+      "range": [
+        0,
+        30
+      ],
+      "notes": "Downward acceleration of the observer rig onto the terrain."
+    },
+    "player_spawn_height_m": {
+      "type": "number",
+      "value": 3.5,
+      "range": [
+        0,
+        20
+      ],
+      "notes": "Height the observer rig is dropped from when it spawns."
+    },
+    "webgpu_enabled": {
+      "type": "boolean",
+      "value": false,
+      "notes": "Enable the WebGPU plant overlay. Off by default because it draws to a second canvas with its own depth buffer, so plants cannot be occluded by terrain or dirt; the WebGL renderer shares the scene depth and sorts correctly."
+    },
+    "webgpu_max_plants": {
+      "type": "integer",
+      "value": 20000,
+      "range": [
+        1000,
+        65536
+      ],
+      "notes": "Maximum plants supported by WebGPU compute-driven renderer."
+    },
+    "webgpu_tier0_threshold": {
+      "type": "integer",
+      "value": 300,
+      "range": [
+        100,
+        500
+      ],
+      "notes": "Projected pixel size threshold for Tier 0 (full mesh)."
+    },
+    "webgpu_tier1_threshold": {
+      "type": "integer",
+      "value": 80,
+      "range": [
+        40,
+        150
+      ],
+      "notes": "Projected pixel size threshold for Tier 1 (mid mesh)."
+    },
+    "webgpu_tier2_threshold": {
+      "type": "integer",
+      "value": 12,
+      "range": [
+        6,
+        100
+      ],
+      "notes": "Projected pixel size threshold for Tier 2, the ellipsoid SDF impostor band (ADR-042: 12–80 px). Below it the same impostor covers the 2–12 px band; there is no billboard."
+    },
+    "webgpu_tier3_threshold": {
+      "type": "integer",
+      "value": 2,
+      "range": [
+        1,
+        8
+      ],
+      "notes": "Projected pixel size threshold for Tier 3 (single-view billboard)."
+    },
+    "webgpu_hysteresis_promote": {
+      "type": "number",
+      "value": 1.15,
+      "range": [
+        1,
+        1.5
+      ],
+      "notes": "Hysteresis multiplier for tier promotion."
+    },
+    "webgpu_hysteresis_demote": {
+      "type": "number",
+      "value": 0.85,
+      "range": [
+        0.5,
+        1
+      ],
+      "notes": "Hysteresis multiplier for tier demotion."
+    },
+    "webgpu_min_dwell_time": {
+      "type": "number",
+      "value": 0.5,
+      "range": [
+        0.1,
+        2
+      ],
+      "notes": "Minimum dwell time in seconds before tier change."
+    },
+    "webgpu_impostor_enabled": {
+      "type": "boolean",
+      "value": true,
+      "notes": "Draw the 12 px and below band as analytic ellipsoid impostors instead of merged mesh geometry. Nothing is baked and no atlas is sampled."
+    },
+    "webgpu_vram_budget_bytes": {
+      "type": "integer",
+      "value": 268435456,
+      "range": [
+        33554432,
+        1073741824
+      ],
+      "notes": "Total vertex and index bytes the WebGPU buffer pool may hold before it evicts."
+    },
+    "webgpu_vram_max_vertex_bytes": {
+      "type": "integer",
+      "value": 67108864,
+      "range": [
+        8388608,
+        536870912
+      ],
+      "notes": "Per-buffer vertex ceiling; a plant whose vertex buffer would exceed it is not uploaded."
+    },
+    "webgpu_vram_max_index_bytes": {
+      "type": "integer",
+      "value": 16777216,
+      "range": [
+        2097152,
+        268435456
+      ],
+      "notes": "Per-buffer index ceiling, same rule as the vertex ceiling."
+    },
+    "webgpu_texture_array_size": {
+      "type": "integer",
+      "value": 256,
+      "range": [
+        64,
+        1024
+      ],
+      "notes": "Edge length of each plant-variation texture array layer, in texels."
+    },
+    "webgpu_texture_array_layers": {
+      "type": "integer",
+      "value": 16,
+      "range": [
+        1,
+        64
+      ],
+      "notes": "Variation layers in the plant texture array; getVariationIndex must stay below this."
+    },
+    "node_pick_radius_scale": {
+      "type": "number",
+      "value": 1.15,
+      "range": [
+        1,
+        2
+      ],
+      "notes": "A click's pick sphere is this multiple of the part's own radius, so the part is grabbable rather than a point. The two floors beside it apply underneath this."
+    },
+    "own_node_pick_radius": {
+      "type": "number",
+      "value": 0.1,
+      "range": [
+        0.02,
+        0.5
+      ],
+      "notes": "Minimum world-space pick radius for your own plant's parts. Small enough to sit inside the part: a parent's sphere that swallowed its child's made a small child root unpickable, and the growth joint has to be chosen exactly."
+    },
+    "rival_node_pick_radius": {
+      "type": "number",
+      "value": 0.35,
+      "range": [
+        0.1,
+        2
+      ],
+      "notes": "Minimum world-space pick radius for another player's parts. Yours use a sphere that hugs the part, because the growth joint has to be chosen exactly; a rival is only looked at, and their seedling at play distance is a few pixels wide, so a press plainly on it must not fall through to the soil."
+    },
+    "underground_view_color": {
+      "type": "color",
+      "value": "#241D16",
+      "notes": "Backdrop and fog colour while the camera is below the surface with Root Sight open."
+    },
+    "growth_aim_ring_scale": {
+      "type": "number",
+      "value": 1.6,
+      "range": [
+        0.5,
+        4
+      ],
+      "notes": "Aim ring radius as a multiple of the emerging segment's own thickness, capped at the node's radius."
+    },
+    "growth_at_surface_tolerance_m": {
+      "type": "number",
+      "value": 0.18,
+      "range": [
+        0,
+        1
+      ],
+      "notes": "How far a part may stand above the ground under it and still be aimed off the soil rather than along its parent. Measured from that part's own ground, not from world Y."
+    },
+    "growth_aim_ring_min": {
+      "type": "number",
+      "value": 0.02,
+      "range": [
+        0.008,
+        0.5
+      ],
+      "notes": "Minimum aim ring radius in metres, so thin roots still show a usable ring."
+    },
+    "growth_aim_ring_thickness": {
+      "type": "number",
+      "value": 0.004,
+      "range": [
+        0.001,
+        0.02
+      ],
+      "notes": "Tube thickness of the aim ring in metres; kept in world units so small rings stay visible."
+    },
+    "growth_aim_grab_px": {
+      "type": "number",
+      "value": 34,
+      "range": [
+        12,
+        120
+      ],
+      "notes": "Screen radius around the part where a drag turns the aim arrow; elsewhere a drag orbits the camera."
+    },
+    "growth_aim_reach_min": {
+      "type": "number",
+      "value": 0.22,
+      "range": [
+        0.05,
+        1
+      ],
+      "notes": "Minimum aim arrow length in metres."
+    },
+    "growth_aim_tube_radius": {
+      "type": "number",
+      "value": 0.009,
+      "range": [
+        0.002,
+        0.05
+      ],
+      "notes": "Radius of the curved aim arrow shaft in metres."
+    },
+    "growth_aim_head_radius": {
+      "type": "number",
+      "value": 0.032,
+      "range": [
+        0.01,
+        0.15
+      ],
+      "notes": "Radius of the aim arrow head cone in metres."
+    },
+    "growth_aim_head_length": {
+      "type": "number",
+      "value": 0.095,
+      "range": [
+        0.02,
+        0.4
+      ],
+      "notes": "Length of the aim arrow head cone in metres."
+    },
+    "growth_aim_tip_radius": {
+      "type": "number",
+      "value": 0.014,
+      "range": [
+        0.004,
+        0.06
+      ],
+      "notes": "Radius of the bud dot at the aim arrow point, in metres."
+    },
+    "growth_aim_curve_bend": {
+      "type": "number",
+      "value": 0,
+      "range": [
+        0,
+        1
+      ],
+      "notes": "Sideways bend of the aim arrow, as a fraction of its length. 0 keeps the preview straight like the real segment."
+    },
+    "growth_aim_curve_wobble": {
+      "type": "number",
+      "value": 0,
+      "range": [
+        0,
+        0.5
+      ],
+      "notes": "Secondary wave of the aim arrow, as a fraction of its length. 0 keeps the preview straight like the real segment."
+    },
+    "growth_envelope_opacity": {
+      "type": "number",
+      "value": 0.14,
+      "range": [
+        0,
+        1
+      ],
+      "notes": "T60: fill opacity of the translucent sector showing a node type's allowed growth directions."
+    },
+    "growth_envelope_edge_opacity": {
+      "type": "number",
+      "value": 0.55,
+      "range": [
+        0,
+        1
+      ],
+      "notes": "T60: opacity of the two boundary rings on the growth envelope."
+    },
+    "growth_envelope_line_px": {
+      "type": "number",
+      "value": 2,
+      "range": [
+        1,
+        6
+      ],
+      "notes": "T60: boundary-ring weight, expressed against the eye-sized aim gauge so it reads at any zoom."
+    },
+    "growth_envelope_arc_segments": {
+      "type": "integer",
+      "value": 24,
+      "range": [
+        8,
+        64
+      ],
+      "notes": "T60: longitude segments in the growth envelope mesh; more is smoother, not larger."
+    },
+    "growth_envelope_radius_scale": {
+      "type": "number",
+      "value": 0.55,
+      "range": [
+        0.2,
+        1
+      ],
+      "notes": "T60: envelope radius as a fraction of the previewed segment length, so it sits inside the shoot being aimed."
+    },
+    "atmosphere_extinction_r": {
+      "type": "number",
+      "value": 0.00075,
+      "range": [
+        0,
+        0.02
+      ],
+      "notes": "AL-04: red extinction per metre at sea level. Art-directed for a hazy day, not Earth air."
+    },
+    "atmosphere_extinction_g": {
+      "type": "number",
+      "value": 0.0009,
+      "range": [
+        0,
+        0.02
+      ],
+      "notes": "AL-04: green extinction per metre at sea level."
+    },
+    "atmosphere_extinction_b": {
+      "type": "number",
+      "value": 0.0013,
+      "range": [
+        0,
+        0.02
+      ],
+      "notes": "AL-04: blue extinction per metre at sea level. Higher than red so distance cools."
+    },
+    "atmosphere_scale_height_m": {
+      "type": "number",
+      "value": 700,
+      "range": [
+        100,
+        20000
+      ],
+      "notes": "AL-04: height over which air density falls by 1/e, in metres."
+    },
+    "atmosphere_sun_phase_g": {
+      "type": "number",
+      "value": 0.72,
+      "range": [
+        0,
+        0.95
+      ],
+      "notes": "AL-04: Henyey-Greenstein anisotropy. Forward scattering picks out the sun and backlights silhouettes."
+    },
+    "atmosphere_in_scatter": {
+      "type": "number",
+      "value": 0.6,
+      "range": [
+        0,
+        4
+      ],
+      "notes": "AL-04: strength of sun in-scatter mixed into fogged surfaces and the sky."
+    },
+    "atmosphere_horizon_boost": {
+      "type": "number",
+      "value": 0.4,
+      "range": [
+        0,
+        2
+      ],
+      "notes": "AL-04: extra density at grazing view angles, so the horizon reads heavier than the zenith."
+    },
+    "gpu_band_min_ms": {
+      "type": "number",
+      "value": 10,
+      "range": [
+        1,
+        33
+      ],
+      "notes": "AL-03: frame cost below this restores detail. 10 ms at 60 Hz leaves rendering headroom."
+    },
+    "gpu_band_max_ms": {
+      "type": "number",
+      "value": 13.6,
+      "range": [
+        4,
+        50
+      ],
+      "notes": "AL-03: frame cost above this spends detail, resolution first, then draw distance, then tier."
+    },
+    "quality_hold_ms": {
+      "type": "integer",
+      "value": 600,
+      "range": [
+        100,
+        5000
+      ],
+      "notes": "AL-03: minimum time between quality decisions, so the controller cannot oscillate."
+    },
+    "quality_warmup_ms": {
+      "type": "integer",
+      "value": 4000,
+      "range": [
+        0,
+        30000
+      ],
+      "notes": "AL-03: cost is ignored for this long after the first sample, so shader compiles and uploads during load do not spend detail."
+    },
+    "quality_smoothing": {
+      "type": "number",
+      "value": 0.12,
+      "range": [
+        0.01,
+        1
+      ],
+      "notes": "AL-03: EMA weight for a new frame-cost sample. Lower is steadier, so one hitch cannot move a lever."
+    },
+    "draw_distance_floor": {
+      "type": "number",
+      "value": 0.5,
+      "range": [
+        0.1,
+        1
+      ],
+      "notes": "AL-03: lowest draw-distance scale. Detail is only removed down to this before the tier is lowered."
+    },
+    "size_classes": {
+      "type": "schema_array",
+      "schema": {
+        "id": "string",
+        "camera_max_distance_multiplier": "number",
+        "detailed_plant_budget_multiplier": "number",
+        "lod_size_bias": "number"
+      },
+      "value": [
+        {
+          "id": "normal",
+          "camera_max_distance_multiplier": 1,
+          "detailed_plant_budget_multiplier": 1,
+          "lod_size_bias": 1
+        },
+        {
+          "id": "large",
+          "camera_max_distance_multiplier": 2,
+          "detailed_plant_budget_multiplier": 2,
+          "lod_size_bias": 1.5
+        },
+        {
+          "id": "giant",
+          "camera_max_distance_multiplier": 4,
+          "detailed_plant_budget_multiplier": 2.5,
+          "lod_size_bias": 2
+        }
+      ],
+      "notes": "ADR-027: organism size class is presentation. A giant is framed from further away and may hold more detailed plants, because LOD assigns tiers by projected pixel size."
+    },
+    "fog_horizon_mist_scale": {
+      "type": "number",
+      "value": 0.62,
+      "range": [
+        0.1,
+        1
+      ],
+      "unit": "ratio",
+      "notes": "Fog distance multiplier when the sun is on the horizon: low sun thickens the air, so dawn and dusk carry mist instead of looking like a neutral bright hour."
+    },
+    "exposure_day": {
+      "type": "number",
+      "value": 1,
+      "range": [
+        0.5,
+        1.5
+      ],
+      "unit": "multiplier",
+      "notes": "Renderer exposure with the sun high. Applied through the renderer's LinearToneMapping, which is enabled for exactly this reason: with no tone mapping three ignores exposure, so the grade would be a knob with no effect. At 1.0 the output is unchanged."
+    },
+    "exposure_horizon": {
+      "type": "number",
+      "value": 1.07,
+      "range": [
+        0.5,
+        1.6
+      ],
+      "unit": "multiplier",
+      "notes": "Renderer exposure when the sun is on the horizon: a slight lift for golden hour."
+    },
+    "exposure_night": {
+      "type": "number",
+      "value": 1,
+      "range": [
+        0.4,
+        1.4
+      ],
+      "unit": "multiplier",
+      "notes": "Renderer exposure at night. 0.92 crushed the night so hard that the young-plant framing - 3 m away, 30 degrees down - was a frame of unlit soil and read as a black screen; the cup is now only a tint, not a blackout."
+    },
+    "camera_young_max_distance": {
+      "type": "number",
+      "value": 4,
+      "range": [
+        1,
+        20
+      ],
+      "notes": "A fitted plant closer than this (a seed or a sprout) is framed from the young-plant elevation: at 1.5 m a 15-degree eye sits 0.4 m up and the soil fills the frame."
+    },
+    "camera_young_elevation": {
+      "type": "number",
+      "value": 0.55,
+      "range": [
+        0.1,
+        1.5
+      ],
+      "notes": "Vertical part of the framing direction for a young plant, before normalisation (mature plants use the shallow side view). 0.55 is roughly 30 degrees above the target."
+    },
+    "camera_recenter_elevation": {
+      "type": "number",
+      "value": 0.27,
+      "range": [
+        0,
+        0.95
+      ],
+      "notes": "Vertical part of the direction Space (and a double-click on empty ground) returns the camera to, before normalisation, while keeping the player's azimuth. 0.27 is roughly 15 degrees above the target. It resets a pitch the player panned to; it never spins the view."
+    }
+  }
+}

@@ -1,0 +1,597 @@
+{
+  "_meta": {
+    "system": "resources",
+    "version": "0.1.0",
+    "schema": "extended-1",
+    "owner_task": "T00A",
+    "status": "draft",
+    "notes": "World resource model"
+  },
+  "values": {
+    "tile_size": {
+      "type": "number",
+      "value": 5,
+      "range": [
+        0.5,
+        10
+      ],
+      "notes": "World units per tile. The soil is coarser than the ground on purpose: 5 m covers the whole 620 m play disc with the same cell count the old 1 m patch used for 256 m. A plant past the old patch edge used to read and deposit into the boundary tile (see docs/planet-scale.md); coverage is now the whole disc and detail near a plant is a later, finer layer."
+    },
+    "grid_width": {
+      "type": "integer",
+      "value": 248,
+      "range": [
+        16,
+        1024
+      ],
+      "notes": "Number of tiles along X. 248 x 5 m = 1240 m, the play disc's full width, centred on the world box."
+    },
+    "grid_height": {
+      "type": "integer",
+      "value": 248,
+      "range": [
+        16,
+        1024
+      ],
+      "notes": "Number of tiles along Z. 248 x 5 m = 1240 m, the play disc's full width, centred on the world box."
+    },
+    "tile_light_base": {
+      "type": "integer",
+      "value": 80,
+      "range": [
+        0,
+        500
+      ],
+      "notes": "Base light level from sun"
+    },
+    "day_night_curve": {
+      "type": "array",
+      "value": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0.02,
+        0.15,
+        0.45,
+        0.7,
+        0.9,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        0.9,
+        0.7,
+        0.45,
+        0.15,
+        0.02,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "notes": "Day/night multiplier curve, sampled at index = timeOfDay * 32. 0 = midnight, 8 (0.25) = sunrise, 16 (0.5) = noon, 24 (0.75) = sunset: the same phase as the renderer's sun arc. The previous curve peaked at sunrise and reached zero by mid-afternoon, so the sky stayed bright while tile light (and germination, and photosynthesis) read 0 for the rest of the day."
+    },
+    "tile_moisture_base": {
+      "type": "integer",
+      "value": 150,
+      "range": [
+        0,
+        500
+      ],
+      "notes": "Base moisture level"
+    },
+    "rain_gain_per_s": {
+      "type": "number",
+      "value": 1.5,
+      "range": [
+        0,
+        5
+      ],
+      "notes": "Moisture gain per second during rain"
+    },
+    "evaporation_per_s": {
+      "type": "number",
+      "value": 0.025,
+      "range": [
+        0,
+        1
+      ],
+      "notes": "Base moisture loss per second at reference temperature (20°C)"
+    },
+    "temperature_base": {
+      "type": "number",
+      "value": 20,
+      "range": [
+        -10,
+        40
+      ],
+      "notes": "Base air temperature at midnight (°C)"
+    },
+    "temperature_amplitude": {
+      "type": "number",
+      "value": 15,
+      "range": [
+        0,
+        30
+      ],
+      "notes": "Temperature swing from day/night cycle (°C)"
+    },
+    "temperature_sun_factor": {
+      "type": "number",
+      "value": 0.3,
+      "range": [
+        0,
+        1
+      ],
+      "notes": "Additional temperature increase from direct sun (0-1 of max sun intensity)"
+    },
+    "transpiration_factor": {
+      "type": "number",
+      "value": 0.05,
+      "range": [
+        0,
+        0.5
+      ],
+      "notes": "Leaf transpiration rate multiplier (moisture loss per leaf per second at reference temp)"
+    },
+    "photosynthesis_temp_optimum": {
+      "type": "number",
+      "value": 25,
+      "range": [
+        10,
+        40
+      ],
+      "notes": "Optimal temperature for photosynthesis (°C)"
+    },
+    "photosynthesis_temp_range": {
+      "type": "number",
+      "value": 15,
+      "range": [
+        5,
+        30
+      ],
+      "notes": "Temperature range around optimum where photosynthesis is >50% (±°C)"
+    },
+    "tile_minerals_base": {
+      "type": "integer",
+      "value": 30,
+      "range": [
+        0,
+        500
+      ],
+      "notes": "Base mineral level"
+    },
+    "absorption_per_s": {
+      "type": "number",
+      "value": 2.4,
+      "range": [
+        0,
+        5
+      ],
+      "notes": "Minerals/moisture absorbed by roots per second, per unit of node draw. Multiplied by the root node's resource_draw_water / resource_draw_minerals."
+    },
+    "absorption_radius": {
+      "type": "number",
+      "value": 2,
+      "range": [
+        1,
+        50
+      ],
+      "notes": "Radius in tiles for root absorption"
+    },
+    "dead_root_deposit": {
+      "type": "number",
+      "value": 5,
+      "range": [
+        0,
+        50
+      ],
+      "notes": "Minerals deposited per dead root node"
+    },
+    "dead_plant_deposit": {
+      "type": "number",
+      "value": 20,
+      "range": [
+        0,
+        50
+      ],
+      "notes": "Minerals deposited per dead plant"
+    },
+    "dung_deposit": {
+      "type": "number",
+      "value": 15,
+      "range": [
+        0,
+        50
+      ],
+      "notes": "Minerals deposited by dung"
+    },
+    "fertilizer_deposit": {
+      "type": "number",
+      "value": 25,
+      "range": [
+        0,
+        50
+      ],
+      "notes": "Minerals deposited by fertilizer"
+    },
+    "photosynthesis_rate": {
+      "type": "number",
+      "value": 1,
+      "range": [
+        0,
+        10
+      ],
+      "notes": "Global multiplier on photosynthetic energy output. Structural biomass does NOT come from photosynthesis; only node growth creates biomass."
+    },
+    "photosynthesis_energy_per_second": {
+      "type": "number",
+      "value": 2,
+      "range": [
+        0.1,
+        100
+      ],
+      "notes": "Base energy per photosynthetic organ per second at full light, full hydration and optimum temperature, before the organ's photosynthesis stat modifier"
+    },
+    "photosynthesis_water_per_energy": {
+      "type": "number",
+      "value": 0.03,
+      "range": [
+        0,
+        1
+      ],
+      "notes": "Stored water spent per unit of energy fixed by photosynthesis (transpirational cost of carbon gain)"
+    },
+    "photosynthesis_mineral_per_energy": {
+      "type": "number",
+      "value": 0.006,
+      "range": [
+        0,
+        1
+      ],
+      "notes": "Stored minerals spent per unit of energy fixed by photosynthesis (enzyme cofactors such as magnesium in chlorophyll)"
+    },
+    "water_status_full_fraction": {
+      "type": "number",
+      "value": 0.12,
+      "range": [
+        0.05,
+        1
+      ],
+      "notes": "Fraction of water capacity at which the plant counts as fully hydrated for photosynthesis. Below this, carbon gain falls away."
+    },
+    "mineral_status_full_fraction": {
+      "type": "number",
+      "value": 0.12,
+      "range": [
+        0.05,
+        1
+      ],
+      "notes": "Fraction of mineral capacity at which the plant counts as fully supplied for photosynthesis"
+    },
+    "night_transpiration_multiplier": {
+      "type": "number",
+      "value": 0.15,
+      "range": [
+        0,
+        1
+      ],
+      "notes": "Fraction of daytime water loss that continues at night. Stomata close in darkness but rarely fully; measured night transpiration is often 10-30% of daytime."
+    },
+    "light_factor_curve": {
+      "type": "array",
+      "value": [
+        [
+          0,
+          0
+        ],
+        [
+          0.25,
+          0.1
+        ],
+        [
+          0.5,
+          0.4
+        ],
+        [
+          0.75,
+          0.8
+        ],
+        [
+          1,
+          1
+        ]
+      ],
+      "notes": "Piecewise-linear light factor curve"
+    },
+    "moisture_factor_curve": {
+      "type": "array",
+      "value": [
+        [
+          0,
+          0
+        ],
+        [
+          0.2,
+          0.3
+        ],
+        [
+          0.5,
+          0.8
+        ],
+        [
+          0.8,
+          0.95
+        ],
+        [
+          1,
+          1
+        ]
+      ],
+      "notes": "Piecewise-linear moisture factor curve"
+    },
+    "mineral_factor_curve": {
+      "type": "array",
+      "value": [
+        [
+          0,
+          0
+        ],
+        [
+          0.2,
+          0.3
+        ],
+        [
+          0.5,
+          0.8
+        ],
+        [
+          0.8,
+          0.95
+        ],
+        [
+          1,
+          1
+        ]
+      ],
+      "notes": "Piecewise-linear mineral factor curve"
+    },
+    "light_dirty_threshold": {
+      "type": "number",
+      "value": 0.05,
+      "range": [
+        0,
+        1
+      ],
+      "notes": "Light change below this is not worth a RESOURCE_UPDATE."
+    },
+    "resource_dirty_threshold": {
+      "type": "number",
+      "value": 0.1,
+      "range": [
+        0,
+        1
+      ],
+      "notes": "Moisture or mineral change below this is not worth a RESOURCE_UPDATE."
+    },
+    "soil_step_interval_s": {
+      "type": "number",
+      "value": 0.25,
+      "range": [
+        0.05,
+        2
+      ],
+      "notes": "Wall-clock seconds between whole-grid soil passes (moisture, minerals, diffusion). Was a literal 0.25 in resourceWorld.ts (E26): at 20 Hz it runs the grid four times a second, which is fast enough that a walking root never reads a stale tile and slow enough that the passes are not a measurable share of the tick."
+    },
+    "diffusion_rate": {
+      "type": "number",
+      "value": 0.03,
+      "range": [
+        0,
+        0.1
+      ],
+      "notes": "Resource diffusion rate between tiles"
+    },
+    "max_absorption_per_tick": {
+      "type": "number",
+      "value": 1,
+      "range": [
+        0,
+        10
+      ],
+      "notes": "Maximum absorption per tick"
+    },
+    "groundwater_base": {
+      "type": "integer",
+      "value": 0,
+      "range": [
+        0,
+        10000
+      ],
+      "notes": "Initial water held in the deep soil cavity, in the same units as tile moisture. This is the water table roots reach below the surface layer."
+    },
+    "groundwater_capacity": {
+      "type": "integer",
+      "value": 400,
+      "range": [
+        0,
+        10000
+      ],
+      "notes": "Maximum water a soil cell can hold below the surface. Storm recharge fills this store; capillary rise returns it to the root zone."
+    },
+    "groundwater_recharge_fraction": {
+      "type": "number",
+      "value": 0.5,
+      "range": [
+        0,
+        1
+      ],
+      "notes": "Share of rainfall that reaches the deep store directly (macropores and preferential flow), on top of the runoff that exceeds surface infiltration. This is what makes a storm raise the water table in tens of seconds instead of hours, so the pooled water in a dug cavity is observable."
+    },
+    "groundwater_infiltration_fraction": {
+      "type": "number",
+      "value": 0.55,
+      "range": [
+        0,
+        1
+      ],
+      "notes": "Fraction of rain that exceeds the surface infiltration capacity and becomes deep recharge. Based on a soil-water bucket / Green-Ampt partition: wet soil accepts less rain and sends more to runoff and groundwater."
+    },
+    "groundwater_percolation_rate": {
+      "type": "number",
+      "value": 0.2,
+      "range": [
+        0,
+        1
+      ],
+      "notes": "Fraction per second of soil water above field capacity that drains into the groundwater store."
+    },
+    "groundwater_capillary_rise_per_s": {
+      "type": "number",
+      "value": 0.15,
+      "range": [
+        0,
+        10
+      ],
+      "notes": "Moisture units per second drawn upward from groundwater when the root zone is below field capacity."
+    },
+    "groundwater_root_uptake_fraction": {
+      "type": "number",
+      "value": 0.25,
+      "range": [
+        0,
+        1
+      ],
+      "notes": "Maximum share of a cell's accessible groundwater a deep root can draw per absorption step. Keeps a root system from draining an entire cavity in one tick."
+    },
+    "groundwater_root_reserve_fraction": {
+      "type": "number",
+      "value": 0.05,
+      "range": [
+        0,
+        0.9
+      ],
+      "notes": "Share of a full cavity that roots cannot draw down. The last of the water stays as a reserve for the soil and for future capillary rise."
+    },
+    "groundwater_flow_per_s": {
+      "type": "number",
+      "value": 0.35,
+      "range": [
+        0,
+        2
+      ],
+      "notes": "Fraction of the water-table head difference that flows downhill per second, from a cell to a lower neighbour. Water finds the low ground of the real terrain, so hollows pool and slopes drain instead of every tile rising together."
+    },
+    "groundwater_table_depth_m": {
+      "type": "number",
+      "value": 2.5,
+      "range": [
+        0.3,
+        20
+      ],
+      "notes": "Depth of an empty water table below the local surface. A full cavity raises the table to the surface, which is what pools visible water in low ground after a storm."
+    },
+    "groundwater_table_smoothing_m": {
+      "type": "number",
+      "value": 5,
+      "range": [
+        0,
+        50
+      ],
+      "notes": "Radius averaged to get the regional ground level the water table sits under. The table is a level, not a copy of the ground: without this it dips into every hollow and follows every dug tunnel down, so no hollow ever holds water. Larger values give broader, flatter bodies of water."
+    },
+    "canopy_shade_reduction": {
+      "type": "number",
+      "value": 0.1,
+      "range": [
+        0,
+        1
+      ],
+      "notes": "Light reduction per canopy node"
+    },
+    "max_light": {
+      "type": "integer",
+      "value": 500,
+      "range": [
+        100,
+        10000
+      ],
+      "notes": "Maximum light level (allows for magical/super-bright conditions)"
+    },
+    "max_moisture": {
+      "type": "integer",
+      "value": 500,
+      "range": [
+        100,
+        10000
+      ],
+      "notes": "Maximum moisture level (allows for flooded/super-saturated conditions)"
+    },
+    "fine_chunk_cells": {
+      "type": "integer",
+      "value": 5,
+      "range": [
+        2,
+        16
+      ],
+      "notes": "Fine tiles per side inside one coarse cell, near a plant. A chunk is one coarse cell (5 m), so 5 gives 1 m tiles; dormant ground stays on the coarse grid."
+    },
+    "fine_chunk_max": {
+      "type": "integer",
+      "value": 64,
+      "range": [
+        0,
+        1024
+      ],
+      "notes": "Most fine chunks awake at once. Past the cap the coarse grid still answers, so this is a budget, not a limit on plants."
+    },
+    "wear_decay_per_s": {
+      "type": "number",
+      "value": 0.004,
+      "range": [
+        0,
+        0.1
+      ],
+      "notes": "Wear lost per second by regrowth. A path that nobody crosses should fade, so this is deliberately slow but non-zero."
+    },
+    "wear_rain_decay_multiplier": {
+      "type": "number",
+      "value": 3,
+      "range": [
+        1,
+        20
+      ],
+      "notes": "Extra wear decay while it is raining. Wet ground closes a path faster than dry ground."
+    },
+    "wear_runoff_max": {
+      "type": "number",
+      "value": 0.6,
+      "range": [
+        0,
+        1
+      ],
+      "notes": "Share of a shower that a fully worn tile sheds instead of soaking up. This is the coupling between traffic and the water solver: the same rain soaks a verge and runs off a path."
+    },
+    "max_minerals": {
+      "type": "integer",
+      "value": 500,
+      "range": [
+        100,
+        10000
+      ],
+      "notes": "Maximum mineral level (allows for super-fertilized conditions)"
+    }
+  }
+}

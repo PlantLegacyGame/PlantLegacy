@@ -1,0 +1,35 @@
+{
+  "schema": "summer.world-definition.v1",
+  "definition_id": "plant_legacy",
+  "lifetime": "persistent",
+  "topology": "dedicated",
+  "client_entry_point": "res://client/main.tscn",
+  "capacity": { "max_players": 16 },
+  "components": [
+    {
+      "component_id": "match",
+      "profile": "headless_engine",
+      "runtime_descriptor": "runtime-manifest.json",
+      "entry_point": "authority/main.tscn",
+      "owns": ["match"]
+    }
+  ],
+  "source_graph": "source-domains.json",
+  "network_compositions": ["res://network/composition.tres"],
+  "services": { "required": [], "optional": [] },
+  "settlement": { "mode": "none" },
+  "persistence": {
+    "mode": "checkpoint",
+    "recovery_point_seconds": 60,
+    "snapshot_schemas": ["plant_legacy.grove.v2"],
+    "migration_ids": []
+  },
+  "lifecycle": {
+    "reconnect_seconds": 30,
+    "drain_seconds": 120,
+    "transfer": "disabled",
+    "completion_owner": "world"
+  },
+  "placement": { "region_policy": "nearest", "server_tier": "standard" },
+  "limits_profile": "default"
+}

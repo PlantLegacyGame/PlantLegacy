@@ -1,0 +1,268 @@
+{
+  "schema": "plant_legacy.grove.v2",
+  "saved_at_unix": 4102444800,
+  "grove_ticks": 321,
+  "next_plant_id": 4,
+  "plants": {
+    "p1": {
+      "owner_id": "respawn-owner",
+      "position": {
+        "x": 4,
+        "y": 0.576957046985626,
+        "z": 0
+      },
+      "height": 0.55,
+      "stage": 0,
+      "last_seen_unix": 4102444800,
+      "growth": {
+        "root_node_id": "seed",
+        "nodes": [
+          {
+            "id": "seed",
+            "type": "seed",
+            "parent": "",
+            "is_seed": false,
+            "x": 4,
+            "y": 0.576957046985626,
+            "z": 0,
+            "biomass": 1,
+            "progress": 1,
+            "seconds": 0,
+            "tick": 0
+          },
+          {
+            "id": "n_1",
+            "type": "radicle",
+            "parent": "seed",
+            "x": 4,
+            "y": -0.273042953014374,
+            "z": 0,
+            "biomass": 4.8,
+            "progress": 1,
+            "seconds": 8,
+            "tick": 0
+          },
+          {
+            "id": "n_2",
+            "type": "stem",
+            "parent": "seed",
+            "x": 4,
+            "y": 0.076957046985626,
+            "z": 0,
+            "biomass": 7.2,
+            "progress": 1,
+            "seconds": 10,
+            "tick": 0
+          },
+          {
+            "id": "n_3",
+            "type": "stem",
+            "parent": "n_2",
+            "x": 4,
+            "y": 0.426957046985626,
+            "z": 0,
+            "biomass": 7.2,
+            "progress": 1,
+            "seconds": 10,
+            "tick": 0
+          },
+          {
+            "id": "n_4",
+            "type": "stem",
+            "parent": "n_3",
+            "x": 4,
+            "y": 0.776957046985626,
+            "z": 0,
+            "biomass": 7.2,
+            "progress": 1,
+            "seconds": 10,
+            "tick": 0
+          },
+          {
+            "id": "n_5",
+            "type": "stem",
+            "parent": "n_4",
+            "x": 4,
+            "y": 1.126957046985626,
+            "z": 0,
+            "biomass": 7.2,
+            "progress": 1,
+            "seconds": 10,
+            "tick": 0
+          },
+          {
+            "id": "n_6",
+            "type": "cotyledon",
+            "parent": "seed",
+            "x": 4.07,
+            "y": 0.646957046985626,
+            "z": 0,
+            "biomass": 3.6,
+            "progress": 1,
+            "seconds": 6,
+            "tick": 0
+          },
+          {
+            "id": "n_7",
+            "type": "cotyledon",
+            "parent": "seed",
+            "x": 3.93,
+            "y": 0.646957046985626,
+            "z": 0,
+            "biomass": 3.6,
+            "progress": 1,
+            "seconds": 6,
+            "tick": 0
+          }
+        ],
+        "biomass": 41.8,
+        "energy": 4,
+        "water": 0,
+        "minerals": 0,
+        "cooldown": 0,
+        "seq": 8,
+        "next_id": 8
+      }
+    },
+    "p3": {
+      "owner_id": "other-owner",
+      "position": {
+        "x": -4,
+        "y": 0.4,
+        "z": 2
+      },
+      "height": 0.9,
+      "stage": 1,
+      "last_seen_unix": 4102444800,
+      "growth": {
+        "root_node_id": "seed",
+        "nodes": [
+          {
+            "id": "seed",
+            "type": "seed",
+            "parent": "",
+            "is_seed": false,
+            "x": -4,
+            "y": 0.4,
+            "z": 2,
+            "biomass": 1,
+            "progress": 1,
+            "seconds": 0,
+            "tick": 0
+          },
+          {
+            "id": "n_1",
+            "type": "radicle",
+            "parent": "seed",
+            "x": -4,
+            "y": -0.45,
+            "z": 2,
+            "biomass": 4.8,
+            "progress": 1,
+            "seconds": 8,
+            "tick": 0
+          },
+          {
+            "id": "n_2",
+            "type": "stem",
+            "parent": "seed",
+            "x": -4,
+            "y": -0.1,
+            "z": 2,
+            "biomass": 7.2,
+            "progress": 1,
+            "seconds": 10,
+            "tick": 0
+          },
+          {
+            "id": "n_3",
+            "type": "stem",
+            "parent": "n_2",
+            "x": -4,
+            "y": 0.25,
+            "z": 2,
+            "biomass": 7.2,
+            "progress": 1,
+            "seconds": 10,
+            "tick": 0
+          },
+          {
+            "id": "n_4",
+            "type": "stem",
+            "parent": "n_3",
+            "x": -4,
+            "y": 0.6,
+            "z": 2,
+            "biomass": 7.2,
+            "progress": 1,
+            "seconds": 10,
+            "tick": 0
+          },
+          {
+            "id": "n_5",
+            "type": "stem",
+            "parent": "n_4",
+            "x": -4,
+            "y": 0.95,
+            "z": 2,
+            "biomass": 7.2,
+            "progress": 1,
+            "seconds": 10,
+            "tick": 0
+          },
+          {
+            "id": "n_6",
+            "type": "stem",
+            "parent": "n_5",
+            "x": -4,
+            "y": 1.3,
+            "z": 2,
+            "biomass": 7.2,
+            "progress": 1,
+            "seconds": 10,
+            "tick": 0
+          },
+          {
+            "id": "n_7",
+            "type": "cotyledon",
+            "parent": "seed",
+            "x": -3.93,
+            "y": 0.47,
+            "z": 2,
+            "biomass": 3.6,
+            "progress": 1,
+            "seconds": 6,
+            "tick": 0
+          },
+          {
+            "id": "n_8",
+            "type": "cotyledon",
+            "parent": "seed",
+            "x": -4.07,
+            "y": 0.47,
+            "z": 2,
+            "biomass": 3.6,
+            "progress": 1,
+            "seconds": 6,
+            "tick": 0
+          }
+        ],
+        "biomass": 49,
+        "energy": 0,
+        "water": 0,
+        "minerals": 0,
+        "cooldown": 0,
+        "seq": 9,
+        "next_id": 9
+      }
+    }
+  },
+  "worldgen": {
+    "height_checksum": 4284980915,
+    "radius_m": 40,
+    "schema": "plant_legacy.world.v1",
+    "seed": 1337,
+    "signature": "grove-v1|seed-1337|radius-40|circular-false|cell-2.000|rim-0.0000|scatter-6072190|checksum-5.000|quant-256.0|soil-248x248-5.000-500-500-500-400|biome-0.220--0.220-0.240--0.120|broad-0.026000-1.1500-4-0.520-11.000|hills-0.085000-0.3800-3-0.480-47.000|detail-0.310000-0.0900-2-0.420-71.000",
+    "version": 1
+  }
+}

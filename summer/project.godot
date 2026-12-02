@@ -1,0 +1,45 @@
+; Engine configuration file.
+; It's best edited using the editor UI and not directly,
+; since the parameters that go here are not all obvious.
+;
+; Format:
+;   [section] ; section goes between []
+;   param=value ; assign values to parameters
+
+config_version=5
+
+[application]
+
+config/name="Plant Legacy"
+run/main_scene="res://client/main.tscn"
+config/features=PackedStringArray("4.7")
+run/main_scene.summer_client="res://client/main.tscn"
+run/main_scene.summer_authority="res://authority/main.tscn"
+
+[display]
+
+window/handheld/orientation=4
+
+[dotnet]
+
+project/assembly_name="Plant Legacy"
+
+[plant_legacy]
+
+tick_hz=20
+walk_speed=6.0
+max_speed=15.0
+arena_radius=40.0
+growth_step_hz=5.0
+plant_max_height=3.0
+plant_stages=4
+seed_height=0.15
+
+[rendering]
+
+renderer/rendering_method.mobile="gl_compatibility"
+textures/vram_compression/import_etc2_astc=true
+
+[summer]
+
+version="0.8.8"

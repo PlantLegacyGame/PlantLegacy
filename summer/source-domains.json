@@ -1,0 +1,42 @@
+{
+  "schema": "summer.source-domain-graph.v1",
+  "roots": [
+    {
+      "domain": "shared",
+      "paths": [
+        "project.godot",
+        "network",
+        "config",
+        "world.json",
+        "runtime-manifest.json"
+      ]
+    },
+    {
+      "domain": "client",
+      "paths": [
+        "client",
+        "dev"
+      ]
+    },
+    {
+      "domain": "authority_engine",
+      "paths": [
+        "authority"
+      ]
+    }
+  ],
+  "dependencies": [
+    {
+      "from": "client/main.gd",
+      "to": "dev/dev_probe.gd"
+    },
+    {
+      "from": "client/main.gd",
+      "to": "dev/grow_probe.gd"
+    },
+    {
+      "from": "client/main.gd",
+      "to": "dev/aim_probe.gd"
+    }
+  ]
+}

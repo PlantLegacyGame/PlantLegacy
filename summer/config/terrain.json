@@ -1,0 +1,341 @@
+{
+  "_meta": {
+    "system": "terrain",
+    "version": "1.0.0",
+    "schema": "extended-1",
+    "owner_task": "T25",
+    "status": "active",
+    "notes": "T25 terrain interaction: shared deterministic surface field, sparse soil chunks, root tunnels and voids, displacement, collapse and growth resistance."
+  },
+  "values": {
+    "seed": {
+      "type": "integer",
+      "value": 1337,
+      "range": [
+        0,
+        2147483647
+      ],
+      "notes": "World terrain seed. The same seed produces the same base surface on server and client; only edits are streamed."
+    },
+    "surface_amplitude_m": {
+      "type": "number",
+      "value": 26,
+      "range": [
+        0,
+        40
+      ],
+      "notes": "Peak relief above the base planet surface, in metres."
+    },
+    "surface_base_frequency": {
+      "type": "number",
+      "value": 0.02,
+      "range": [
+        0.001,
+        0.5
+      ],
+      "notes": "Base noise frequency in cycles per metre."
+    },
+    "surface_octaves": {
+      "type": "integer",
+      "value": 4,
+      "range": [
+        1,
+        6
+      ],
+      "notes": "Octaves of value noise. More octaves add finer clods."
+    },
+    "surface_lacunarity": {
+      "type": "number",
+      "value": 2,
+      "range": [
+        1.1,
+        4
+      ],
+      "notes": "Frequency multiplier per octave."
+    },
+    "surface_gain": {
+      "type": "number",
+      "value": 0.5,
+      "range": [
+        0,
+        1
+      ],
+      "notes": "Amplitude multiplier per octave."
+    },
+    "ridge_strength": {
+      "type": "number",
+      "value": 0.6,
+      "range": [
+        0,
+        1
+      ],
+      "notes": "0 = rolling hills, 1 = sharp crests."
+    },
+    "patch_radius_m": {
+      "type": "number",
+      "value": 620,
+      "range": [
+        50,
+        1200
+      ],
+      "notes": "Radius of the authored detailed ground. Relief fades to zero at the rim so it meets the smooth planet without a seam."
+    },
+    "rim_fade_fraction": {
+      "type": "number",
+      "value": 0.28,
+      "range": [
+        0.02,
+        0.9
+      ],
+      "notes": "Fraction of the patch radius over which relief fades out at the rim."
+    },
+    "cell_size_m": {
+      "type": "number",
+      "value": 0.5,
+      "range": [
+        0.25,
+        2
+      ],
+      "notes": "Editable soil cell size. Soil physics and tunnels run on this grid."
+    },
+    "chunk_cells": {
+      "type": "integer",
+      "value": 32,
+      "range": [
+        8,
+        64
+      ],
+      "notes": "Cells per terrain chunk edge. 32 x 0.5 m = a 16 m chunk."
+    },
+    "max_active_chunks": {
+      "type": "integer",
+      "value": 64,
+      "range": [
+        16,
+        256
+      ],
+      "notes": "Most chunks the server simulates or persists at once."
+    },
+    "max_depth_m": {
+      "type": "number",
+      "value": 12,
+      "range": [
+        1,
+        100
+      ],
+      "notes": "Deepest soil a root may reach. Below this is bedrock and no growth is allowed."
+    },
+    "surface_break_depth_m": {
+      "type": "number",
+      "value": 0.8,
+      "range": [
+        0.05,
+        5
+      ],
+      "notes": "A tunnel this close to the surface lowers the surface instead of leaving a buried void."
+    },
+    "max_edit_volume_m3": {
+      "type": "number",
+      "value": 4,
+      "range": [
+        0.01,
+        100
+      ],
+      "notes": "Largest soil volume one edit may remove."
+    },
+    "max_edits_per_tick": {
+      "type": "integer",
+      "value": 16,
+      "range": [
+        1,
+        64
+      ],
+      "notes": "Server-side budget on soil edits per tick."
+    },
+    "collapse_cadence_hz": {
+      "type": "number",
+      "value": 2,
+      "range": [
+        0.5,
+        8
+      ],
+      "notes": "How often unsupported cavities are checked for collapse."
+    },
+    "displacement_ring_cells": {
+      "type": "integer",
+      "value": 3,
+      "range": [
+        1,
+        8
+      ],
+      "notes": "Width of the displaced-soil ring around a tunnel, in cells."
+    },
+    "growth_resistance_min": {
+      "type": "number",
+      "value": 0.4,
+      "range": [
+        0.1,
+        1
+      ],
+      "notes": "Cheapest growth multiplier in loose, damp soil."
+    },
+    "growth_resistance_max": {
+      "type": "number",
+      "value": 2.5,
+      "range": [
+        1,
+        10
+      ],
+      "notes": "Most expensive growth multiplier in compacted, dry soil."
+    },
+    "runoff_fraction": {
+      "type": "number",
+      "value": 0.15,
+      "range": [
+        0,
+        1
+      ],
+      "notes": "Fraction of surface water that moves to a lower neighbouring cell per soil step."
+    },
+    "evaporation_per_s": {
+      "type": "number",
+      "value": 0.002,
+      "range": [
+        0,
+        0.1
+      ],
+      "notes": "Surface water lost per second when it is not raining."
+    },
+    "rain_absorption_per_s": {
+      "type": "number",
+      "value": 0.05,
+      "range": [
+        0,
+        1
+      ],
+      "notes": "Surface moisture gained per second during rain."
+    },
+    "river_enabled": {
+      "type": "boolean",
+      "value": true,
+      "notes": "Carve the shared terrain field into a river channel. The channel is part of the ground field, so server and client derive the same bed."
+    },
+    "river_center_z_m": {
+      "type": "number",
+      "value": 24,
+      "range": [
+        -500,
+        500
+      ],
+      "notes": "Middle of the corridor surveyed for drainage, in metres across the play area. The route inside the corridor comes from the terrain, not from this line."
+    },
+    "river_width_m": {
+      "type": "number",
+      "value": 12,
+      "range": [
+        1,
+        60
+      ],
+      "notes": "Full width of the carved channel at its banks, in metres."
+    },
+    "river_depth_m": {
+      "type": "number",
+      "value": 2.8,
+      "range": [
+        0.05,
+        8
+      ],
+      "notes": "How far the channel bed is cut below the surrounding ground at its deepest."
+    },
+    "river_path_cell_m": {
+      "type": "number",
+      "value": 2,
+      "range": [
+        0.5,
+        20
+      ],
+      "notes": "Grid step of the flow-accumulation survey that routes the river. Smaller finds finer valleys and costs more to build."
+    },
+    "river_bank_slope": {
+      "type": "number",
+      "value": 0.9,
+      "range": [
+        0,
+        4
+      ],
+      "notes": "How steeply the shoulders rise away from the water, as metres of rise per metre out. This is what turns the carve into a valley."
+    },
+    "river_bank_apron_m": {
+      "type": "number",
+      "value": 12,
+      "range": [
+        0,
+        60
+      ],
+      "notes": "How far the shoulder cut reaches either side of the channel before the untouched hillside takes over."
+    },
+    "river_water_depth_m": {
+      "type": "number",
+      "value": 0.9,
+      "range": [
+        0.02,
+        3
+      ],
+      "notes": "Depth of the stream flowing in the channel, measured from the bed up."
+    },
+    "river_length_m": {
+      "type": "number",
+      "value": 320,
+      "range": [
+        40,
+        1200
+      ],
+      "notes": "Length of the corridor surveyed for the river, in metres. The trunk of the drainage inside that corridor becomes the channel."
+    },
+    "river_flow_speed_mps": {
+      "type": "number",
+      "value": 2.4,
+      "range": [
+        0,
+        10
+      ],
+      "notes": "Downstream speed of the stream's ripples. Zero leaves the surface standing still."
+    },
+    "deep_region_centre_x_m": {
+      "type": "number",
+      "value": 21,
+      "range": [
+        -600,
+        600
+      ],
+      "notes": "D2: centre of the one authored deep crust region, in pole-local metres. The same ground T56's rock arch stands on (config/terrain_volume.json centre_x_m). Outside this circle the crust is max_depth_m; inside it, deep_region_depth_m."
+    },
+    "deep_region_centre_z_m": {
+      "type": "number",
+      "value": -11,
+      "range": [
+        -600,
+        600
+      ],
+      "notes": "D2: z of the authored deep crust region, matching T56's arch (config/terrain_volume.json centre_z_m)."
+    },
+    "deep_region_radius_m": {
+      "type": "number",
+      "value": 24,
+      "range": [
+        4,
+        120
+      ],
+      "notes": "D2: radius of the deep region. A root tunnel deeper than max_depth_m is refused outside it and accepted inside it."
+    },
+    "deep_region_depth_m": {
+      "type": "number",
+      "value": 64,
+      "range": [
+        12,
+        120
+      ],
+      "notes": "D2: how deep roots may go inside the authored region, metres below the edited surface. 64 gives the arch's ground a body of its own without a planet of pergola."
+    }
+  }
+}

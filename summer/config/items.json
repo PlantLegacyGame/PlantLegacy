@@ -1,0 +1,176 @@
+{
+  "_meta": {
+    "system": "items",
+    "version": "1.1.0",
+    "schema": "extended-1",
+    "owner_task": "T08A",
+    "status": "active",
+    "notes": "Item definitions per DESIGN.md Part 6.1. Every item declares use_kind: 'resources' means the server can use it and the numbers come from the category's effect keys below; 'unavailable' means it cannot be used yet, and use_reason says why the server refuses. Descriptions state the specific effect, so the panel never promises something the code does not do."
+  },
+  "values": {
+    "item_definitions": {
+      "type": "schema_array",
+      "schema": {
+        "id": "string",
+        "category": "string",
+        "name": "string",
+        "description": "string",
+        "use_kind": "string",
+        "use_reason": "string",
+        "stack_limit": "integer",
+        "tradeable": "boolean",
+        "mailable": "boolean",
+        "listable": "boolean",
+        "account_bound": "boolean"
+      },
+      "value": [
+        {
+          "id": "starter_fertilizer",
+          "category": "fertilizer",
+          "name": "Starter Fertilizer",
+          "description": "Worked into the soil under your crown, where it feeds the plant and enriches the dirt beneath it.",
+          "use_kind": "resources",
+          "use_reason": "",
+          "stack_limit": 99,
+          "tradeable": false,
+          "mailable": false,
+          "listable": false,
+          "account_bound": true
+        },
+        {
+          "id": "starter_dung",
+          "category": "dung",
+          "name": "Starter Dung",
+          "description": "Organic matter with water still in it. Feeds the plant and enriches the soil under its root.",
+          "use_kind": "resources",
+          "use_reason": "",
+          "stack_limit": 99,
+          "tradeable": false,
+          "mailable": false,
+          "listable": false,
+          "account_bound": true
+        },
+        {
+          "id": "gene_booster_basic",
+          "category": "booster",
+          "name": "Basic Gene Booster",
+          "description": "A tuned gene compound, held for the booster system. Timed boosters are not implemented yet.",
+          "use_kind": "unavailable",
+          "use_reason": "Timed boosters are not implemented yet",
+          "stack_limit": 10,
+          "tradeable": false,
+          "mailable": false,
+          "listable": false,
+          "account_bound": true
+        },
+        {
+          "id": "heirloom_seed_basic",
+          "category": "heirloom_seed",
+          "name": "Basic Heirloom Seed",
+          "description": "A blank vessel for a future life. The heirloom planting flow is not implemented yet.",
+          "use_kind": "unavailable",
+          "use_reason": "Heirloom planting is not implemented yet",
+          "stack_limit": 1,
+          "tradeable": true,
+          "mailable": true,
+          "listable": true,
+          "account_bound": false
+        },
+        {
+          "id": "offspring_seed_basic",
+          "category": "offspring_seed",
+          "name": "Offspring Seed",
+          "description": "A seed carrying mixed genetics from your plant. Planting from the pouch is not implemented yet.",
+          "use_kind": "unavailable",
+          "use_reason": "Planting from the pouch is not implemented yet",
+          "stack_limit": 1,
+          "tradeable": true,
+          "mailable": true,
+          "listable": true,
+          "account_bound": false
+        },
+        {
+          "id": "essence_growth",
+          "category": "essence",
+          "name": "Growth Essence",
+          "description": "Bottled growth energy, drunk straight from the pouch.",
+          "use_kind": "resources",
+          "use_reason": "",
+          "stack_limit": 10,
+          "tradeable": false,
+          "mailable": false,
+          "listable": false,
+          "account_bound": true
+        }
+      ],
+      "notes": "Starting item definitions. All account_bound items have tradeable/mailable/listable = false per RULE_23."
+    },
+    "starting_inventory": {
+      "type": "schema_array",
+      "schema": {
+        "item_id": "string",
+        "count": "integer"
+      },
+      "value": [
+        {
+          "item_id": "starter_fertilizer",
+          "count": 3
+        },
+        {
+          "item_id": "starter_dung",
+          "count": 2
+        },
+        {
+          "item_id": "essence_growth",
+          "count": 1
+        }
+      ],
+      "notes": "Items given to new players on first spawn."
+    },
+    "inventory_slots": {
+      "type": "integer",
+      "value": 10,
+      "range": [
+        5,
+        50
+      ],
+      "notes": "Number of inventory slots per player."
+    },
+    "fertilizer_minerals_gain": {
+      "type": "number",
+      "value": 50,
+      "range": [
+        1,
+        1000
+      ],
+      "notes": "Minerals added to the plant when a fertilizer item is used (clamped to capacity). This is the number a fertilizer's description quotes."
+    },
+    "dung_water_gain": {
+      "type": "number",
+      "value": 30,
+      "range": [
+        1,
+        1000
+      ],
+      "notes": "Water added to the plant when a dung item is used (clamped to capacity)."
+    },
+    "dung_minerals_gain": {
+      "type": "number",
+      "value": 20,
+      "range": [
+        1,
+        1000
+      ],
+      "notes": "Minerals added to the plant when a dung item is used (clamped to capacity)."
+    },
+    "essence_energy_gain": {
+      "type": "number",
+      "value": 500,
+      "range": [
+        1,
+        10000
+      ],
+      "notes": "Energy restored when an essence item is used (clamped to capacity). This is the number an essence's description quotes."
+    }
+  }
+}

@@ -1,0 +1,33 @@
+{
+  "schema": "summer.build.v2",
+  "gameId": "game_plant_legacy",
+  "executionMode": "hosted",
+  "targetPlatforms": ["ios", "android", "macos", "windows"],
+  "project": { "directory": "." },
+  "server": { "exportPreset": "Plant Legacy Authority" },
+  "runtime": {
+    "protocolVersion": "1.0.0",
+    "interfaces": {
+      "multiplayer": 6, "session": 3, "lobby": 3, "presence": 3,
+      "config": 3, "party": 1, "matchSearch": 1
+    },
+    "scenes": ["res://client/main.tscn"],
+    "worldDefinitions": ["world.json"],
+    "queues": [
+      {
+        "name": "plant_legacy",
+        "minPlayers": 1,
+        "maxPlayers": 16,
+        "worldDefinition": "plant_legacy",
+        "policy": "fifo",
+        "placement": "open_world_first",
+        "transport": "enet"
+      }
+    ],
+    "tickRate": 60,
+    "config": { "keys": {} },
+    "presence": { "tokens": {} },
+    "lobby": { "fields": {} },
+    "server": { "tier": "standard" }
+  }
+}

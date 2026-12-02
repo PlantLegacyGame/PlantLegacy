@@ -1,0 +1,68 @@
+{
+  "_meta": {
+    "system": "calamities",
+    "version": "0.1.0",
+    "schema": "extended-1",
+    "owner_task": "T20",
+    "status": "active",
+    "notes": "The season-end calamity. One placed event per rollover, with a threat level drawn from season_end_threats. The catalogue, forecasts and zones in docs/calamities.md are design; this file tunes the slice that exists."
+  },
+  "values": {
+    "season_end_threats": {
+      "type": "object",
+      "value": {
+        "minor": {
+          "weight": 45,
+          "radius_m": 140,
+          "damage": 6,
+          "impactor_diameter_m": 10,
+          "impact_speed_mps": 20000,
+          "impact_angle_deg": 45
+        },
+        "moderate": {
+          "weight": 33,
+          "radius_m": 95,
+          "damage": 18,
+          "impactor_diameter_m": 100,
+          "impact_speed_mps": 20000,
+          "impact_angle_deg": 45
+        },
+        "severe": {
+          "weight": 17,
+          "radius_m": 65,
+          "damage": 40,
+          "impactor_diameter_m": 300,
+          "impact_speed_mps": 20000,
+          "impact_angle_deg": 45
+        },
+        "catastrophic": {
+          "weight": 5,
+          "radius_m": 45,
+          "damage": 80,
+          "impactor_diameter_m": 1000,
+          "impact_speed_mps": 20000,
+          "impact_angle_deg": 45
+        }
+      },
+      "description": "Threat levels a season-end calamity can roll: its share of the roll, its damage footprint in metres, and the biomass it takes at the centre. Damage falls off linearly to the rim, so a plant at the edge is grazed and one at the centre may lose a part. `radius_m` is the threat's damage footprint, not a crater: when the same class lands as an impact, the `impactor_*` fields are what size the crater (craterShape, by way of craterForThreat), so this one table is the source of both. At the 100 km body the catastrophic class's 1 km impactor is past what the crater-scaling law can answer, and the function reports that instead of inventing a number - docs/design/diggable-planet.md §6."
+    },
+    "season_end_min_exposure": {
+      "type": "number",
+      "value": 0.12,
+      "range": [
+        0,
+        1
+      ],
+      "description": "Exposure below this share of the zone is not billed. A plant the calamity barely grazed keeps the biomass; without a floor every storm on the horizon scratched every plant in the world."
+    },
+    "season_end_max_biomass_share": {
+      "type": "number",
+      "value": 0.5,
+      "range": [
+        0.05,
+        1
+      ],
+      "description": "Ceiling on a single calamity's bite, as a share of the plant's own biomass. The season-end calamity is meant to be survived and carried into the next season (ADR-078), so even the worst roll takes half and the plant has to regrow the rest."
+    }
+  }
+}

@@ -1,0 +1,4 @@
+[gd_resource type="SummerNetworkSchema" format=3]
+
+[resource]
+schema_id = &"plant_legacy.player.v1"

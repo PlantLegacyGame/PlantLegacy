@@ -1,0 +1,153 @@
+[gd_resource type="SummerNetworkComposition" format=3 uid="uid://bu8v56r73hcwt"]
+
+[sub_resource type="SummerNetworkField" id="CommandBytes"]
+field_name = &"b"
+type = 20
+
+[sub_resource type="SummerNetworkSchema" id="CommandSchema"]
+schema_id = &"plant_legacy.cmd.v1"
+state_fields = Array[SummerNetworkField]([SubResource("CommandBytes")])
+
+[sub_resource type="SummerNetworkField" id="ResultBytes"]
+field_name = &"b"
+type = 20
+
+[sub_resource type="SummerNetworkSchema" id="ResultSchema"]
+schema_id = &"plant_legacy.cmd.result.v1"
+state_fields = Array[SummerNetworkField]([SubResource("ResultBytes")])
+
+[sub_resource type="SummerNetworkOccurrenceStream" id="Commands"]
+command_tick_dispatch = true
+result_schema = SubResource("ResultSchema")
+stream_id = &"plant_legacy.cmd"
+command_scope = 2
+payload_schema = SubResource("CommandSchema")
+command_timeout_msec = 8000
+
+[sub_resource type="SummerWorldAudience" id="Everyone"]
+max_expansion = 16
+
+[sub_resource type="SummerNetworkField" id="MotionEntity"]
+field_name = &"entity"
+
+[sub_resource type="SummerNetworkField" id="MotionPosition"]
+field_name = &"position"
+type = 9
+
+[sub_resource type="SummerNetworkField" id="MotionYaw"]
+field_name = &"yaw"
+type = 2
+
+[sub_resource type="SummerNetworkSchema" id="MotionSchema"]
+schema_id = &"plant_legacy.motion.v1"
+state_fields = Array[SummerNetworkField]([SubResource("MotionEntity"), SubResource("MotionPosition"), SubResource("MotionYaw")])
+
+[sub_resource type="SummerNetworkStateStream" id="Motion"]
+writer_policy = 1
+skip_writer_echo = true
+stream_id = &"plant_legacy.motion"
+state_schema = SubResource("MotionSchema")
+audience_policy = SubResource("Everyone")
+max_keys = 16
+max_state_bytes = 1024
+max_total_bytes = 16384
+max_audience_count = 16
+
+[sub_resource type="SummerNetworkField" id="PlantPosition"]
+field_name = &"position"
+type = 9
+
+[sub_resource type="SummerNetworkField" id="PlantNumber"]
+field_name = &"plant"
+
+[sub_resource type="SummerNetworkField" id="PlantHeight"]
+field_name = &"height"
+type = 2
+
+[sub_resource type="SummerNetworkField" id="PlantStage"]
+field_name = &"stage"
+
+[sub_resource type="SummerNetworkField" id="PlantSeedScale"]
+field_name = &"seed_scale"
+type = 2
+
+[sub_resource type="SummerNetworkSchema" id="PlantSchema"]
+schema_id = &"plant_legacy.plant.v1"
+state_fields = Array[SummerNetworkField]([SubResource("PlantNumber"), SubResource("PlantPosition"), SubResource("PlantHeight"), SubResource("PlantStage"), SubResource("PlantSeedScale")])
+
+[sub_resource type="SummerNetworkStateStream" id="Plant"]
+stream_id = &"plant_legacy.plant"
+state_schema = SubResource("PlantSchema")
+audience_policy = SubResource("Everyone")
+max_keys = 32
+max_state_bytes = 1024
+max_total_bytes = 32768
+max_audience_count = 16
+
+[sub_resource type="SummerNetworkField" id="GraphPlant"]
+field_name = &"plant"
+
+[sub_resource type="SummerNetworkField" id="GraphBytes"]
+field_name = &"b"
+type = 20
+
+[sub_resource type="SummerNetworkSchema" id="GraphSchema"]
+schema_id = &"plant_legacy.graph.v1"
+state_fields = Array[SummerNetworkField]([SubResource("GraphPlant"), SubResource("GraphBytes")])
+
+[sub_resource type="SummerNetworkStateStream" id="Graph"]
+stream_id = &"plant_legacy.graph"
+state_schema = SubResource("GraphSchema")
+audience_policy = SubResource("Everyone")
+max_keys = 32
+# 2,000 nodes need 36,007 bytes; keep the configured payload inside one SNL1
+# frame with room for the schema fields, while 32 keys still fit the budget.
+max_state_bytes = 49152
+max_total_bytes = 1572864
+max_audience_count = 16
+max_packed_array_entries = 65536
+
+[sub_resource type="SummerNetworkField" id="ProgressPlant"]
+field_name = &"plant"
+
+[sub_resource type="SummerNetworkField" id="ProgressBytes"]
+field_name = &"b"
+type = 20
+
+[sub_resource type="SummerNetworkSchema" id="ProgressSchema"]
+schema_id = &"plant_legacy.progress.v1"
+state_fields = Array[SummerNetworkField]([SubResource("ProgressPlant"), SubResource("ProgressBytes")])
+
+[sub_resource type="SummerNetworkStateStream" id="Progress"]
+stream_id = &"plant_legacy.progress"
+state_schema = SubResource("ProgressSchema")
+audience_policy = SubResource("Everyone")
+max_keys = 32
+max_state_bytes = 4096
+max_total_bytes = 131072
+max_audience_count = 16
+max_packed_array_entries = 4096
+
+[sub_resource type="SummerNetworkField" id="GardenBytes"]
+field_name = &"b"
+type = 20
+
+[sub_resource type="SummerNetworkSchema" id="GardenSchema"]
+schema_id = &"plant_legacy.garden.v1"
+state_fields = Array[SummerNetworkField]([SubResource("GardenBytes")])
+
+[sub_resource type="SummerTargetSessionAudience" id="OnlyOwner"]
+max_expansion = 1
+
+[sub_resource type="SummerNetworkStateStream" id="Garden"]
+stream_id = &"plant_legacy.garden"
+state_schema = SubResource("GardenSchema")
+audience_policy = SubResource("OnlyOwner")
+max_keys = 16
+max_state_bytes = 1024
+max_total_bytes = 16384
+max_audience_count = 1
+
+[resource]
+state_streams = Array[SummerNetworkStateStream]([SubResource("Motion"), SubResource("Plant"), SubResource("Graph"), SubResource("Progress"), SubResource("Garden")])
+occurrence_streams = Array[SummerNetworkOccurrenceStream]([SubResource("Commands")])
