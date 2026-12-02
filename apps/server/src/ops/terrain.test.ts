@@ -55,13 +55,13 @@ describe('server terrain service', () => {
     const x = 4;
     const z = 6;
     const before = terrain.heightAt(x, z);
-    const edit = terrain.recordRootTunnel('plant-1', x, before - 0.2, z, 0.2, 1.2, 7);
+    const edit = terrain.recordRootTunnel('plant-1', x, -0.2, z, 0.2, 1.2, 7);
     assert.ok(edit);
     assert.equal(edit?.kind, 'root_tunnel');
     assert.ok((edit?.volumeM3 ?? 0) > 0);
     assert.ok(terrain.heightAt(x, z) < before, 'shallow tunnel did not sink the surface');
     assert.equal(terrain.getVoids().length, 1);
-    assert.ok(terrain.growthResistanceAt(x, before - 0.2, z) >= OPTIONS.growthResistanceMin);
+    assert.ok(terrain.growthResistanceAt(x, -0.2, z) >= OPTIONS.growthResistanceMin);
   });
 
   it('leaves the surface alone for a deep tunnel but still records the volume', () => {
@@ -69,7 +69,7 @@ describe('server terrain service', () => {
     const x = -20;
     const z = 9;
     const before = terrain.heightAt(x, z);
-    const edit = terrain.recordRootTunnel('plant-2', x, before - 5, z, 0.15, 1, 1);
+    const edit = terrain.recordRootTunnel('plant-2', x, -5, z, 0.15, 1, 1);
     assert.ok(edit);
     assert.equal(terrain.heightAt(x, z), before);
     assert.equal(terrain.getVoids().length, 1);
@@ -81,28 +81,23 @@ describe('server terrain service', () => {
     // Far enough out that the authored circle does not reach it.
     const x = -30;
     const z = 0;
-    const surface = terrain.heightAt(x, z);
     assert.equal(terrain.maxDepthAt(x, z), OPTIONS.maxDepthM);
-    assert.equal(terrain.recordRootTunnel('plant-8', x, surface - 40, z, 0.2, 1, 1), null);
+    assert.equal(terrain.recordRootTunnel('plant-8', x, -40, z, 0.2, 1, 1), null);
     // The last metre of the crust is still soil.
-    assert.ok(terrain.recordRootTunnel('plant-8', x, surface - 11, z, 0.2, 1, 1));
+    assert.ok(terrain.recordRootTunnel('plant-8', x, -11, z, 0.2, 1, 1));
   });
 
   it('allows a 40 m tunnel inside the one authored 64 m region (D2)', () => {
     const terrain = deepService();
     const { centreX, centreZ } = DEEP_REGION;
-    const surface = terrain.heightAt(centreX, centreZ);
     assert.equal(terrain.maxDepthAt(centreX, centreZ), DEEP_REGION.depthM);
-    const edit = terrain.recordRootTunnel('plant-9', centreX, surface - 40, centreZ, 0.2, 1, 1);
+    const edit = terrain.recordRootTunnel('plant-9', centreX, -40, centreZ, 0.2, 1, 1);
     assert.ok(edit, 'a 40 m tunnel should be allowed inside the region');
-    assert.ok(Math.abs((edit?.y ?? 0) - (surface - 40)) < 1e-6);
+    assert.equal(edit?.y, -40);
     assert.equal(terrain.getVoids().length, 1);
-    assert.ok(Math.abs((terrain.getVoids()[0]?.y ?? 0) - (surface - 40)) < 1e-6);
+    assert.equal(terrain.getVoids()[0]?.y, -40);
     // Still no deeper than the region or the law allows.
-    assert.equal(
-      terrain.recordRootTunnel('plant-9', centreX, surface - 65, centreZ, 0.2, 1, 1),
-      null,
-    );
+    assert.equal(terrain.recordRootTunnel('plant-9', centreX, -65, centreZ, 0.2, 1, 1), null);
   });
 
   it('carves a rolled crater into the stored cells and keeps it in a snapshot (D2)', () => {
@@ -137,7 +132,7 @@ describe('server terrain service', () => {
       Math.abs(dropped - OPTIONS.maxDepthM) < 1e-6,
       `dropped ${dropped}, expected the ${OPTIONS.maxDepthM} m floor`,
     );
-    assert.ok(Math.abs((edit?.y ?? 0) - (surface - OPTIONS.maxDepthM)) < 1e-6);
+    assert.ok(Math.abs((edit?.y ?? 0) + OPTIONS.maxDepthM) < 1e-6);
     assert.equal(terrain.heightAt(600, 0), farBefore, 'ground outside the rim moved');
     assert.ok((terrain.getChunk(0, 0, false)?.revision ?? 0) > 1, 'the chunk was marked revised');
 
@@ -235,27 +230,40 @@ describe('server terrain service', () => {
   it('answers whether a root fits, by the same floor as the edit (D2)', () => {
     const terrain = deepService();
     const { centreX, centreZ } = DEEP_REGION;
-    const surface = terrain.heightAt(centreX, centreZ);
-    assert.equal(terrain.rootFitsAt(centreX, surface - 40, centreZ), true);
-    assert.equal(terrain.rootFitsAt(centreX, surface - 65, centreZ), false);
-    assert.equal(terrain.rootFitsAt(-30, terrain.heightAt(-30, 0) - 40, 0), false);
+    assert.equal(terrain.rootFitsAt(centreX, -40, centreZ), true);
+    assert.equal(terrain.rootFitsAt(centreX, -65, centreZ), false);
+    assert.equal(terrain.rootFitsAt(-30, -40, 0), false);
     assert.equal(
-      terrain.rootFitsAt(1, terrain.heightAt(1, 1) + 2, 1),
+      terrain.rootFitsAt(1, 2, 1),
       true,
       'a point above the ground is a shoot, not soil',
     );
+  });
+
+  it('reads plant-space y, so ordinary relief does not reject a shallow root', () => {
+    // A hill higher than the 12 m crust: the old absolute-height subtraction
+    // made a seed at y = 0 look 20 m deep here and refused every root.
+    const terrain = new TerrainService({ ...DEFAULT_TERRAIN_FIELD, amplitudeM: 20 }, OPTIONS);
+    const x = 0;
+    const z = 0;
+    const before = terrain.heightAt(x, z);
+    assert.ok(before > OPTIONS.maxDepthM);
+    assert.equal(terrain.rootFitsAt(x, -0.5, z), true);
+    assert.equal(terrain.rootFitsAt(x, -13, z), false);
+    const edit = terrain.recordRootTunnel('plant-relief', x, -0.2, z, 0.2, 1, 1);
+    assert.ok(edit, 'a shallow root under ordinary relief is a tunnel');
+    assert.ok(terrain.heightAt(x, z) < before, 'the shallow tunnel did not sink the surface');
   });
 
   it('ends the deep region at its radius', () => {
     const terrain = deepService();
     const outside = DEEP_REGION.radiusM + 1;
     assert.equal(terrain.maxDepthAt(DEEP_REGION.centreX + outside, DEEP_REGION.centreZ), 12);
-    const surface = terrain.heightAt(DEEP_REGION.centreX + outside, DEEP_REGION.centreZ);
     assert.equal(
       terrain.recordRootTunnel(
         'plant-10',
         DEEP_REGION.centreX + outside,
-        surface - 40,
+        -40,
         DEEP_REGION.centreZ,
         0.2,
         1,
@@ -267,7 +275,7 @@ describe('server terrain service', () => {
 
   it('caps a single edit at max_edit_volume_m3', () => {
     const terrain = service();
-    const edit = terrain.recordRootTunnel('plant-3', 0, terrain.heightAt(0, 0) - 2, 0, 5, 100, 1);
+    const edit = terrain.recordRootTunnel('plant-3', 0, -2, 0, 5, 100, 1);
     assert.ok(edit);
     assert.ok((edit?.volumeM3 ?? 0) <= OPTIONS.maxEditVolumeM3 + 1e-9);
   });
@@ -276,8 +284,7 @@ describe('server terrain service', () => {
     const terrain = service();
     const x = 10;
     const z = 10;
-    const surface = terrain.heightAt(x, z);
-    terrain.recordRootTunnel('plant-4', x, surface - 3, z, 0.3, 1, 1);
+    terrain.recordRootTunnel('plant-4', x, -3, z, 0.3, 1, 1);
     assert.equal(terrain.getVoids().length, 1);
     const startSurface = terrain.heightAt(x, z);
     // Two minutes of simulation at 2 Hz is plenty for a loose cavity.
@@ -289,10 +296,9 @@ describe('server terrain service', () => {
 
   it('reports higher resistance in compact, deep, dry soil', () => {
     const terrain = service();
-    const surface = terrain.heightAt(2, 2);
-    const shallow = terrain.growthResistanceAt(2, surface - 0.2, 2);
-    terrain.recordRootTunnel('plant-5', 2, surface - 0.2, 2, 0.2, 1, 1);
-    const compact = terrain.growthResistanceAt(2, surface - 0.2, 2);
+    const shallow = terrain.growthResistanceAt(2, -0.2, 2);
+    terrain.recordRootTunnel('plant-5', 2, -0.2, 2, 0.2, 1, 1);
+    const compact = terrain.growthResistanceAt(2, -0.2, 2);
     assert.ok(compact >= shallow);
     assert.ok(compact <= OPTIONS.growthResistanceMax);
   });
@@ -301,8 +307,7 @@ describe('server terrain service', () => {
     const terrain = service();
     const x = 6;
     const z = -3;
-    const surface = terrain.heightAt(x, z);
-    terrain.recordRootTunnel('plant-6', x, surface - 1, z, 0.25, 1, 3);
+    terrain.recordRootTunnel('plant-6', x, -1, z, 0.25, 1, 3);
     const region = terrain.getRegion(x, z, 8);
     assert.ok(region.cols > 0 && region.rows > 0);
     assert.equal(region.heights.length, region.cols * region.rows);
@@ -327,8 +332,7 @@ describe('server terrain service', () => {
 
   it('restores a snapshot including edits and voids', () => {
     const terrain = service();
-    const surface = terrain.heightAt(1, 1);
-    terrain.recordRootTunnel('plant-7', 1, surface - 0.3, 1, 0.2, 1, 9);
+    terrain.recordRootTunnel('plant-7', 1, -0.3, 1, 0.2, 1, 9);
     const snapshot = terrain.snapshot();
     const restored = service();
     restored.load(snapshot);

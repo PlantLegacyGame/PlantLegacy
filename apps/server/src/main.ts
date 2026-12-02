@@ -133,6 +133,7 @@ import { canAdoptGuestPlant, isAnonymousOwner } from './ops/plantOwnership.ts';
 import { PlantSeasonRings, type SeasonRing } from './ops/plantSeasonRings.ts';
 import { selectVisiblePlants } from './ops/plantVisibility.ts';
 import { PlantWorld } from './ops/plantWorld.ts';
+import { PlayerPresence, type PlayerPresenceSnapshot } from './ops/playerPresence.ts';
 import { awardSporesStored, mutatePlayerState } from './ops/playerStateMutations.ts';
 import { createTokenBucket, tokenBucketAllow } from './ops/rateLimiter.ts';
 import {
@@ -245,6 +246,16 @@ function applyCors(
   if (typeof origin === 'string' && isAllowedOrigin(origin, allowedOrigins, nodeEnv)) {
     response.setHeader('access-control-allow-origin', origin);
     response.setHeader('vary', 'origin');
+    // Chrome's Private Network Access check. A player whose machine is on this
+    // tailnet resolves the funnel hostname to the device's 100.x address, so a
+    // request from the public game page becomes public -> private. Chrome asks
+    // with this preflight header and blocks the request unless the answer says
+    // the private address is intentional. Without it the game reports the
+    // server as unreachable in Chrome while browsers that do not enforce PNA
+    // load it fine, which is exactly the split we saw.
+    if (request.headers['access-control-request-private-network'] === 'true') {
+      response.setHeader('access-control-allow-private-network', 'true');
+    }
   }
 }
 
@@ -409,6 +420,8 @@ class World {
   private readonly devAdminAccounts: string[];
   /** Per-tier tick timings and budget warnings; read by the metrics route. */
   private readonly tickMetrics: TickMetrics;
+  /** Who is connected, and the session's high-water mark; read by the same route. */
+  private readonly presence: PlayerPresence;
   private budgetSubscription: { unsubscribe(): void } | null = null;
   private itemsConfig: ReturnType<typeof loadItemsConfig>;
   private sporeConfig: SporeConfig;
@@ -1134,6 +1147,7 @@ class World {
     this.seasonClock = createSeasonClock(seasonLengthDays, config.tickRateHz);
     this.reconnectMachine = createReconnectStateMachine(reconnectWindowMs, persistenceEnabled);
     this.tickMetrics = new TickMetrics(metricsWindowTicks, tickBudgetWarnThresholdMs);
+    this.presence = new PlayerPresence(maxPlayersPerWorld);
     this.runtimeEnvironment = runtimeEnvironment;
     this.devAllowedEnvironments = devAllowedEnvironments;
     this.devAdminAccounts = devAdminAccounts;
@@ -1689,6 +1703,9 @@ class World {
       }
     }
     this.players.set(playerId, player);
+    // Peak is a high-water mark, so a join is the only moment it can rise; a
+    // dashboard that polls /metrics would otherwise miss a spike between reads.
+    this.presence.note(this.players.size);
     if (charged > 0) {
       const remaining = spendSpores(player.spores, charged, this.sporeConfig.maxBalance);
       if (remaining === null) {
@@ -4194,6 +4211,8 @@ class World {
 
   /** The tick timing window, served by the metrics route and asserted in tests. */
   getMetrics(): TickMetricsSnapshot & {
+    /** Connected players, the world's capacity and this session's peak. */
+    players: PlayerPresenceSnapshot;
     /**
      * The soil's own books: the stores, and the mineral overflow the cap threw
      * away. `soil + plants + drops = start + added - discarded` is the audit the
@@ -4203,8 +4222,12 @@ class World {
     /** Awake fine chunks and the times they woke and slept. */
     fineSoil: ReturnType<ResourceWorld['getFineSoilStats']>;
   } {
+    // Read the live map rather than trusting the last join: a socket can be
+    // dropped by the heartbeat watchdog without passing through addPlayer.
+    this.presence.note(this.players.size);
     return {
       ...this.tickMetrics.snapshot(),
+      players: this.presence.snapshot(),
       soil: this.resourceWorld.getTileTotals(),
       fineSoil: this.resourceWorld.getFineSoilStats(),
     };

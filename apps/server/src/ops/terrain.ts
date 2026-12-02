@@ -67,6 +67,7 @@ export interface TerrainEdit {
   actorPlantId: string | null;
   kind: TerrainEditKind;
   x: number;
+  /** Plant-frame height: 0 at the soil line, negative below it. */
   y: number;
   z: number;
   radiusM: number;
@@ -82,6 +83,7 @@ export interface TerrainEdit {
 export interface TerrainVoid {
   id: number;
   x: number;
+  /** Plant-frame height: 0 at the soil line, negative below it. */
   y: number;
   z: number;
   radiusM: number;
@@ -159,12 +161,18 @@ export class TerrainService {
    * at that spot. Above the ground is always fine - that is a shoot, and this
    * only answers the soil question.
    *
+   * `y` is plant-space: metres above the soil line under this point, so the seed
+   * is `0` and a radicle is negative. Plant nodes are built in that frame and the
+   * client adds each point's own terrain relief when it draws them. Treating `y`
+   * as an absolute world height made every root under a hill look up to 20 m
+   * deeper than it was and rejected normal growth as `below_crust`.
+   *
    * The growth path asks this, not just the edit path: refusing the tunnel while
    * still placing the node left a plant paying for root nodes hanging in empty
    * space below the crust.
    */
   rootFitsAt(x: number, y: number, z: number): boolean {
-    return this.heightAt(x, z) - y <= this.maxDepthAt(x, z);
+    return -y <= this.maxDepthAt(x, z);
   }
 
   maxDepthAt(x: number, z: number): number {
@@ -245,8 +253,8 @@ export class TerrainService {
       Math.PI * radius * radius * Math.max(0, lengthM),
     );
     if (!(volume > 1e-6)) return null;
-    const surface = this.heightAt(x, z);
-    const depth = surface - y;
+    // The plant frame: y is 0 at the soil line and negative below it.
+    const depth = -y;
     if (depth < -0.25) return null; // Above the ground: a stem, not a tunnel.
     // Below the crust there is no soil to open (D2): 12 m everywhere, 64 m in
     // the one authored region. Refusing here keeps stored voids honest.
@@ -343,8 +351,10 @@ export class TerrainService {
       actorPlantId: null,
       kind: 'crater',
       x: centreX,
-      // The floor the soil actually reached, not the record's ideal depth.
-      y: this.heightAt(centreX, centreZ),
+      // The floor the soil actually reached, relative to the base surface, not
+      // the record's ideal depth. Crater heights are drawn from the record, but
+      // every edit uses the same plant-frame height so a replay cannot mix them.
+      y: this.heightAt(centreX, centreZ) - this.baseHeightAt(centreX, centreZ),
       z: centreZ,
       radiusM: rim,
       volumeM3: crater.volumeM3,
@@ -448,7 +458,7 @@ export class TerrainService {
       compaction = chunk.compaction[index] ?? 0;
       moisture = chunk.moisture[index] ?? 0.3;
     }
-    const depth = Math.max(0, this.heightAt(x, z) - y);
+    const depth = Math.max(0, -y);
     // The gradient is per-crust, not per-metre-fixed: the deep region is 64 m
     // of soil, so its floor is as hard to reach as the 12 m floor elsewhere.
     const raw =

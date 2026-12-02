@@ -123,7 +123,7 @@ describe('terrain persistence', () => {
       centreZ: number;
     };
     const surface = terrain.heightAt(centreX, centreZ);
-    const edit = terrain.recordRootTunnel('plant-deep', centreX, surface - 40, centreZ, 0.2, 1, 12);
+    const edit = terrain.recordRootTunnel('plant-deep', centreX, -40, centreZ, 0.2, 1, 12);
     assert.ok(edit, 'the 40 m edit should be allowed inside the region');
 
     const { pool, tables } = fakePool();
@@ -139,13 +139,13 @@ describe('terrain persistence', () => {
     restored.load(loaded);
     const deep = restored.getEditsSince(0).find((candidate) => candidate.kind === 'root_tunnel');
     assert.ok(deep, 'the edit came back');
-    assert.ok(Math.abs((deep?.y ?? 0) - (surface - 40)) < 1e-6, 'depth survived the round trip');
+    assert.equal(deep?.y, -40, 'depth survived the round trip');
     assert.equal(deep?.actorPlantId, 'plant-deep');
     assert.ok((deep?.volumeM3 ?? 0) > 0);
 
     const voidRestored = restored.getVoids()[0];
     assert.ok(voidRestored, 'the cavity came back');
-    assert.ok(Math.abs(voidRestored.y - (surface - 40)) < 1e-6);
+    assert.equal(voidRestored.y, -40);
 
     // A deep tunnel does not move the surface; the chunk round trip must not
     // invent a sink either.
@@ -159,7 +159,6 @@ describe('terrain persistence', () => {
     // outside point has to be chosen, not assumed.
     const x = -30;
     const z = 0;
-    const surface = terrain.heightAt(x, z);
-    assert.equal(terrain.recordRootTunnel('plant-out', x, surface - 40, z, 0.2, 1, 1), null);
+    assert.equal(terrain.recordRootTunnel('plant-out', x, -40, z, 0.2, 1, 1), null);
   });
 });
