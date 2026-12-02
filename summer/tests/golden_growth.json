@@ -162,82 +162,25 @@
       }
     },
     "available": {
-      "radicle": [
-        "lateral_root",
-        "stem"
-      ],
-      "root": [
-        "lateral_root",
-        "stem"
-      ],
-      "lateral_root": [
-        "lateral_root",
-        "stem"
-      ],
-      "stem": [
-        "stem",
-        "branch",
-        "leaf",
-        "flower",
-        "spore_sac",
-        "vine"
-      ],
-      "branch": [
-        "leaf",
-        "flower",
-        "spore_sac",
-        "vine"
-      ],
-      "trunk": [
-        "branch",
-        "trunk",
-        "leaf",
-        "flower",
-        "spore_sac",
-        "vine"
-      ],
-      "rhizome": [
-        "rhizome",
-        "lateral_root",
-        "stem",
-        "stolon"
-      ],
-      "culm": [
-        "culm",
-        "leaf",
-        "branch"
-      ],
-      "pneumatophore": [
-        "pneumatophore",
-        "lateral_root",
-        "stem"
-      ],
-      "stolon": [
-        "stolon",
-        "root",
-        "stem",
-        "leaf"
-      ],
-      "tuber": [
-        "stem",
-        "tuber"
-      ],
+      "radicle": ["lateral_root", "stem"],
+      "root": ["lateral_root", "stem"],
+      "lateral_root": ["lateral_root", "stem"],
+      "stem": ["stem", "branch", "leaf", "flower", "spore_sac", "vine"],
+      "branch": ["leaf", "flower", "spore_sac", "vine"],
+      "trunk": ["branch", "trunk", "leaf", "flower", "spore_sac", "vine"],
+      "rhizome": ["rhizome", "lateral_root", "stem", "stolon"],
+      "culm": ["culm", "leaf", "branch"],
+      "pneumatophore": ["pneumatophore", "lateral_root", "stem"],
+      "stolon": ["stolon", "root", "stem", "leaf"],
+      "tuber": ["stem", "tuber"],
       "thorn": [],
       "floating_leaf": [],
-      "vine": [
-        "leaf",
-        "flower",
-        "spore_sac",
-        "vine"
-      ],
+      "vine": ["leaf", "flower", "spore_sac", "vine"],
       "leaf": [],
       "cotyledon": [],
       "flower": [],
       "spore_sac": [],
-      "seed": [
-        "radicle",
-        "cotyledon"
-      ]
+      "seed": ["radicle", "cotyledon"]
     }
   },
   "quotes": [

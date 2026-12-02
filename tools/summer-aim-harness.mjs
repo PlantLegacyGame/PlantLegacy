@@ -24,7 +24,15 @@ if (!engine) {
 
 const played = spawnSync(
   engine,
-  ['--path', project, '--summer-local-play', '2', '--summer-local-play-headless', '--summer-local-play-timeout', '12'],
+  [
+    '--path',
+    project,
+    '--summer-local-play',
+    '2',
+    '--summer-local-play-headless',
+    '--summer-local-play-timeout',
+    '12',
+  ],
   {
     cwd: root,
     encoding: 'utf8',
@@ -38,7 +46,8 @@ const failures = [];
 if (played.status !== 0) failures.push(`Local Play exited ${played.status}`);
 const successes = [...output.matchAll(/PL_AIM_PROBE_OK nodes=(\d+)/g)].map((m) => Number(m[1]));
 if (successes.length !== 2) failures.push(`aim probe successes=${successes.length}, expected 2`);
-if (successes.some((nodes) => nodes !== 4)) failures.push(`aim probe nodes=${successes.join(',')}, expected 4,4`);
+if (successes.some((nodes) => nodes !== 4))
+  failures.push(`aim probe nodes=${successes.join(',')}, expected 4,4`);
 for (const type of ['radicle', 'cotyledon']) {
   if (!new RegExp(`PL_GROVE_GROW .*type=${type}\\b`).test(output)) {
     failures.push(`authority did not commit a ${type}`);
@@ -53,9 +62,12 @@ const touchRoots = steps.filter((step) => step.type === 'radicle' && step.mode =
 if (touchRoots.length !== 2) failures.push(`touch roots=${touchRoots.length}, expected 2`);
 const dragShoots = steps.filter((step) => step.type === 'cotyledon' && step.mode === 'drag');
 if (dragShoots.length !== 4) failures.push(`drag shoots=${dragShoots.length}, expected 4`);
-const progress = [...output.matchAll(/PL_AIM_PROBE_PROGRESS radicle=([0-9.]+)/g)].map((m) => Number(m[1]));
+const progress = [...output.matchAll(/PL_AIM_PROBE_PROGRESS radicle=([0-9.]+)/g)].map((m) =>
+  Number(m[1]),
+);
 if (progress.length !== 2) failures.push(`progress reports=${progress.length}, expected 2`);
-if (progress.some((value) => value <= 0)) failures.push(`radicle progress=${progress.join(',')}, expected >0`);
+if (progress.some((value) => value <= 0))
+  failures.push(`radicle progress=${progress.join(',')}, expected >0`);
 const summary = output.match(/SUMMER_LOCAL_PLAY_RESULT (\{.*\})/);
 if (!summary) {
   failures.push('missing SUMMER_LOCAL_PLAY_RESULT');

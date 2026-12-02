@@ -11,55 +11,37 @@
     "cutaway_radius": {
       "type": "number",
       "value": 7,
-      "range": [
-        5,
-        500
-      ],
+      "range": [5, 500],
       "notes": "Radius of the underground cutaway sphere around the camera target"
     },
     "aperture_radius_ratio": {
       "type": "number",
       "value": 0.7,
-      "range": [
-        0.1,
-        1
-      ],
+      "range": [0.1, 1],
       "notes": "Radius of the circular hole in the ground as a fraction of cutaway_radius; the cavity bowl's mouth reads the same number"
     },
     "aperture_min_m": {
       "type": "number",
       "value": 0.28,
-      "range": [
-        0.05,
-        5
-      ],
+      "range": [0.05, 5],
       "notes": "Floor for the aperture radius in metres, so a seedling's cavity still reaches daylight"
     },
     "transition_ms": {
       "type": "integer",
       "value": 500,
-      "range": [
-        0,
-        3000
-      ],
+      "range": [0, 3000],
       "notes": "Smooth transition duration between surface and underground modes (0 = instant)"
     },
     "soil_opacity": {
       "type": "number",
       "value": 0.45,
-      "range": [
-        0,
-        0.9
-      ],
+      "range": [0, 0.9],
       "notes": "Opacity of soil inside the cutaway (0 = invisible, 0.9 = nearly opaque)"
     },
     "aura_radius": {
       "type": "number",
       "value": 3,
-      "range": [
-        0.5,
-        20
-      ],
+      "range": [0.5, 20],
       "notes": "Radius in metres of the highlight glow around each root node while Root Sight is open (E19). One key for both plant passes: the SDF fallback and the WebGPU pass. Larger values fuse neighbouring roots into one glow, so 3 m keeps the root structure readable at the 0.3-1 m node spacing."
     },
     "own_root_highlight_color": {
@@ -75,55 +57,37 @@
     "substrate_multiplier": {
       "type": "number",
       "value": 0.5,
-      "range": [
-        0.1,
-        1
-      ],
+      "range": [0.1, 1],
       "notes": "Movement multiplier for uprooted reroot crawl (T06); applies whether Root Sight is on or off"
     },
     "camera_target": {
       "type": "enum",
       "value": "own_plant",
-      "enum": [
-        "own_plant",
-        "camera_position"
-      ],
+      "enum": ["own_plant", "camera_position"],
       "notes": "Default cutaway target reference; the camera is an independent entity"
     },
     "max_cavity_bubbles": {
       "type": "integer",
       "value": 64,
-      "range": [
-        8,
-        256
-      ],
+      "range": [8, 256],
       "notes": "Bubbles uploaded to the soil and plant shaders. Nearby roots are clustered to fit this budget."
     },
     "bubble_merge_cell_m": {
       "type": "number",
       "value": 0.6,
-      "range": [
-        0.1,
-        2
-      ],
+      "range": [0.1, 2],
       "notes": "Grid cell used to merge nearby root nodes into one cavity bubble."
     },
     "bubble_padding_m": {
       "type": "number",
       "value": 0.12,
-      "range": [
-        0,
-        1
-      ],
+      "range": [0, 1],
       "notes": "Clearance added around each root bubble so bark is not clipped by the soil wall."
     },
     "rival_bubble_budget": {
       "type": "integer",
       "value": 24,
-      "range": [
-        0,
-        128
-      ],
+      "range": [0, 128],
       "notes": "Bubbles reserved for rival plants after the player's own roots are placed."
     },
     "camera_burrow_enabled": {
@@ -134,82 +98,55 @@
     "max_burrow_depth_m": {
       "type": "number",
       "value": 12,
-      "range": [
-        0,
-        50
-      ],
+      "range": [0, 50],
       "notes": "Deepest an eye that is already below the surface may sit there, while it stands in the opening's column."
     },
     "cavity_clearance_m": {
       "type": "number",
       "value": 0.2,
-      "range": [
-        0.02,
-        2
-      ],
+      "range": [0.02, 2],
       "notes": "Distance the camera keeps from the cavity wall while burrowing."
     },
     "cavity_escape_look_up": {
       "type": "number",
       "value": 0.35,
-      "range": [
-        0,
-        1
-      ],
+      "range": [0, 1],
       "notes": "Forward-vector height (sin of the look angle) at which a buried eye starts to climb out through the opening. 0.35 is about 20 degrees above the horizon: a glance up does not teleport the eye, a deliberate look at the sky does. Below it the clamp only holds the eye inside the cavity."
     },
     "cavity_escape_lift_mps": {
       "type": "number",
       "value": 0,
-      "range": [
-        0,
-        10
-      ],
+      "range": [0, 10],
       "notes": "How fast a buried eye rises back through the opening while the player looks up. 0 since 2026-11-25: the automatic climb read as the camera shoving the player out of the ground whenever they looked up. The exit is the drag itself now - the orbit is uncapped while Root Sight is on, so dragging up rises."
     },
     "rebuild_hz": {
       "type": "number",
       "value": 10,
-      "range": [
-        1,
-        30
-      ],
+      "range": [1, 30],
       "notes": "How often the cavity bubble set is rebuilt from root data."
     },
     "min_extent_m": {
       "type": "number",
       "value": 0.05,
-      "range": [
-        0.001,
-        1
-      ],
+      "range": [0.001, 1],
       "notes": "Smallest underground extent reported for a plant, metres. Below this there is nothing to size a cavity from."
     },
     "surface_progress": {
       "type": "number",
       "value": 0.001,
-      "range": [
-        0,
-        0.2
-      ],
+      "range": [0, 0.2],
       "notes": "Below this transition progress the plant is treated as still on the surface and the configured radius is reported unchanged."
     },
     "min_cutaway_radius_m": {
       "type": "number",
       "value": 0.7,
-      "range": [
-        0.1,
-        5
-      ],
+      "range": [0.1, 5],
       "notes": "Smallest cutaway radius, metres, so a newly germinated seed still opens a usable view."
     },
     "extent_to_radius": {
       "type": "number",
       "value": 1.6,
-      "range": [
-        1,
-        4
-      ],
+      "range": [1, 4],
       "notes": "The pit is this many root-extents wide. The bowl mouth is 70% of this radius, so the factor leaves room for the full root spread."
     },
     "auto_open_on_root_growth": {
@@ -220,28 +157,19 @@
     "eye_window_radius_m": {
       "type": "number",
       "value": 1.1,
-      "range": [
-        0,
-        4
-      ],
+      "range": [0, 4],
       "notes": "Radius of the air bubble cut around a buried camera, metres. Root Sight is a hole seen from above, but the camera can fly down into the cavity; the eye then sits inside the soil skin and saw a wall of dirt with no roots behind it. This window keeps air around the eye and fuses with the root bubbles, so a tunnel to the cavity stays open wherever the camera is. Zero disables it and leaves the soil intact around the eye."
     },
     "cavity_night_fill": {
       "type": "number",
       "value": 0.38,
-      "range": [
-        0,
-        1
-      ],
+      "range": [0, 1],
       "notes": "Fraction of the dug wall's own albedo that survives at midnight. A pit is lit by the sky above its mouth, and the sky does not go out; at 0.22 the strata were there and could not be seen."
     },
     "cavity_day_fill": {
       "type": "number",
       "value": 0.52,
-      "range": [
-        0,
-        1
-      ],
+      "range": [0, 1],
       "notes": "The same fraction at full daylight: a floor under the wall's lit value, so shade keeps its edges while the wall never goes black."
     }
   }

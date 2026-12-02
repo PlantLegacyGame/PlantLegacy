@@ -11,28 +11,19 @@
     "cycle_length_s": {
       "type": "integer",
       "value": 3600,
-      "range": [
-        600,
-        7200
-      ],
+      "range": [600, 7200],
       "notes": "Full day/night planetary cycle length in seconds (60 minutes default). A 30 minute cycle made dusk pass in a few minutes, which read as the sky snapping to night."
     },
     "day_fraction": {
       "type": "number",
       "value": 0.66,
-      "range": [
-        0.4,
-        0.8
-      ],
+      "range": [0.4, 0.8],
       "notes": "Fraction of cycle classified as daytime (sun above horizon)"
     },
     "dawn_dusk_transition_s": {
       "type": "integer",
       "value": 60,
-      "range": [
-        10,
-        300
-      ],
+      "range": [10, 300],
       "notes": "Duration of dawn and dusk transitions in seconds"
     },
     "condition_mapping": {

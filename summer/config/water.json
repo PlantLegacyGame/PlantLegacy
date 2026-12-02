@@ -11,37 +11,25 @@
     "water_table_cells": {
       "type": "integer",
       "value": 48,
-      "range": [
-        8,
-        256
-      ],
+      "range": [8, 256],
       "notes": "Samples along one side of the water-table height field the root readout builds. Was a literal in tick/waterTableGrid.ts (E26)."
     },
     "water_table_cell_size_m": {
       "type": "number",
       "value": 2,
-      "range": [
-        0.25,
-        16
-      ],
+      "range": [0.25, 16],
       "notes": "Spacing between water-table samples, metres. 48 x 2 m covers 96 m around the root."
     },
     "water_table_chunk_cells": {
       "type": "integer",
       "value": 576,
-      "range": [
-        16,
-        4096
-      ],
+      "range": [16, 4096],
       "notes": "Samples per tick, so one call is bounded: 576 is a quarter of a 48x48 field, so an empty grid finishes in four ticks (0.2 s at 20 Hz) and a walking root never reads a stale table it could notice."
     },
     "water_table_move_tolerance_m": {
       "type": "number",
       "value": 0.5,
-      "range": [
-        0,
-        8
-      ],
+      "range": [0, 8],
       "notes": "How far the root may drift before a new field is started rather than reusing the finished one."
     },
     "enabled": {
@@ -52,82 +40,55 @@
     "surface_cells": {
       "type": "integer",
       "value": 80,
-      "range": [
-        8,
-        192
-      ],
+      "range": [8, 192],
       "notes": "Samples per side of the standing-water field. This is the resolution of a puddle's shoreline, so it is the number that decides how round a pool is: 80 over the 128 m square is a 1.6 m cell, and marching squares still draws a curved shoreline between those samples. The solver runs at 20 Hz, so this is also the main cost of rain: 192 was more than five times the cells and made the camera stutter while it rained."
     },
     "surface_extent_m": {
       "type": "number",
       "value": 64,
-      "range": [
-        8,
-        400
-      ],
+      "range": [8, 400],
       "notes": "Half-extent of the surface sheet around the play area."
     },
     "surface_flow_rate_per_s": {
       "type": "number",
       "value": 0.9,
-      "range": [
-        0,
-        4
-      ],
+      "range": [0, 4],
       "notes": "Share of the head difference between cells that equalises per second. The shallow-water flow speed: higher runs a puddle into the hollow it belongs in sooner instead of leaving a ring under every landing."
     },
     "surface_infiltration_per_s": {
       "type": "number",
       "value": 0.00035,
-      "range": [
-        0,
-        0.5
-      ],
+      "range": [0, 0.5],
       "notes": "Metres of standing water that soak into the soil per second. It used to sit just above the rain rate so open ground stayed dry, which also meant rain could never make a puddle: the ground soaked it as fast as it fell. It is now well below the rain rate, so a shower builds a film that runs downhill, pools in hollows and soaks away over the next minute or two rather than never existing."
     },
     "surface_evaporation_per_s": {
       "type": "number",
       "value": 0.00003,
-      "range": [
-        0,
-        0.1
-      ],
+      "range": [0, 0.1],
       "notes": "Metres of standing water lost to the air per second. Evaporation is the slowest drain a puddle has: it is what dries the last film out of a hollow after the soil has stopped taking any."
     },
     "surface_max_depth_m": {
       "type": "number",
       "value": 0.24,
-      "range": [
-        0.02,
-        3
-      ],
+      "range": [0.02, 3],
       "notes": "Deepest a hollow may fill before the rest runs off. At 8 cm a basin could not hold a puddle worth the name; 24 cm is a pool with a dark middle and a readable shore, and the body colour reaches water_deep about two thirds of the way down. The soil shader draws its damp stain from the same field."
     },
     "water_min_visible_depth_m": {
       "type": "number",
       "value": 0.02,
-      "range": [
-        0,
-        0.5
-      ],
+      "range": [0, 0.5],
       "notes": "Shallowest standing water the surface sheet draws. Rain leaves a one-to-two centimetre film across the whole grid; at a millimetre threshold that film covered the map in a grey sheet, which is what read as water rising out of the ground and as a dark disc in the Root Sight cavity."
     },
     "rain_depth_per_s": {
       "type": "number",
       "value": 0.0018,
-      "range": [
-        0,
-        0.5
-      ],
+      "range": [0, 0.5],
       "notes": "Metres of rain depth added to the standing-water field per second while it is raining. It has to beat the infiltration rate or nothing ever stands: at 1.8 mm/s against 0.35 mm/s of soak the film gains about 1.5 mm a second, so a hollow holds a visible 2 cm pool after ten or fifteen seconds of rain and the slope above it has already sent its water down. The rate is scaled by the weather's own rain intensity, so a drizzle adds a tenth of this."
     },
     "water_absorption_per_m": {
       "type": "number",
       "value": 1,
-      "range": [
-        0.05,
-        20
-      ],
+      "range": [0.05, 20],
       "notes": "Metres of water that halve the light reaching the bottom of a body. At 1.6 m the river channel (0.9 m of water) was already two-thirds absorbed and the whole stream read as a black plate under a clear noon; 1.0 m still darkens a deep pit but keeps a stream readable as water."
     },
     "water_deep_color": {
@@ -148,100 +109,67 @@
     "wet_ground_opacity": {
       "type": "number",
       "value": 0.5,
-      "range": [
-        0,
-        1
-      ],
+      "range": [0, 1],
       "notes": "How dark the damp ground stain is where water stands, 0 (invisible) .. 1 (black). Wet dirt is darker than dry dirt, and this is what makes a puddle sit in darkened soil instead of on top of unchanged ground. It is drawn by the soil shader from the field's dampness channel, so it follows the shoreline rather than a rim."
     },
     "wet_ground_halo_cells": {
       "type": "integer",
       "value": 1,
-      "range": [
-        0,
-        8
-      ],
+      "range": [0, 8],
       "notes": "Surface-sheet cells the damp stain spreads beyond the water's edge, so the wet margin fades instead of ending on an outline. One cell is about 1.3 m at the default sheet size."
     },
     "wet_ground_dry_per_s": {
       "type": "number",
       "value": 0.02,
-      "range": [
-        0.005,
-        2
-      ],
+      "range": [0.005, 2],
       "notes": "How fast damp ground fades once the water is gone, per second. This is the stain that stays after a puddle dries: at 0.02 it holds for the better part of a minute, which is what a shore looks like after rain."
     },
     "wet_band_above_table_m": {
       "type": "number",
       "value": 0.6,
-      "range": [
-        0,
-        5
-      ],
+      "range": [0, 5],
       "notes": "Metres of soil above the water table that still read as damp (capillary rise). The soil shader darkens everything below the table fully and this band above it partially, so a pit that holds water has soaked walls instead of a hard waterline."
     },
     "surface_lift_m": {
       "type": "number",
       "value": 0.05,
-      "range": [
-        0.005,
-        0.5
-      ],
+      "range": [0.005, 0.5],
       "notes": "Height the surface sheet floats above the ground. This is only read by the retired sheet pipeline; the water the game draws now is part of the ground's own surface, so it needs no lift."
     },
     "water_near_discard_m": {
       "type": "number",
       "value": 0.35,
-      "range": [
-        0.02,
-        3
-      ],
+      "range": [0.02, 3],
       "notes": "Water this close to the camera is not drawn. Without it the large water surfaces clip through the near plane and smear across the view when the camera sits on the waterline."
     },
     "water_dry_sink_m": {
       "type": "number",
       "value": 0.6,
-      "range": [
-        0.02,
-        3
-      ],
+      "range": [0.02, 3],
       "notes": "How far dry cells of the puddle sheet are pushed under the terrain. A triangle between a wet vertex and a dry one is sloped, so a shallow sink let the slope poke through the soil as blue shards at a distance."
     },
     "puddle_fade_start_m": {
       "type": "number",
       "value": 420,
-      "range": [
-        0,
-        900
-      ],
+      "range": [0, 900],
       "notes": "Camera distance at which the rain film begins to fade out. Purely a distance fade now: whether water may be drawn at all is decided by the ground test below, which compares the sheet with the coarse ground that is actually drawn out there. It used to start at 60 m, which meant a lake vanished as soon as the camera pulled back to look at it."
     },
     "puddle_fade_end_m": {
       "type": "number",
       "value": 700,
-      "range": [
-        1,
-        1000
-      ],
+      "range": [1, 1000],
       "notes": "Camera distance at which the rain film is fully gone. Far film has no readable surface, so it is faded for looks, not to hide a defect."
     },
     "table_fade_start_m": {
       "type": "number",
       "value": 320,
-      "range": [
-        0,
-        1000
-      ],
+      "range": [0, 1000],
       "notes": "Distance at which the water-table sheet begins to fade out. Distant lakes stay visible: the sheet is discarded wherever it stands above the drawn ground, so it no longer needs a short leash."
     },
     "table_fade_end_m": {
       "type": "number",
       "value": 520,
-      "range": [
-        1,
-        1400
-      ],
+      "range": [1, 1400],
       "notes": "Distance at which the water-table sheet is gone, for readability at range rather than to hide it over hills."
     },
     "ocean_enabled": {
@@ -252,91 +180,61 @@
     "sea_level_m": {
       "type": "number",
       "value": 6,
-      "range": [
-        -400,
-        40
-      ],
+      "range": [-400, 40],
       "notes": "Height of the sea above the play area's tangent plane, in metres. The play area's ground sits at 5.6-20.8 m, so 6 m floods the low basins and leaves the plateau dry; past the local terrain patches the bare planet sphere is at 0 m, so the far world is open ocean instead of a featureless brown shell."
     },
     "sea_wave_strength": {
       "type": "number",
       "value": 1.2,
-      "range": [
-        0,
-        2
-      ],
+      "range": [0, 2],
       "notes": "How much slope the sea's wave field puts into its normal. Zero is a mirror-flat plane; the default carries a swell, a wind chop and a ripple, which is what lets the sun write a glitter path on open water instead of a flat grey band."
     },
     "sea_wave_scale_m": {
       "type": "number",
       "value": 5.5,
-      "range": [
-        0.5,
-        40
-      ],
+      "range": [0.5, 40],
       "notes": "Wavelength of the sea's main swell, in metres. The chop and ripple octaves scale from it."
     },
     "sea_foam_width_m": {
       "type": "number",
       "value": 0.9,
-      "range": [
-        0,
-        4
-      ],
+      "range": [0, 4],
       "notes": "Depth of water over the bed at which the sea's foam band is fully broken white. It is what ties the sea's edge to the ground - foam sits wherever the bed nearly reaches the surface - rather than to the dome's own outline."
     },
     "ground_test_radius_m": {
       "type": "number",
       "value": 20000,
-      "range": [
-        620,
-        30000
-      ],
+      "range": [620, 30000],
       "notes": "Half-extent of the coarse ground guard, in metres: the current 20 km transition ring's outer edge. Water outside this is not tested against the ground."
     },
     "ground_test_cell_m": {
       "type": "number",
       "value": 64,
-      "range": [
-        2,
-        256
-      ],
+      "range": [2, 256],
       "notes": "Spacing of the coarse ground guard over the transition ring, in metres. The ring's cells grow with radius; 64 m is its outer angular spacing, where the guard has to cover the most ground. The 2 m play-disc grid is the fine guard and owns every metre the player can walk."
     },
     "ground_test_fine_radius_m": {
       "type": "number",
       "value": 620,
-      "range": [
-        64,
-        4000
-      ],
+      "range": [64, 4000],
       "notes": "Half-extent of the fine ground guard, in metres: the current play disc's radius. Inside it the water is tested against the disc's own 2 m grid."
     },
     "ground_test_fine_cell_m": {
       "type": "number",
       "value": 2,
-      "range": [
-        0.5,
-        8
-      ],
+      "range": [0.5, 8],
       "notes": "Cell size of the fine ground guard, in metres: the play disc's own 2 m ground grid."
     },
     "sheet_edge_fade": {
       "type": "number",
       "value": 0.82,
-      "range": [
-        0.2,
-        0.98
-      ],
+      "range": [0.2, 0.98],
       "notes": "Where the water sheet's radial edge fade starts, as a fraction of its half-size. The sheet is a square grid, and from a high camera its straight edge read as the edge of the world; fading the alpha out radially inside the grid means water never ends in a visible straight line at any zoom."
     },
     "river_clip_margin_m": {
       "type": "number",
       "value": 0.5,
-      "range": [
-        0,
-        4
-      ],
+      "range": [0, 4],
       "notes": "Extra metres either side of the river channel that puddles and the water table are clipped out of. Translucent surfaces drawn in the same place stack their opacity, so only the stream may exist inside its channel."
     }
   }

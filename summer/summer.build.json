@@ -8,8 +8,13 @@
   "runtime": {
     "protocolVersion": "1.0.0",
     "interfaces": {
-      "multiplayer": 6, "session": 3, "lobby": 3, "presence": 3,
-      "config": 3, "party": 1, "matchSearch": 1
+      "multiplayer": 6,
+      "session": 3,
+      "lobby": 3,
+      "presence": 3,
+      "config": 3,
+      "party": 1,
+      "matchSearch": 1
     },
     "scenes": ["res://client/main.tscn"],
     "worldDefinitions": ["world.json"],

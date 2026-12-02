@@ -49,19 +49,13 @@
     "season_end_min_exposure": {
       "type": "number",
       "value": 0.12,
-      "range": [
-        0,
-        1
-      ],
+      "range": [0, 1],
       "description": "Exposure below this share of the zone is not billed. A plant the calamity barely grazed keeps the biomass; without a floor every storm on the horizon scratched every plant in the world."
     },
     "season_end_max_biomass_share": {
       "type": "number",
       "value": 0.5,
-      "range": [
-        0.05,
-        1
-      ],
+      "range": [0.05, 1],
       "description": "Ceiling on a single calamity's bite, as a share of the plant's own biomass. The season-end calamity is meant to be survived and carried into the next season (ADR-078), so even the worst roll takes half and the plant has to regrow the rest."
     }
   }

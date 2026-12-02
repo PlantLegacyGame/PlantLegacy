@@ -21,10 +21,7 @@
     "show_hint_card_duration_ms": {
       "type": "integer",
       "value": 10000,
-      "range": [
-        3000,
-        60000
-      ],
+      "range": [3000, 60000],
       "notes": "How long hint card stays visible on first spawn"
     },
     "resource_tooltips": {

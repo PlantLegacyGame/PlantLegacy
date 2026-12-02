@@ -11,28 +11,19 @@
     "seed": {
       "type": "integer",
       "value": 20261128,
-      "range": [
-        0,
-        2147483647
-      ],
+      "range": [0, 2147483647],
       "description": "World seed. Every simulation random stream is keyed by this seed plus the thing that needed a number (plant, tick, source), so two servers with the same seed and the same inputs replay the same world. Per-system seeds (terrain, climate) stay separate overrides."
     },
     "max_players_per_world": {
       "type": "integer",
       "value": 10000,
-      "range": [
-        10,
-        50000
-      ],
+      "range": [10, 50000],
       "description": "Hard cap on concurrent players in the world; a new HELLO is refused with SERVER_FULL at the cap. Reconnects that reclaim their existing plant are still allowed."
     },
     "reconnect_window_min": {
       "type": "number",
       "value": 5,
-      "range": [
-        1,
-        60
-      ],
+      "range": [1, 60],
       "description": "Reconnect window in minutes"
     },
     "persistence_enabled": {
@@ -43,118 +34,79 @@
     "plant_save_interval_s": {
       "type": "number",
       "value": 30,
-      "range": [
-        5,
-        3600
-      ],
+      "range": [5, 3600],
       "description": "Seconds between periodic plant snapshot writes"
     },
     "season_length_days": {
       "type": "number",
       "value": 90,
-      "range": [
-        1,
-        365
-      ],
+      "range": [1, 365],
       "description": "Real days per season. Calamities run through the season and the final one closes it; the next season begins on the same planet (DESIGN: 90, ADR-078)."
     },
     "detailed_plant_budget": {
       "type": "integer",
       "value": 256,
-      "range": [
-        50,
-        512
-      ],
+      "range": [50, 512],
       "description": "Max detailed (L0) plants per client"
     },
     "cell_size": {
       "type": "integer",
       "value": 64,
-      "range": [
-        16,
-        256
-      ],
+      "range": [16, 256],
       "description": "Spatial cell size in world units"
     },
     "interest_ring_radius": {
       "type": "integer",
       "value": 1,
-      "range": [
-        0,
-        3
-      ],
+      "range": [0, 3],
       "description": "Number of cell rings to subscribe to"
     },
     "per_client_entity_cap": {
       "type": "integer",
       "value": 1000,
-      "range": [
-        50,
-        4096
-      ],
+      "range": [50, 4096],
       "description": "Max entities sent to a client per tick"
     },
     "snapshot_interval_ticks": {
       "type": "integer",
       "value": 6000,
-      "range": [
-        1000,
-        60000
-      ],
+      "range": [1000, 60000],
       "description": "Ticks between binary snapshots (default 5 min at 20 Hz)"
     },
     "event_log_compaction_threshold": {
       "type": "integer",
       "value": 10000,
-      "range": [
-        1000,
-        100000
-      ],
+      "range": [1000, 100000],
       "description": "Event log entries before compaction"
     },
     "season_rings_max": {
       "type": "integer",
       "value": 40,
-      "range": [
-        1,
-        400
-      ],
+      "range": [1, 400],
       "description": "Season rings kept per plant, for the growth rings; the oldest is dropped when a new season opens"
     },
     "near_tick_rate_hz": {
       "type": "integer",
       "value": 5,
-      "range": [
-        1,
-        20
-      ],
+      "range": [1, 20],
       "description": "Near tier tick rate"
     },
     "dormant_step_interval_sec": {
       "type": "number",
       "value": 30,
-      "range": [
-        10,
-        300
-      ],
+      "range": [10, 300],
       "description": "Dormant tier step interval in seconds"
     },
     "tick_budget_active_share": {
       "type": "number",
       "value": 0.7,
-      "range": [
-        0.5,
-        0.9
-      ],
+      "range": [0.5, 0.9],
       "description": "Max share of tick budget for Active tier"
     },
     "tick_budget_warn_threshold_ms": {
       "type": "number",
       "value": 40,
-      "range": [
-        10,
-        100
-      ],
+      "range": [10, 100],
       "description": "Warn when Active tier exceeds this ms per tick"
     },
     "interest_detail_distances": {
@@ -169,10 +121,7 @@
     "max_frame_time_ms": {
       "type": "integer",
       "value": 200,
-      "range": [
-        50,
-        500
-      ],
+      "range": [50, 500],
       "description": "Maximum frame time in ms for tick clock (prevents spiral of death)"
     }
   }

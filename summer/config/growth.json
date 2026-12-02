@@ -11,127 +11,85 @@
     "root_growth_speed": {
       "type": "number",
       "value": 0.85,
-      "range": [
-        0.1,
-        10
-      ],
+      "range": [0.1, 10],
       "notes": "Root layer growth speed in units per second. Bounded by the 0.1-10 range below; the old cross-field rule compared this against net_proto.max_velocity_units_per_tick, which was a per-tick movement cap for an avatar the server does not have, so that key and the rule were removed rather than kept as a check that always passed."
     },
     "canopy_growth_speed": {
       "type": "number",
       "value": 0.95,
-      "range": [
-        0.1,
-        10
-      ],
+      "range": [0.1, 10],
       "notes": "Canopy layer growth speed in units per second. Bounded by the 0.1-10 range below (see root_growth_speed for why there is no cross-field ceiling any more)."
     },
     "node_cost_base": {
       "type": "integer",
       "value": 20,
-      "range": [
-        1,
-        100
-      ],
+      "range": [1, 100],
       "notes": "Base biomass cost per node"
     },
     "max_cotyledons": {
       "type": "integer",
       "value": 2,
-      "range": [
-        1,
-        6
-      ],
+      "range": [1, 6],
       "notes": "Cotyledons a seed crown may produce before it offers a stem (T01 growth menu)."
     },
     "cotyledon_shed_leaf_count": {
       "type": "integer",
       "value": 4,
-      "range": [
-        1,
-        12
-      ],
+      "range": [1, 12],
       "notes": "True leaves a plant needs before its cotyledons are shed"
     },
     "default_growth_time_s": {
       "type": "number",
       "value": 5,
-      "range": [
-        0.5,
-        120
-      ],
+      "range": [0.5, 120],
       "notes": "Growth time used when a node definition does not set growth_time_seconds."
     },
     "max_nodes_per_plant": {
       "type": "integer",
       "value": 2000,
-      "range": [
-        200,
-        200000
-      ],
+      "range": [200, 200000],
       "notes": "Server-safety ceiling for max nodes per plant"
     },
     "growth_cooldown": {
       "type": "number",
       "value": 0.5,
-      "range": [
-        0,
-        1
-      ],
+      "range": [0, 1],
       "notes": "Cooldown between growth attempts in seconds"
     },
     "light_blocking_per_node": {
       "type": "integer",
       "value": 5,
-      "range": [
-        1,
-        25
-      ],
+      "range": [1, 25],
       "notes": "Light reduction per canopy node on tiles below"
     },
     "seed_body_height_ratio": {
       "type": "number",
       "value": 1.35,
-      "range": [
-        1,
-        3
-      ],
+      "range": [1, 3],
       "notes": "Aspect of the drawn seed body: its centre sits this many radii above its stored base. Shared by the server's attachment rule, the mesh pass, the SDF shader, the aim gizmo and Plant Lab, so a seed's children always leave its coat at the point it is drawn."
     },
     "branch_attach_fraction": {
       "type": "number",
       "value": 0.6,
-      "range": [
-        0.05,
-        1
-      ],
+      "range": [0.05, 1],
       "notes": "Where lateral roots, branches and vines leave their parent: a fraction along the parent's own segment measured from its attachment point. 1.0 makes them continue from the parent's end instead."
     },
     "joint_flare_ratio": {
       "type": "number",
       "value": 1.25,
-      "range": [
-        1,
-        2
-      ],
+      "range": [1, 2],
       "notes": "How much fatter than its own shank a part may be drawn where it leaves its parent: the knuckle at a junction. The drawn base used to be the parent's full radius, which made a branch off a trunk a cone 2.65x its own thickness with a 19 degree half-angle. Capped by the parent's radius at the attach point, so a child can never be wider than what carries it, and soft organs (leaves, flowers) are capped at their own radius instead."
     },
     "segment_taper_exponent": {
       "type": "number",
       "value": 2.2,
-      "range": [
-        1,
-        4
-      ],
+      "range": [1, 4],
       "notes": "Shape of the neck along a segment: radius(t) = lerp(junction belly, shank, 1 - (1 - t)^p). 1 is a straight cone from base to tip, which drew every internode as a funnel; 2.2 finishes the neck inside the first quarter and holds a near-constant shank, so a branch is a branch and not a spike socket."
     },
     "socket_inset_ratio": {
       "type": "number",
       "value": 0.15,
-      "range": [
-        0,
-        0.9
-      ],
+      "range": [0, 0.9],
       "notes": "How far along its own direction a child's tube starts, as a fraction of the parent's radius at that point. Small values start the child inside the parent body so the parent's own surface hides the base disc, the way a branch leaves a trunk; large values push the base out onto the parent's surface, where its rim shows as a crease."
     },
     "node_radius_profiles": {
@@ -268,532 +226,133 @@
           "sides": 14,
           "taper_exponent": 1,
           "bend": 0,
-          "stages": [
-            [
-              0.72,
-              0.9,
-              0.15
-            ],
-            [
-              0.84,
-              1,
-              0.45
-            ],
-            [
-              0.94,
-              1.08,
-              0.8
-            ],
-            [
-              1,
-              1,
-              1
-            ]
-          ]
+          "stages": [[0.72, 0.9, 0.15], [0.84, 1, 0.45], [0.94, 1.08, 0.8], [1, 1, 1]]
         },
         "radicle": {
           "cross_section": "round",
           "sides": 8,
           "taper_exponent": 1,
           "bend": 0.06,
-          "stages": [
-            [
-              0.08,
-              0.55,
-              0.05
-            ],
-            [
-              0.46,
-              0.72,
-              0.35
-            ],
-            [
-              0.82,
-              0.9,
-              0.7
-            ],
-            [
-              1,
-              1,
-              1
-            ]
-          ]
+          "stages": [[0.08, 0.55, 0.05], [0.46, 0.72, 0.35], [0.82, 0.9, 0.7], [1, 1, 1]]
         },
         "root": {
           "cross_section": "round",
           "sides": 8,
           "taper_exponent": 1,
           "bend": 0.12,
-          "stages": [
-            [
-              0.06,
-              0.6,
-              0.05
-            ],
-            [
-              0.4,
-              0.78,
-              0.3
-            ],
-            [
-              0.78,
-              0.92,
-              0.65
-            ],
-            [
-              1,
-              1,
-              1
-            ]
-          ]
+          "stages": [[0.06, 0.6, 0.05], [0.4, 0.78, 0.3], [0.78, 0.92, 0.65], [1, 1, 1]]
         },
         "lateral_root": {
           "cross_section": "round",
           "sides": 7,
           "taper_exponent": 0.95,
           "bend": 0.22,
-          "stages": [
-            [
-              0.04,
-              0.4,
-              0.05
-            ],
-            [
-              0.36,
-              0.62,
-              0.35
-            ],
-            [
-              0.76,
-              0.88,
-              0.7
-            ],
-            [
-              1,
-              1,
-              1
-            ]
-          ]
+          "stages": [[0.04, 0.4, 0.05], [0.36, 0.62, 0.35], [0.76, 0.88, 0.7], [1, 1, 1]]
         },
         "stem": {
           "cross_section": "ribbed",
           "sides": 9,
           "taper_exponent": 1.15,
           "bend": 0.05,
-          "stages": [
-            [
-              0.12,
-              0.55,
-              0.05
-            ],
-            [
-              0.5,
-              0.75,
-              0.4
-            ],
-            [
-              0.84,
-              0.92,
-              0.75
-            ],
-            [
-              1,
-              1,
-              1
-            ]
-          ]
+          "stages": [[0.12, 0.55, 0.05], [0.5, 0.75, 0.4], [0.84, 0.92, 0.75], [1, 1, 1]]
         },
         "branch": {
           "cross_section": "round",
           "sides": 8,
           "taper_exponent": 1.15,
           "bend": 0.07,
-          "stages": [
-            [
-              0.06,
-              0.42,
-              0.05
-            ],
-            [
-              0.4,
-              0.66,
-              0.35
-            ],
-            [
-              0.8,
-              0.9,
-              0.7
-            ],
-            [
-              1,
-              1,
-              1
-            ]
-          ]
+          "stages": [[0.06, 0.42, 0.05], [0.4, 0.66, 0.35], [0.8, 0.9, 0.7], [1, 1, 1]]
         },
         "trunk": {
           "cross_section": "round",
           "sides": 10,
           "taper_exponent": 1.15,
           "bend": 0.025,
-          "stages": [
-            [
-              0.16,
-              0.42,
-              0.05
-            ],
-            [
-              0.52,
-              0.68,
-              0.35
-            ],
-            [
-              0.82,
-              0.9,
-              0.7
-            ],
-            [
-              1,
-              1,
-              1
-            ]
-          ]
+          "stages": [[0.16, 0.42, 0.05], [0.52, 0.68, 0.35], [0.82, 0.9, 0.7], [1, 1, 1]]
         },
         "rhizome": {
           "cross_section": "ribbed",
           "sides": 8,
           "taper_exponent": 0.95,
           "bend": 0.16,
-          "stages": [
-            [
-              0.05,
-              0.5,
-              0.05
-            ],
-            [
-              0.4,
-              0.72,
-              0.35
-            ],
-            [
-              0.8,
-              0.92,
-              0.7
-            ],
-            [
-              1,
-              1,
-              1
-            ]
-          ]
+          "stages": [[0.05, 0.5, 0.05], [0.4, 0.72, 0.35], [0.8, 0.92, 0.7], [1, 1, 1]]
         },
         "culm": {
           "cross_section": "hollow",
           "sides": 8,
           "taper_exponent": 1.05,
           "bend": 0.025,
-          "stages": [
-            [
-              0.14,
-              0.5,
-              0.05
-            ],
-            [
-              0.5,
-              0.74,
-              0.4
-            ],
-            [
-              0.84,
-              0.92,
-              0.75
-            ],
-            [
-              1,
-              1,
-              1
-            ]
-          ]
+          "stages": [[0.14, 0.5, 0.05], [0.5, 0.74, 0.4], [0.84, 0.92, 0.75], [1, 1, 1]]
         },
         "floating_leaf": {
           "cross_section": "flattened",
           "sides": 6,
           "taper_exponent": 1,
           "bend": 0,
-          "stages": [
-            [
-              0.18,
-              0.25,
-              0.05
-            ],
-            [
-              0.5,
-              0.55,
-              0.35
-            ],
-            [
-              0.82,
-              0.82,
-              0.75
-            ],
-            [
-              1,
-              1,
-              1
-            ]
-          ]
+          "stages": [[0.18, 0.25, 0.05], [0.5, 0.55, 0.35], [0.82, 0.82, 0.75], [1, 1, 1]]
         },
         "pneumatophore": {
           "cross_section": "lobed",
           "sides": 7,
           "taper_exponent": 1,
           "bend": 0.2,
-          "stages": [
-            [
-              0.04,
-              0.4,
-              0.05
-            ],
-            [
-              0.38,
-              0.62,
-              0.35
-            ],
-            [
-              0.78,
-              0.88,
-              0.7
-            ],
-            [
-              1,
-              1,
-              1
-            ]
-          ]
+          "stages": [[0.04, 0.4, 0.05], [0.38, 0.62, 0.35], [0.78, 0.88, 0.7], [1, 1, 1]]
         },
         "thorn": {
           "cross_section": "round",
           "sides": 6,
           "taper_exponent": 1.15,
           "bend": 0.04,
-          "stages": [
-            [
-              0.08,
-              0.45,
-              0.05
-            ],
-            [
-              0.42,
-              0.7,
-              0.4
-            ],
-            [
-              0.78,
-              0.9,
-              0.75
-            ],
-            [
-              1,
-              1,
-              1
-            ]
-          ]
+          "stages": [[0.08, 0.45, 0.05], [0.42, 0.7, 0.4], [0.78, 0.9, 0.75], [1, 1, 1]]
         },
         "stolon": {
           "cross_section": "ribbed",
           "sides": 7,
           "taper_exponent": 1,
           "bend": 0.1,
-          "stages": [
-            [
-              0.05,
-              0.4,
-              0.05
-            ],
-            [
-              0.38,
-              0.62,
-              0.35
-            ],
-            [
-              0.78,
-              0.9,
-              0.7
-            ],
-            [
-              1,
-              1,
-              1
-            ]
-          ]
+          "stages": [[0.05, 0.4, 0.05], [0.38, 0.62, 0.35], [0.78, 0.9, 0.7], [1, 1, 1]]
         },
         "tuber": {
           "cross_section": "lobed",
           "sides": 10,
           "taper_exponent": 0.95,
           "bend": 0,
-          "stages": [
-            [
-              0.12,
-              0.35,
-              0.05
-            ],
-            [
-              0.46,
-              0.58,
-              0.35
-            ],
-            [
-              0.78,
-              0.84,
-              0.7
-            ],
-            [
-              1,
-              1,
-              1
-            ]
-          ]
+          "stages": [[0.12, 0.35, 0.05], [0.46, 0.58, 0.35], [0.78, 0.84, 0.7], [1, 1, 1]]
         },
         "vine": {
           "cross_section": "round",
           "sides": 7,
           "taper_exponent": 1.05,
           "bend": 0.12,
-          "stages": [
-            [
-              0.08,
-              0.45,
-              0.05
-            ],
-            [
-              0.42,
-              0.68,
-              0.35
-            ],
-            [
-              0.8,
-              0.9,
-              0.7
-            ],
-            [
-              1,
-              1,
-              1
-            ]
-          ]
+          "stages": [[0.08, 0.45, 0.05], [0.42, 0.68, 0.35], [0.8, 0.9, 0.7], [1, 1, 1]]
         },
         "leaf": {
           "cross_section": "flattened",
           "sides": 4,
           "taper_exponent": 1,
           "bend": 0,
-          "stages": [
-            [
-              0.08,
-              0.18,
-              0.05
-            ],
-            [
-              0.42,
-              0.42,
-              0.35
-            ],
-            [
-              0.8,
-              0.82,
-              0.75
-            ],
-            [
-              1,
-              1,
-              1
-            ]
-          ]
+          "stages": [[0.08, 0.18, 0.05], [0.42, 0.42, 0.35], [0.8, 0.82, 0.75], [1, 1, 1]]
         },
         "cotyledon": {
           "cross_section": "flattened",
           "sides": 4,
           "taper_exponent": 1,
           "bend": 0,
-          "stages": [
-            [
-              0.06,
-              0.3,
-              0.05
-            ],
-            [
-              0.4,
-              0.62,
-              0.35
-            ],
-            [
-              0.8,
-              0.92,
-              0.75
-            ],
-            [
-              1,
-              0.92,
-              1
-            ]
-          ]
+          "stages": [[0.06, 0.3, 0.05], [0.4, 0.62, 0.35], [0.8, 0.92, 0.75], [1, 0.92, 1]]
         },
         "flower": {
           "cross_section": "lobed",
           "sides": 8,
           "taper_exponent": 1,
           "bend": 0,
-          "stages": [
-            [
-              0.18,
-              0.22,
-              0.05
-            ],
-            [
-              0.48,
-              0.45,
-              0.35
-            ],
-            [
-              0.82,
-              0.86,
-              0.75
-            ],
-            [
-              1,
-              1,
-              1
-            ]
-          ]
+          "stages": [[0.18, 0.22, 0.05], [0.48, 0.45, 0.35], [0.82, 0.86, 0.75], [1, 1, 1]]
         },
         "spore_sac": {
           "cross_section": "lobed",
           "sides": 8,
           "taper_exponent": 1,
           "bend": 0,
-          "stages": [
-            [
-              0.14,
-              0.24,
-              0.05
-            ],
-            [
-              0.44,
-              0.5,
-              0.35
-            ],
-            [
-              0.8,
-              0.88,
-              0.75
-            ],
-            [
-              1,
-              1,
-              1
-            ]
-          ]
+          "stages": [[0.14, 0.24, 0.05], [0.44, 0.5, 0.35], [0.8, 0.88, 0.75], [1, 1, 1]]
         }
       },
       "notes": "Per-organ drawn shape and four growth-stage frames (initiation, juvenile, expansion, mature), each [length, width, detail]. Compiled defaults live in organMorphology.ts and are used when this key is absent or malformed; the client and server apply this table through setGrowthGeometryTunables so the organism is drawn from one source."
@@ -984,28 +543,19 @@
     "growth_intent_cooldown": {
       "type": "number",
       "value": 0.2,
-      "range": [
-        0.05,
-        1
-      ],
+      "range": [0.05, 1],
       "notes": "Client growth intent rate limit in seconds"
     },
     "germination_min_moisture": {
       "type": "number",
       "value": 30,
-      "range": [
-        0,
-        100
-      ],
+      "range": [0, 100],
       "notes": "Hard success threshold: local tile moisture (0-100) must be at least this value for the seed to sprout. A player may still attempt below it; the seed dies instead (ADR-026)."
     },
     "germination_min_light": {
       "type": "number",
       "value": 10,
-      "range": [
-        0,
-        100
-      ],
+      "range": [0, 100],
       "notes": "Hard success threshold: local light (0-100) must be at least this value for the seed to sprout. A player may still attempt below it; the seed dies instead (ADR-026)."
     },
     "germination_failure_kills_seed": {
@@ -1016,244 +566,163 @@
     "photosynthesis_energy_per_second": {
       "type": "number",
       "value": 10,
-      "range": [
-        0.1,
-        100
-      ],
+      "range": [0.1, 100],
       "notes": "Base energy production per leaf per second at max light/moisture/minerals"
     },
     "energy_upkeep_per_biomass": {
       "type": "number",
       "value": 0.04,
-      "range": [
-        0.001,
-        0.1
-      ],
+      "range": [0.001, 0.1],
       "notes": "Energy upkeep cost per unit biomass per second"
     },
     "growth_biomass_yield": {
       "type": "number",
       "value": 0.6,
-      "range": [
-        0.2,
-        1
-      ],
+      "range": [0.2, 1],
       "notes": "Share of a part's carbon budget that becomes structural biomass; the rest is respired as construction cost. A part now stores 0.6 of the mass its energy and minerals paid for, so biomass no longer grows 1:1 with energy spent and small parts stop claiming large masses."
     },
     "upkeep_water_per_biomass_per_s": {
       "type": "number",
       "value": 0.004,
-      "range": [
-        0,
-        0.05
-      ],
+      "range": [0, 0.05],
       "notes": "Stored water respired per unit of standing biomass per second (transpiration maintenance). A 6-biomass seedling spends 0.024 water/s, so a 40-water store lasts about 28 minutes with no uptake."
     },
     "upkeep_mineral_per_biomass_per_s": {
       "type": "number",
       "value": 0.0015,
-      "range": [
-        0,
-        0.05
-      ],
+      "range": [0, 0.05],
       "notes": "Stored minerals respired per unit of standing biomass per second as cell walls and enzyme cofactors are maintained and replaced."
     },
     "water_deficit_biomass_loss": {
       "type": "number",
       "value": 0.6,
-      "range": [
-        0,
-        2
-      ],
+      "range": [0, 2],
       "notes": "Biomass lost per unit of water upkeep the plant cannot pay. This is wilting: a dry plant loses structure instead of ignoring the shortfall."
     },
     "mineral_deficit_biomass_loss": {
       "type": "number",
       "value": 0.4,
-      "range": [
-        0,
-        2
-      ],
+      "range": [0, 2],
       "notes": "Biomass lost per unit of mineral upkeep the plant cannot pay; slower than drought because structural minerals are recycled internally first."
     },
     "growth_water_consumption_rate": {
       "type": "number",
       "value": 0.15,
-      "range": [
-        0.1,
-        50
-      ],
+      "range": [0.1, 50],
       "notes": "Water consumed per second of growth time per unit biomass cost"
     },
     "growth_nutrient_consumption_rate": {
       "type": "number",
       "value": 0.1,
-      "range": [
-        0.1,
-        50
-      ],
+      "range": [0.1, 50],
       "notes": "Nutrients (N/P/K) consumed per second of growth time per unit biomass cost"
     },
     "growth_mineral_consumption_rate": {
       "type": "number",
       "value": 0.1,
-      "range": [
-        0.1,
-        50
-      ],
+      "range": [0.1, 50],
       "notes": "Minerals consumed per second of growth time per unit biomass cost. Minerals = structural building blocks (calcium for cell walls, magnesium for chlorophyll, silica for rigidity, trace elements for enzymes)."
     },
     "growth_min_water": {
       "type": "number",
       "value": 12,
-      "range": [
-        0,
-        100
-      ],
+      "range": [0, 100],
       "notes": "Minimum tile water level (0-100) for growth to proceed. Below this, growth pauses."
     },
     "growth_min_nutrients": {
       "type": "number",
       "value": 8,
-      "range": [
-        0,
-        100
-      ],
+      "range": [0, 100],
       "notes": "Minimum tile nutrient level (0-100) for growth to proceed. Below this, growth pauses."
     },
     "growth_min_minerals": {
       "type": "number",
       "value": 6,
-      "range": [
-        0,
-        100
-      ],
+      "range": [0, 100],
       "notes": "Minimum tile mineral level (0-100) for growth to proceed. Below this, growth pauses."
     },
     "growth_min_health": {
       "type": "number",
       "value": 0.35,
-      "range": [
-        0,
-        1
-      ],
+      "range": [0, 1],
       "notes": "Lowest plant health (0-1) at which growth may proceed. Health is the mass-weighted state of every part; a wilting plant must rebuild tissue before it extends."
     },
     "health_photosynthesis_floor": {
       "type": "number",
       "value": 0.5,
-      "range": [
-        0,
-        1
-      ],
+      "range": [0, 1],
       "notes": "Share of photosynthesis a plant keeps at zero health. Damaged tissue fixes less carbon, never none."
     },
     "tissue_repair_per_second": {
       "type": "number",
       "value": 0.08,
-      "range": [
-        0,
-        10
-      ],
+      "range": [0, 10],
       "notes": "Biomass a part regrows per second while the plant is unstressed. Damage comes from drought and mineral shortage; repair is what lets tissue health recover."
     },
     "tissue_repair_energy_per_biomass": {
       "type": "number",
       "value": 8,
-      "range": [
-        1,
-        100
-      ],
+      "range": [1, 100],
       "notes": "Energy spent per unit of biomass regrown by tissue repair."
     },
     "stem_damage_wither_delay_s": {
       "type": "number",
       "value": 30,
-      "range": [
-        0,
-        600
-      ],
+      "range": [0, 600],
       "notes": "Seconds a stem may sit under its tissue quota before the damage starts thinning it. A stem damaged but repaired inside this window does not wither."
     },
     "stem_damage_wither_per_s": {
       "type": "number",
       "value": 0.01,
-      "range": [
-        0,
-        0.2
-      ],
+      "range": [0, 0.2],
       "notes": "Fraction of a stem's tissue quota lost per second once unhealed damage has outlasted the delay. Repair outpaces it while the plant is fed."
     },
     "floating_leaf_min_groundwater": {
       "type": "number",
       "value": 20,
-      "range": [
-        0,
-        100
-      ],
+      "range": [0, 100],
       "notes": "Groundwater (0-100) a floating pad needs under the point it would occupy. A pad cannot grow in dry air."
     },
     "energy_capacity_per_biomass": {
       "type": "number",
       "value": 20,
-      "range": [
-        1,
-        5000
-      ],
+      "range": [1, 5000],
       "notes": "Energy the plant can store per unit of its own total biomass. Storage is a property of the plant, not a global cap."
     },
     "energy_capacity_floor": {
       "type": "number",
       "value": 120,
-      "range": [
-        10,
-        10000
-      ],
+      "range": [10, 10000],
       "notes": "Minimum energy capacity, so a seed can still sprout."
     },
     "water_capacity_per_root_biomass": {
       "type": "number",
       "value": 8,
-      "range": [
-        1,
-        5000
-      ],
+      "range": [1, 5000],
       "notes": "Water the roots can store per unit of root biomass."
     },
     "water_capacity_floor": {
       "type": "number",
       "value": 40,
-      "range": [
-        5,
-        5000
-      ],
+      "range": [5, 5000],
       "notes": "Minimum water capacity of a plant."
     },
     "mineral_capacity_per_root_biomass": {
       "type": "number",
       "value": 8,
-      "range": [
-        1,
-        5000
-      ],
+      "range": [1, 5000],
       "notes": "Minerals the roots can store per unit of root biomass."
     },
     "mineral_capacity_floor": {
       "type": "number",
       "value": 40,
-      "range": [
-        5,
-        5000
-      ],
+      "range": [5, 5000],
       "notes": "Minimum mineral capacity of a plant."
     },
     "initial_energy_fraction": {
       "type": "number",
       "value": 0.5,
-      "range": [
-        0.05,
-        1
-      ],
+      "range": [0.05, 1],
       "notes": "Fraction of energy capacity a new seed starts with."
     },
     "trunk_node": {
@@ -1400,10 +869,7 @@
     "max_child_length_ratio": {
       "type": "number",
       "value": 1.6,
-      "range": [
-        1,
-        4
-      ],
+      "range": [1, 4],
       "notes": "Longest a new segment may be relative to the part it grows out of. A size mutation scales the new part, and without a ceiling a side branch came out several times the length of its trunk: nothing is attached to anything when the proportions are not a plant. Applies to roots and canopy alike."
     }
   }

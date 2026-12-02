@@ -3,26 +3,15 @@
   "roots": [
     {
       "domain": "shared",
-      "paths": [
-        "project.godot",
-        "network",
-        "config",
-        "world.json",
-        "runtime-manifest.json"
-      ]
+      "paths": ["project.godot", "network", "config", "world.json", "runtime-manifest.json"]
     },
     {
       "domain": "client",
-      "paths": [
-        "client",
-        "dev"
-      ]
+      "paths": ["client", "dev"]
     },
     {
       "domain": "authority_engine",
-      "paths": [
-        "authority"
-      ]
+      "paths": ["authority"]
     }
   ],
   "dependencies": [
