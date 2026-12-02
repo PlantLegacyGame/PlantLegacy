@@ -7994,14 +7994,13 @@ const VITALS_CSS = `
     overflow: hidden;
   }
   .pl-vitals__track[hidden] { display: none; }
-  /* One flat colour per state and no transition: a bar that slides is motion the
-     player did not ask for, and a four-stop gradient read as decoration on a
-     three-pixel line. */
+  /* Pale at the empty end, deep green at full: the same four-stop ramp as the
+     structure bar. No transition, so a fill does not slide. */
   .pl-vitals__fill {
     height: 100%;
     width: 100%;
     transform-origin: left center;
-    background: var(--leaf-500);
+    background: linear-gradient(90deg, var(--leaf-400) 0%, var(--leaf-500) 45%, var(--leaf-600) 75%, var(--leaf-700) 100%);
   }
   .pl-vitals__row[data-tone='low'] .pl-vitals__fill { background: var(--gold-400); }
   .pl-vitals__row[data-tone='low'] .pl-vitals__value { color: var(--gold-400); }
