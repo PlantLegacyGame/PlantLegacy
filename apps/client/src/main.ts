@@ -7994,13 +7994,13 @@ const VITALS_CSS = `
     overflow: hidden;
   }
   .pl-vitals__track[hidden] { display: none; }
-  /* Pale at the empty end, deep green at full: the same four-stop ramp as the
-     structure bar. No transition, so a fill does not slide. */
+  /* Pale at the empty end, deep green at full: the one ramp both store bars
+     read (styles.css). */
   .pl-vitals__fill {
     height: 100%;
     width: 100%;
     transform-origin: left center;
-    background: linear-gradient(90deg, var(--leaf-400) 0%, var(--leaf-500) 45%, var(--leaf-600) 75%, var(--leaf-700) 100%);
+    background: var(--store-bar-ramp);
   }
   .pl-vitals__row[data-tone='low'] .pl-vitals__fill { background: var(--gold-400); }
   .pl-vitals__row[data-tone='low'] .pl-vitals__value { color: var(--gold-400); }

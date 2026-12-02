@@ -86,6 +86,17 @@
   --leaf-300: var(--palette-foliage-100);
   --leaf-200: var(--palette-foliage-100);
 
+  /* The one store-bar ramp: the vitals fill and the structure bar both read
+     it, so they cannot drift apart (U08). Pale at the empty end, deep green
+     where the plant is whole - keep the stops in that order. */
+  --store-bar-ramp: linear-gradient(
+    90deg,
+    var(--leaf-400) 0%,
+    var(--leaf-500) 45%,
+    var(--leaf-600) 75%,
+    var(--leaf-700) 100%
+  );
+
   /* Sprout — tender new growth */
   --sprout-300: var(--palette-accent-sprout);
   --sprout-200: var(--palette-leaf-sprout);

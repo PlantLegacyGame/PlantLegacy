@@ -239,11 +239,9 @@ export function createPlantStatusHud(options: PlantStatusHudOptions = {}): Plant
     inset: '0',
     width: '100%',
     transformOrigin: 'left center',
-    // The same green ramp as the vitals store bars (see main.ts): pale at the
-    // empty end, saturated green where the plant is whole. The old light end was
-    // --leaf-300, the near-white foliage step, which looked bleached.
-    background:
-      'linear-gradient(90deg, var(--leaf-400) 0%, var(--leaf-500) 45%, var(--leaf-600) 75%, var(--leaf-700) 100%)',
+    // The green ramp both store bars read (styles.css): pale at the empty end,
+    // saturated green where the plant is whole.
+    background: 'var(--store-bar-ramp)',
     transition: 'transform 160ms ease-out',
   });
   structureTrack.appendChild(structureFill);
