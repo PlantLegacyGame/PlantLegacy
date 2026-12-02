@@ -39,6 +39,9 @@ services:
       CONFIG_DIR: /app/config
       DATABASE_URL: postgres://${POSTGRES_USER:-plant}:${POSTGRES_PASSWORD:-plant}@postgres:5432/${POSTGRES_DB:-plant_legacy}
       READINESS_REQUIRES_DB: "true"
+      # Overrides ops.cors_origins. A staging or production list needs the store
+      # origins too: https://*-production.patchusercontent.com and
+      # https://*.createsummer.com (one * label each).
       CORS_ORIGINS: ${CORS_ORIGINS:-http://127.0.0.1:4173}
     ports:
       - "8080:8080"

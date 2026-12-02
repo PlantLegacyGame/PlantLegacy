@@ -64,9 +64,10 @@
         "http://localhost:5175",
         "http://127.0.0.1:5176",
         "http://localhost:5176",
-        "https://*-production.patchusercontent.com"
+        "https://*-production.patchusercontent.com",
+        "https://*.createsummer.com"
       ],
-      "notes": "Browser origins allowed to call the API. Overridden by CORS_ORIGINS (comma-separated). One * label is allowed: Patch serves a release from <project-id>-production.patchusercontent.com, and that id belongs to Patch, so no deploy can name it in advance."
+      "notes": "Browser origins allowed to call the API. Overridden by CORS_ORIGINS (comma-separated). One * label is allowed: Patch serves a release from <project-id>-production.patchusercontent.com and Summer serves a web build from <game-id>.createsummer.com, and neither id can be named in advance. The same policy answers the WebSocket handshake."
     },
     "health_path": {
       "type": "string",

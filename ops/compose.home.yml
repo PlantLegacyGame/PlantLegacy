@@ -1,0 +1,35 @@
+# Home tunnel: the base stack plus `cloudflared`, for a machine you own.
+#
+#   docker compose -f ops/compose.yml -f ops/compose.home.yml up -d --build
+#
+# `cloudflared` dials out to Cloudflare and reaches the server as
+# http://server:8080 over the compose network, so nothing has to be published to
+# the internet and no router port is opened. Cloudflare terminates TLS, which is
+# what Patch's `connects_to` requires: an https:// and wss:// host name.
+#
+# The tunnel's own settings live in ops/cloudflared/config.yml; its credentials
+# JSON is gitignored and must stay local.
+#
+# The base file still publishes `8080:8080` on the host. The tunnel does not use
+# it — it exists so `curl http://localhost:8080/health` works on the machine. On
+# a shared or untrusted LAN, change that mapping in ops/compose.yml to
+# `"127.0.0.1:8080:8080"`; the tunnel keeps working either way.
+
+services:
+  server:
+    environment:
+      # Cloudflare overwrites X-Forwarded-For on every request. Without this the
+      # rate limiter sees one address — the tunnel's — for every player.
+      TRUST_PROXY: "true"
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    # `--config` because the image's default path is /etc/cloudflared/config.yml
+    # anyway; naming it keeps the command readable next to the volume below.
+    command: tunnel --no-autoupdate --config /etc/cloudflared/config.yml run
+    volumes:
+      - ./cloudflared:/etc/cloudflared:ro
+    depends_on:
+      server:
+        condition: service_started

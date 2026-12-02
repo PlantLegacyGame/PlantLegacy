@@ -1,0 +1,29 @@
+# Cloudflare Tunnel for the home route (docs/deploy.md §9).
+#
+# One file you edit; one file you never commit. `cloudflared tunnel create`
+# writes `<TUNNEL_ID>.json` into ~/.cloudflared — copy it next to this file (it
+# is gitignored) and put the same id here.
+#
+#   cloudflared tunnel login
+#   cloudflared tunnel create plantlegacy          # prints the id
+#   cloudflared tunnel route dns plantlegacy game.example.com
+#   cp ~/.cloudflared/<TUNNEL_ID>.json ops/cloudflared/<TUNNEL_ID>.json
+#
+# Then edit the three placeholders below and run the stack with
+# ops/compose.home.yml, which mounts this folder at /etc/cloudflared.
+
+tunnel: <TUNNEL_ID>
+credentials-file: /etc/cloudflared/<TUNNEL_ID>.json
+
+# Cloudflare terminates TLS for these hostnames; the tunnel speaks plain HTTP to
+# the server container by its compose service name, so no published port is
+# involved and `:8080` never reaches the internet.
+ingress:
+  - hostname: game.example.com
+    service: http://server:8080
+    originRequest:
+      # The tunnel writes X-Forwarded-For; the server only believes it when
+      # TRUST_PROXY=true, which ops/compose.home.yml sets.
+      connectTimeout: 10s
+  # Anything else on this tunnel is a 404, not a fall-through to the server.
+  - service: http_status:404
