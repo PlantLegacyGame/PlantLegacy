@@ -42,6 +42,15 @@ export interface OrganMorphology {
   /**
    * Legacy visual type codes used by the packed mesh path. They are retained as
    * colour families, not as shape definitions: the morphology above owns shape.
+   *
+   * 0 root, 1 woody bark (trunk, thorn), 2 flexible green shoot (vine, culm,
+   * stolon), 3 leaf, 4 seed, 5 flower, 6 spore sac, 7 cotyledon, 8 outline,
+   * 9 upright green shoot (stem, branch). A shoot is green tissue, not bark:
+   * sharing family 1 with the trunk is what drew every seedling as tan
+   * driftwood in the WebGPU pass.
+   *
+   * A flexible shoot keeps family 2 because the wind pass gives 2 its softer
+   * sway: moving a vine to 9 to colour it green would have stiffened it.
    */
   readonly visualType: number;
   /** One frame per band: initiation, juvenile, expansion, mature. */
@@ -146,7 +155,7 @@ export const ORGAN_MORPHOLOGY = {
     bend: 0.05,
     tip: 'growing tip',
     appendages: ['node bands', 'lenticels'],
-    visualType: 1,
+    visualType: 9,
     stages: [
       frame(0.12, 0.55, 0.05),
       frame(0.5, 0.75, 0.4),
@@ -164,7 +173,7 @@ export const ORGAN_MORPHOLOGY = {
     bend: 0.07,
     tip: 'bud',
     appendages: ['branch collar', 'bud scales', 'bark plates'],
-    visualType: 1,
+    visualType: 9,
     stages: [
       frame(0.06, 0.42, 0.05),
       frame(0.4, 0.66, 0.35),

@@ -18,6 +18,9 @@ import {
   farFieldRelief,
   PLANET_BODY_SEGMENTS,
   PLAY_DISK_CELL_M,
+  PLAY_DRY_FLOOR_FADE_M,
+  PLAY_DRY_FLOOR_HOLD_M,
+  PLAY_DRY_FLOOR_M,
   patchLocalSurfaceY,
   planetFacetSag,
   planetGravity,
@@ -32,6 +35,7 @@ import {
   terrainRelief,
   updatePlayDiskSurface,
   updateSurfaceRingOffset,
+  withPlayDryFloor,
 } from './planetSurface.ts';
 
 const RADIUS = 300;
@@ -706,5 +710,34 @@ describe('the lowered disc and the ground query', () => {
     }
     chunked.geometry.dispose();
     whole.geometry.dispose();
+  });
+});
+
+/**
+ * The dry floor is what stops the seas from flooding the one place a player can
+ * stand. Three surfaces read it - the terrain field, the local ocean's bed and
+ * the planet-wide sea's bed - and the orbital land/sea mask used to be the one
+ * that did not, which is how the face seen from orbit grew open water over the
+ * play area (2026-12-01). A regression here is water on top of dry land.
+ */
+describe('withPlayDryFloor', () => {
+  it('lifts a sunk basin at the pole to dry land', () => {
+    const lifted = withPlayDryFloor(0, 0, -6);
+    assert.equal(lifted, PLAY_DRY_FLOOR_M, 'the floor is exactly the play area height');
+    assert.ok(lifted > 6, 'and it is above the 6 m sea level');
+  });
+
+  it('leaves ground that is already dry exactly as it was', () => {
+    const dry = PLAY_DRY_FLOOR_M + 3;
+    assert.equal(withPlayDryFloor(120, 40, dry), dry);
+  });
+
+  it('holds over the play area and then gives the ground back', () => {
+    const hold = withPlayDryFloor(PLAY_DRY_FLOOR_HOLD_M - 1, 0, -6);
+    assert.equal(hold, PLAY_DRY_FLOOR_M, 'still the floor inside the hold');
+    const mid = withPlayDryFloor(PLAY_DRY_FLOOR_HOLD_M + PLAY_DRY_FLOOR_FADE_M * 0.5, 0, -6);
+    assert.ok(mid > -6 && mid < PLAY_DRY_FLOOR_M, `mid-fade should be between (${mid})`);
+    const outer = PLAY_DRY_FLOOR_HOLD_M + PLAY_DRY_FLOOR_FADE_M + 1;
+    assert.equal(withPlayDryFloor(outer, 0, -6), -6, 'the open sea is the ground it was');
   });
 });

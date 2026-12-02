@@ -25,6 +25,25 @@ import type { WebGPUDevice } from './WebGPUDevice.js';
  * analytic ellipsoid impostor pass draws the distant ones.
  */
 
+/**
+ * Pixels per CSS pixel the plant canvas is drawn at, before the browser's own
+ * downsample to the canvas's CSS size. The pass has no MSAA, so this is what
+ * smooths its edges; see `resize`.
+ */
+const SUPERSAMPLE = 2;
+
+/**
+ * Samples per pixel for the plant pass's colour and depth targets.
+ *
+ * The pass had none, so every plant edge was one hard sample: a keep-out fence,
+ * a leaf blade and the ink shell around them all drew as a staircase. Supersampling
+ * the whole canvas was meant to cover for that, but the canvas is sized from the
+ * scene's own pixel ratio, which the quality controller drops to 0.75 - so the
+ * buffer ended up barely denser than the screen and the staircase survived.
+ * Four samples on the attachments resolve the edge itself, at any ratio.
+ */
+const MSAA_SAMPLES = 4;
+
 /** Texels across the ground height map the mesh pass occludes against. */
 const GROUND_MAP_SIZE = 64;
 /** Metres the map spans, centred on the viewer when it is baked. */
@@ -32,7 +51,10 @@ const GROUND_MAP_EXTENT_M = 200;
 /** Terrain samples taken per frame while a map bakes. */
 const GROUND_MAP_CHUNK = 512;
 
-const FRAME_FLOATS = 100;
+// 104 floats, 416 bytes: a uniform struct's size is rounded up to a multiple of
+// 16, so the two floats the aperture bounds added left the buffer 8 bytes short
+// and the cull pass's bind group invalid.
+const FRAME_FLOATS = 104;
 /**
  * The f32 fields of `FrameUniforms` in `shaders/common.wgsl`, in order.
  *
@@ -85,7 +107,11 @@ export const FRAME_UNIFORM_FIELDS = [
   'sunWarmth',
   'groundMapOrigin',
   'groundMapExtent',
-  '_groundMapPad',
+  'rimTestEnabled',
+  'rootSightApertureTopY',
+  'rootSightApertureBottomY',
+  '_pad0',
+  '_pad1',
 ] as const;
 const FRAME_BYTES = FRAME_FLOATS * 4;
 // Must match the WGSL array stride of PlantData, not its member count: the
@@ -348,9 +374,12 @@ export class WebGPURenderer {
   private indexBuffer: GPUBuffer | null = null;
   private jointBuffer: GPUBuffer | null = null;
   private depthTexture: GPUTexture | null = null;
+  /** Multisampled colour target; its resolve is what reaches the canvas. */
+  private msaaColorTexture: GPUTexture | null = null;
 
   private computePipeline: GPUComputePipeline | null = null;
   private meshPipeline: GPURenderPipeline | null = null;
+  private inkPipeline: GPURenderPipeline | null = null;
   private sharedPipelineLayout: GPUPipelineLayout | null = null;
   /** Analytic ellipsoid pass for the 12 px and below band. */
   private impostorPipeline: GPURenderPipeline | null = null;
@@ -377,6 +406,10 @@ export class WebGPURenderer {
   private indexCapacityBytes = 0;
   private vertexCount = 0;
   private indexCount = 0;
+  // Supersampling factor for the plant canvas: see `resize`.
+  /** Index range of the ink shell, drawn after the body with the outline pipeline. */
+  private inkIndexStart = 0;
+  private inkIndexCount = 0;
   private plantCount = 0;
 
   private rainParticleCount = 0;
@@ -385,6 +418,8 @@ export class WebGPURenderer {
   private builtPlants: PlantRenderPlant[] = [];
 
   private pendingNodes: PlantNodeData[] = [];
+  /** The plant records last uploaded, so a new terrain can re-upload them. */
+  private lastPlantData: PlantRenderPlant[] | null = null;
   private pendingNowMs = 0;
   private lastBuildTimeMs = Number.NEGATIVE_INFINITY;
   private lastBuildNodeCount = -1;
@@ -432,6 +467,18 @@ export class WebGPURenderer {
   /** The eye is below the soil surface while Root Sight is open. */
   private cameraUnderSoil = false;
   private rootSightSoilOpacity = 0.45;
+  /**
+   * Whether the plant pass hides what the pit's lip stands in front of.
+   *
+   * On by default; the dev panel and tests turn it off to compare the plant pass
+   * with and without that test, which a shader edit cannot do (a WGSL change
+   * reloads the page and the plant under inspection is gone).
+   */
+  public rimTestEnabled = true;
+  /** Highest ground under the opening: the cut's ceiling, from the soil uniforms. */
+  private rootSightApertureTopY = 0;
+  /** Floor of the cut: below this the cavity is under soil again. */
+  private rootSightApertureBottomY = 0;
   // Shader time base. Vertex spawnTime values come from performance.now()/1000,
   // so anchor frame.time to the same clock instead of starting at zero.
   private time = performance.now() / 1000;
@@ -579,6 +626,9 @@ export class WebGPURenderer {
       label: 'Texture array sampler',
       magFilter: 'linear',
       minFilter: 'linear',
+      // Blend between levels; without this the chain is ignored and a distant
+      // stem still samples level 0.
+      mipmapFilter: 'linear',
       addressModeU: 'repeat',
       addressModeV: 'repeat',
     });
@@ -686,6 +736,42 @@ export class WebGPURenderer {
         depthWriteEnabled: true,
         depthCompare: 'less',
       },
+      multisample: { count: MSAA_SAMPLES },
+    });
+
+    // The ink pass: the same geometry again, from the ink shell's reversed
+    // winding. Its back faces are the far side of the expanded copy, so it only
+    // survives where the body is not in front of it - the drawn line the mesh
+    // path has and this pass never did. It writes no depth: a line must not
+    // stand in front of the surface it belongs to.
+    this.inkPipeline = device.createRenderPipeline({
+      label: 'Plant ink pipeline',
+      layout: this.sharedPipelineLayout,
+      vertex: {
+        module: meshModule,
+        entryPoint: 'vs_main',
+        buffers: [PLANT_VERTEX_BUFFER_LAYOUT],
+      },
+      fragment: {
+        module: meshModule,
+        entryPoint: 'fs_main',
+        targets: [
+          {
+            format: presentationFormat,
+            blend: {
+              color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+              alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+            },
+          },
+        ],
+      },
+      primitive: { topology: 'triangle-list', cullMode: 'back' },
+      depthStencil: {
+        format: 'depth24plus',
+        depthWriteEnabled: false,
+        depthCompare: 'less',
+      },
+      multisample: { count: MSAA_SAMPLES },
     });
 
     // The impostor pass reads the frame, the compute pass's tier output, each
@@ -757,6 +843,7 @@ export class WebGPURenderer {
         depthWriteEnabled: false,
         depthCompare: 'less-equal',
       },
+      multisample: { count: MSAA_SAMPLES },
     });
 
     // Rain pipeline (transparent, renders after plants)
@@ -810,6 +897,7 @@ export class WebGPURenderer {
         depthWriteEnabled: false,
         depthCompare: 'less-equal',
       },
+      multisample: { count: MSAA_SAMPLES },
     });
 
     if (!this.frameUniformBuffer || !this.plantBuffer || !this.renderBuffer) {
@@ -905,14 +993,26 @@ export class WebGPURenderer {
     }
 
     this.depthTexture?.destroy();
+    this.msaaColorTexture?.destroy();
     const canvas = this.device.getCanvas();
+    const size = {
+      width: Math.max(1, canvas.width),
+      height: Math.max(1, canvas.height),
+    };
     this.depthTexture = device.createTexture({
       label: 'WebGPU plant depth',
-      size: {
-        width: Math.max(1, canvas.width),
-        height: Math.max(1, canvas.height),
-      },
+      size,
       format: 'depth24plus',
+      sampleCount: MSAA_SAMPLES,
+      usage: GPUTextureUsage.RENDER_ATTACHMENT,
+    });
+    // Every pipeline draws into this, and the pass resolves it onto the canvas
+    // texture. It has to be the canvas's own format: a resolve target must match.
+    this.msaaColorTexture = device.createTexture({
+      label: 'WebGPU plant msaa colour',
+      size,
+      format: navigator.gpu.getPreferredCanvasFormat(),
+      sampleCount: MSAA_SAMPLES,
       usage: GPUTextureUsage.RENDER_ATTACHMENT,
     });
   }
@@ -941,7 +1041,11 @@ export class WebGPURenderer {
     soilOpacity = 0.45,
     apertureRadius = 0,
     eyeWindowRadius = 0,
+    apertureTopY = 0,
+    apertureBottomY = 0,
   ): void {
+    this.rootSightApertureTopY = apertureTopY;
+    this.rootSightApertureBottomY = apertureBottomY;
     this.rootSightEnabled = enabled;
     this.rootSightProgress = THREE.MathUtils.clamp(progress, 0, 1);
     this.rootSightCenter.copy(center);
@@ -1069,9 +1173,12 @@ export class WebGPURenderer {
     this.uploadVertices(device, built.vertices);
     this.uploadIndices(device, built.indices);
     this.uploadPlantData(device, built.plantData);
+    this.lastPlantData = built.plantData;
 
     this.vertexCount = built.vertices.byteLength / PLANT_VERTEX_STRIDE;
     this.indexCount = built.indices.length;
+    this.inkIndexStart = built.inkIndexStart;
+    this.inkIndexCount = built.inkIndexCount;
     this.plantCount = Math.min(built.plantData.length, this.config.maxPlants);
     this.builtPlants = built.plantData;
 
@@ -1143,7 +1250,10 @@ export class WebGPURenderer {
         },
         format: 'rgba8unorm',
         usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
-        mipLevelCount: 1,
+        // A full chain, built below: without one the sampler had a single level
+        // to pick from and every distant stem kept its 256-texel grain (shimmer),
+        // while the sampler's linear minification had nothing to blend into.
+        mipLevelCount: Math.floor(Math.log2(Math.max(1, this.config.textureArraySize))) + 1,
       });
       this.textureArrays?.set(texType, texture);
       this.generateProceduralTexture(device, texType);
@@ -1163,17 +1273,65 @@ export class WebGPURenderer {
       const data = new Uint8Array(bytesPerLayer);
       this.fillTextureLayer(data, size, type, layer);
       device.queue.writeTexture(
-        { texture, origin: { x: 0, y: 0, z: layer } },
+        { texture, origin: { x: 0, y: 0, z: layer }, mipLevel: 0 },
         data,
         { bytesPerRow: size * 4, rowsPerImage: size },
         { width: size, height: size, depthOrArrayLayers: 1 },
       );
+      this.writeMipChain(device, texture, layer, data, size);
     }
-    // Note: WebGPU doesn't have built-in mipmap generation.
-    // Using single mip level (base) with linear filtering.
-    // For production, mipmaps would be generated via compute shader with
-    // per-mip-level texture views, but that requires multiple bind groups
-    // and dispatch calls. Skipping for now to avoid complexity.
+  }
+
+  /**
+   * Box-filter one generated layer down to the last mip level.
+   *
+   * WebGPU has no built-in mip generation, and these layers are generated on
+   * the CPU, so the chain is built here: each level is the average of the four
+   * texels under it. Level 0 is what a close-up shows, so this changes nothing
+   * under the player's nose - it is what stops the grain crawling on a plant ten
+   * metres away and lets the shader's computed LOD land somewhere useful.
+   */
+  private writeMipChain(
+    device: GPUDevice,
+    texture: GPUTexture,
+    layer: number,
+    base: Uint8Array,
+    size: number,
+  ): void {
+    let source = base;
+    let sourceSize = size;
+    let level = 1;
+    while (sourceSize > 1) {
+      const nextSize = Math.max(1, sourceSize >> 1);
+      const next = new Uint8Array(nextSize * nextSize * 4);
+      for (let y = 0; y < nextSize; y += 1) {
+        for (let x = 0; x < nextSize; x += 1) {
+          const target = (y * nextSize + x) * 4;
+          for (let channel = 0; channel < 4; channel += 1) {
+            let sum = 0;
+            let count = 0;
+            for (let dy = 0; dy < 2; dy += 1) {
+              const sy = Math.min(sourceSize - 1, y * 2 + dy);
+              for (let dx = 0; dx < 2; dx += 1) {
+                const sx = Math.min(sourceSize - 1, x * 2 + dx);
+                sum += source[(sy * sourceSize + sx) * 4 + channel] ?? 0;
+                count += 1;
+              }
+            }
+            next[target + channel] = Math.round(sum / Math.max(1, count));
+          }
+        }
+      }
+      device.queue.writeTexture(
+        { texture, origin: { x: 0, y: 0, z: layer }, mipLevel: level },
+        next,
+        { bytesPerRow: nextSize * 4, rowsPerImage: nextSize },
+        { width: nextSize, height: nextSize, depthOrArrayLayers: 1 },
+      );
+      source = next;
+      sourceSize = nextSize;
+      level += 1;
+    }
   }
 
   /** C02b: Fill a single texture layer with procedural content */
@@ -1348,6 +1506,13 @@ export class WebGPURenderer {
   /** Terrain height under (x, z), from the same function the ground is drawn from. */
   setGroundHeightAt(sample: (x: number, z: number) => number): void {
     this.groundHeightAt = sample;
+    // Every plant's soil height is baked into its record, and the passes cull
+    // below it; without this the ground could be hidden to show the roots and
+    // the mesh would keep clipping them until the next rebuild.
+    const device = this.device.getDevice();
+    if (device && this.lastPlantData) {
+      this.uploadPlantData(device, this.lastPlantData);
+    }
     this.rebuildRainField(true);
     // A new terrain function invalidates the map the mesh pass occludes against.
     this.groundMapOrigin = { x: Number.NaN, z: Number.NaN };
@@ -1505,8 +1670,14 @@ export class WebGPURenderer {
   resize(width: number, height: number, pixelRatio: number): void {
     const canvas = this.device.getCanvas();
     const ratio = Number.isFinite(pixelRatio) && pixelRatio > 0 ? pixelRatio : 1;
-    const targetWidth = Math.max(1, Math.floor(width * ratio));
-    const targetHeight = Math.max(1, Math.floor(height * ratio));
+    // Draw at twice the scene's pixel ratio. The quality controller can drop that
+    // ratio to 0.75, and the plant canvas follows it, so this keeps the plants at
+    // roughly one device pixel per pixel even when the world under them is being
+    // rendered at three quarters of the screen's resolution. The edges themselves
+    // are the attachments' job (see MSAA_SAMPLES); this is only headroom for the
+    // buffer so a quality step does not soften the plants too.
+    const targetWidth = Math.max(1, Math.floor(width * ratio * SUPERSAMPLE));
+    const targetHeight = Math.max(1, Math.floor(height * ratio * SUPERSAMPLE));
 
     if (canvas.width !== targetWidth) {
       canvas.width = targetWidth;
@@ -1532,6 +1703,7 @@ export class WebGPURenderer {
     const canvas = this.device.getCanvas();
     if (
       !this.depthTexture ||
+      !this.msaaColorTexture ||
       this.depthTexture.width !== Math.max(1, canvas.width) ||
       this.depthTexture.height !== Math.max(1, canvas.height)
     ) {
@@ -1553,8 +1725,9 @@ export class WebGPURenderer {
     }
 
     const colorView = context.getCurrentTexture().createView();
+    const msaaColorView = this.msaaColorTexture?.createView();
     const depthView = this.depthTexture?.createView();
-    if (!depthView) {
+    if (!depthView || !msaaColorView) {
       return;
     }
 
@@ -1564,7 +1737,10 @@ export class WebGPURenderer {
       label: 'Plant opaque pass',
       colorAttachments: [
         {
-          view: colorView,
+          // Drawn multisampled, resolved to the canvas texture on store: the
+          // sample coverage is the antialiasing the pass never had.
+          view: msaaColorView,
+          resolveTarget: colorView,
           clearValue: { r: 0, g: 0, b: 0, a: 0 },
           loadOp: 'clear',
           storeOp: 'store',
@@ -1592,7 +1768,13 @@ export class WebGPURenderer {
       renderPass.setBindGroup(0, this.meshBindGroup);
       renderPass.setVertexBuffer(0, this.vertexBuffer);
       renderPass.setIndexBuffer(this.indexBuffer, 'uint32');
-      renderPass.drawIndexed(this.indexCount);
+      const inkCount = this.inkPipeline ? Math.min(this.inkIndexCount, this.indexCount) : 0;
+      const bodyCount = Math.max(0, this.indexCount - inkCount);
+      renderPass.drawIndexed(bodyCount);
+      if (inkCount > 0 && this.inkPipeline) {
+        renderPass.setPipeline(this.inkPipeline);
+        renderPass.drawIndexed(inkCount, 1, Math.min(this.inkIndexStart, bodyCount), 0, 0);
+      }
     }
 
     renderPass.end();
@@ -1604,7 +1786,8 @@ export class WebGPURenderer {
       label: 'Plant transparent pass',
       colorAttachments: [
         {
-          view: colorView,
+          view: msaaColorView,
+          resolveTarget: colorView,
           loadOp: 'load', // Load color from opaque pass
           storeOp: 'store',
         },
@@ -1786,7 +1969,17 @@ export class WebGPURenderer {
     data[96] = this.groundMapSent.x;
     data[97] = this.groundMapSent.z;
     data[98] = this.groundMapReady ? GROUND_MAP_EXTENT_M : 0;
-    data[99] = 0;
+    // 1 unless a diagnostic turns the pit's lip test off. It is a live switch
+    // rather than a rebuild because toggling a shader to A/B it reloads the page
+    // and loses the plant being measured.
+    data[99] = this.rimTestEnabled ? 1 : 0;
+    // The vertical bounds of the soil the cavity cuts out. With these the plant
+    // pass can test the cut's volume instead of a ring at its mouth.
+    data[100] = this.rootSightApertureTopY;
+    data[101] = this.rootSightApertureBottomY;
+    // Tail padding: the struct is 16-byte aligned on the GPU.
+    data[102] = 0;
+    data[103] = 0;
 
     device.queue.writeBuffer(this.frameUniformBuffer, 0, data);
 
@@ -2052,6 +2245,7 @@ export class WebGPURenderer {
     this.indexBuffer?.destroy();
     this.jointBuffer?.destroy();
     this.depthTexture?.destroy();
+    this.msaaColorTexture?.destroy();
 
     // C02b: Destroy texture arrays
     if (this.textureArrays) {
@@ -2069,6 +2263,7 @@ export class WebGPURenderer {
     this.indexBuffer = null;
     this.jointBuffer = null;
     this.depthTexture = null;
+    this.msaaColorTexture = null;
     this.textureArrays = null;
     this.textureArraySampler = null;
     this.rainInstanceBuffer = null;

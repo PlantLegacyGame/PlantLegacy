@@ -118,6 +118,26 @@ export const CAVITY_MOUTH_OVERHANG = 1.0;
 export const CAVITY_CUT_OVERREACH = 1.02;
 
 /**
+ * Narrowest opening the soil draws, metres.
+ *
+ * A seedling's cavity is centimetres across, and a hole below this is thinner
+ * than the lip cut around it, so the soil keeps a floor under it. The plant pass
+ * reads the same floor: it decides which fragments the lip hides, and a second
+ * opinion on the opening's size put its test's edge inside the hole.
+ */
+export const CAVITY_LIP_MIN_RADIUS_M = 0.05;
+
+/**
+ * Outer edge of the earthen lip at the cut, as a multiple of its inner radius.
+ *
+ * The soil fades from the cavity wall colour to open ground across this band. It
+ * is also the last ring of soil that can stand between the eye and a plant down
+ * the shaft, so the plant pass's rim test ends here rather than at a number of
+ * its own.
+ */
+export const CAVITY_LIP_OUTER_FACTOR = 1.35;
+
+/**
  * How far past the opening the water is cleared, in apertures, while Root Sight
  * is open.
  *

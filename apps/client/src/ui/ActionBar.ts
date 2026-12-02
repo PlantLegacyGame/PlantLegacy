@@ -98,15 +98,16 @@ const STYLE = `
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 5px;
-    padding: 6px;
+    gap: 4px;
+    padding: 0;
+    font-size: var(--font-1);
     box-sizing: border-box;
-    border: 1px solid var(--hud-border);
-    border-radius: 16px;
-    background: linear-gradient(180deg, rgba(18, 23, 14, 0.86), rgba(10, 13, 8, 0.92));
-    box-shadow: var(--hud-shadow-sm);
+    /* No frame: the rail is a column of draws, and a box around them was the
+       loudest piece of chrome on the screen. */
+    border: none;
+    border-radius: 2px;
+    background: none;
     pointer-events: auto;
-    transition: opacity 160ms ease;
   }
   .pl-actionbar[hidden] { display: none; }
   /* A column, not a row: the bottom strip belongs to the hotbar and the pouch, so
@@ -116,7 +117,7 @@ const STYLE = `
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 5px;
+    gap: 4px;
   }
   .pl-actionbar__btn {
     position: relative;
@@ -125,42 +126,40 @@ const STYLE = `
     width: 42px;
     height: 42px;
     padding: 0;
-    border: 1px solid transparent;
-    border-radius: 12px;
-    background: rgba(42, 52, 30, 0.5);
+    border: none;
+    border-radius: 2px;
+    background: color-mix(in srgb, var(--bone-100) 7%, transparent);
     color: var(--bone-200);
     font: inherit;
     cursor: pointer;
-    transition: background 140ms ease, border-color 140ms ease, transform 120ms ease, color 140ms ease;
   }
   .pl-actionbar__btn:hover {
-    background: rgba(90, 144, 46, 0.26);
-    border-color: var(--leaf-500);
+    background: color-mix(in srgb, var(--leaf-500) 18%, transparent);
     color: var(--leaf-200);
   }
-  .pl-actionbar__btn:active { transform: scale(0.94); }
   .pl-actionbar__btn:focus-visible {
     outline: 2px solid var(--leaf-300);
     outline-offset: 2px;
   }
   .pl-actionbar__btn[aria-pressed='true'] {
-    background: linear-gradient(180deg, var(--leaf-400), var(--leaf-600));
-    border-color: var(--leaf-300);
-    color: #0d1408;
+    background: var(--leaf-500);
+    color: var(--bark-900);
   }
   .pl-actionbar__glyph { display: block; width: 21px; height: 21px; }
   .pl-actionbar__key {
     position: absolute;
     right: -3px;
     bottom: -3px;
-    min-width: 13px;
-    padding: 0 3px;
-    border-radius: 4px;
-    border: 1px solid rgba(239, 233, 216, 0.18);
-    background: rgba(8, 11, 6, 0.86);
+    min-width: 15px;
+    padding: 0 2px;
+    border-radius: 2px;
+    background: rgba(8, 11, 6, 0.82);
     color: var(--bone-300);
-    font-size: 9px;
-    line-height: 12px;
+    /* kbd is monospace in every engine's own sheet; the badge is a key, not code. */
+    font-family: inherit;
+    font-size: var(--font-1);
+    font-weight: 400;
+    line-height: 15px;
     text-align: center;
     letter-spacing: 0;
     pointer-events: none;
@@ -175,15 +174,15 @@ const STYLE = `
     position: absolute;
     top: -5px;
     right: -5px;
-    min-width: 16px;
-    height: 16px;
-    padding: 0 4px;
-    border-radius: 999px;
+    min-width: 15px;
+    height: 15px;
+    padding: 0 3px;
+    border-radius: 2px;
     background: var(--ember-500, #ee7040);
-    color: #180b06;
-    font-size: 10px;
-    font-weight: 800;
-    line-height: 16px;
+    color: var(--bark-900);
+    font-size: var(--font-1);
+    font-weight: 700;
+    line-height: 15px;
     text-align: center;
     box-shadow: 0 0 0 2px rgba(10, 13, 8, 0.9);
     pointer-events: none;
@@ -203,9 +202,6 @@ const STYLE = `
     .pl-actionbar__row { gap: 3px; }
     .pl-actionbar__btn { width: 34px; height: 34px; border-radius: 10px; }
     .pl-actionbar__glyph { width: 17px; height: 17px; }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .pl-actionbar__btn { transition: none; }
   }
 `;
 export function createActionBar(options: ActionBarOptions): ActionBarAPI {

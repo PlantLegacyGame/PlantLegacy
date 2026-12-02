@@ -839,6 +839,25 @@ if (vWaterDepth <= 0.0) discard;
     alpha *= cavityAlpha;
     if (alpha < 0.01) discard;
 
+    // The open sea is lit by the sun over *it*, never by the sky over the play
+    // area. Every reflection above is sampled from the sky's own colours, which
+    // are the colours of the hour at the pole: at the play area's noon every
+    // ocean on the night hemisphere mirrored a bright horizon and read as
+    // luminous cyan patches against a black planet - the water half of "one side
+    // of the planet is pitch black" (2026-12-01). One planet, one sun: the same
+    // rule the cloud deck and the orbital face already follow.
+    //
+    // Before the air below, not after it: the air in front of the water is lit
+    // by the sun at the place the eye is looking, and multiplying the finished
+    // pixel darkened that haze along with the sea, so the terminator lost the
+    // band over water that the land beside it kept.
+    if (uPlanetSeaCentre.w > 0.5 || uOceanMode > 0.5) {
+      float seaDay = smoothstep(-0.18, 0.35, dot(localUp, sunDirN));
+      // A night sea is a silhouette. It keeps a tenth of its colour - starlight
+      // on a crest, not a lamp - instead of going to pure black water.
+      color *= mix(0.10, 1.0, seaDay);
+    }
+
     // Aerial perspective on the sheet itself. Both ends of the ray are used, so
     // the water keeps its colour from orbit and fades into the horizon from the
     // ground, exactly as the soil it lies in does.

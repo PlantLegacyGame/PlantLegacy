@@ -21,12 +21,33 @@ const numberValue = (key: string): number => {
   return value;
 };
 
-test('the resolution lever has room below and above the tier base', () => {
+test('the resolution lever has room above the floor', () => {
   const floor = numberValue('resolution_floor');
   const ceiling = numberValue('max_pixel_ratio');
-  assert.ok(floor < 1, `resolution_floor ${floor} leaves no room to degrade`);
+  // The floor is where the frame stops being upscaled, so it may be 1; what it
+  // may never be is above the ceiling, or the band has no lever at all. On a
+  // dense display the ceiling is the display's own ratio, so the band still
+  // spends from there down to 1 (1.425 -> 1.0 on the reference machine), and
+  // below that it spends draw distance and then the tier.
+  assert.ok(floor > 0 && floor <= 1, `resolution_floor ${floor} must be 0..1`);
   assert.ok(ceiling > 1, `max_pixel_ratio ${ceiling} leaves no room to recover`);
   assert.ok(floor < ceiling, 'the pixel-ratio range is inverted');
+  assert.ok(numberValue('draw_distance_floor') < 1, 'no lever is left below the floor');
+});
+
+/**
+ * The emergency floor is the one that reintroduced the blur: at 0.75 the whole
+ * frame, the raymarched plant most of all, was drawn at three quarters of the
+ * screen and upscaled. It may exist as a band, but never below the normal floor.
+ */
+test('the emergency floor never undercuts the normal floor', () => {
+  const floor = numberValue('resolution_floor');
+  const emergency = numberValue('resolution_floor_emergency');
+  assert.ok(emergency <= 1, `resolution_floor_emergency ${emergency} must be 0..1`);
+  assert.ok(
+    emergency >= floor - 1e-9,
+    `resolution_floor_emergency ${emergency} undercuts resolution_floor ${floor}`,
+  );
 });
 
 test('the quality band is ordered and non-zero', () => {

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { ORBITAL_SHELL_FADE_END_M, ORBITAL_SHELL_FADE_START_M } from '../orbitalShell.ts';
 import { applySoilFragmentShader, applySoilVertexShader } from './shaderOverrides.ts';
 
 const STOCK_FRAGMENT = [
@@ -146,4 +147,28 @@ test('the soil drops only the pit-facing cap of the bubble around a buried eye',
   // And it must still not be the old half-space: a bare plane through the eye
   // deleted whole hillsides from the surface view.
   assert.doesNotMatch(fragment, /distance\(vSoilWorldPos, uRootSightCamera\) < [0-9.]+ \|\|/);
+});
+
+test('the soil night fill fades out in the orbital face\u2019s own band', () => {
+  // The fill is what stops the player's own ground going black at night, and it
+  // is also what turned the whole night hemisphere brown when seen from orbit.
+  // It used to be suppressed from 60 km to 160 km while the orbital face fades
+  // in from 25 km to 60 km, so for the whole handover the half-drawn shell sat
+  // over a night hemisphere at full fill: at 40 km the body was uniformly lit
+  // brown, at 200 km it was dark (2026-12-01). One band, or the two faces drift
+  // apart again.
+  const band = new RegExp(
+    `float orbitalView = smoothstep\\(\\s*${ORBITAL_SHELL_FADE_START_M}\\.0,\\s*${ORBITAL_SHELL_FADE_END_M}\\.0,\\s*eyeAltitude\\s*\\)`,
+  );
+  assert.match(fragment, band);
+  // And the quantity has to be the eye's altitude above the body - the same one
+  // the shell's fade takes - not the eye-to-fragment distance, which varies
+  // across the disc under a shell of uniform opacity.
+  assert.match(
+    fragment,
+    /float eyeAltitude =\s*uPlanetEnabled > 0\.5\s*\? max\(0\.0, length\(cameraPosition - uPlanetCenter\) - uPlanetRadius\)/,
+  );
+  // And the soil's own night floor has to leave with it: a constant 0.35 keeps
+  // the night hemisphere at a third of its albedo however dark the fill gets.
+  assert.match(fragment, /mix\(0\.35, 0\.0, orbitalView\)/);
 });

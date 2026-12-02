@@ -49,8 +49,11 @@ import {
   type ShadowPatch,
   shadowPatchKey,
 } from './PlantContactShadows.ts';
+import { bladeFrameFor } from './plant/bladeFrame.ts';
+import { bladeSizeFor, DEFAULT_MAX_LEAF_SIZE } from './plant/bladeSize.ts';
 import type { HeadCaptureSource } from './plant/headCapture.ts';
 import { jointElbow, MIN_ELBOW_ANGLE } from './plant/jointElbow.ts';
+import { leafSurfacePoints } from './plant/leafSurface.ts';
 import {
   geometryKey,
   lookAppliesTo,
@@ -175,6 +178,13 @@ interface MeshSegmentData {
   /** Mid-segment lateral bow, in metres. */
   bend: number;
   /**
+   * Which way that bow points, in world space: the tube's local +X.
+   *
+   * A child that leaves part-way along a parent has to start on the bent tube
+   * the player sees, not on the straight line between its two ends.
+   */
+  bendAxis: THREE.Vector3;
+  /**
    * The turns this segment makes at its joints, in its own frame.
    *
    * The joints do not move for them: a child that leaves at an angle either
@@ -222,7 +232,7 @@ export const DEFAULT_MESH_QUALITY: MeshQualityConfig = {
   jointHeightSegments: 10,
   maxLeavesPerNode: 6,
   jointScale: 0.55,
-  maxLeafSize: 0.45,
+  maxLeafSize: DEFAULT_MAX_LEAF_SIZE,
 };
 
 // Scratch colour for mutation tinting, so the per-organ base colour is kept.
@@ -391,37 +401,6 @@ function buildLeafGeometry(
   return geometry;
 }
 
-/** The blade's surface, row-major, base at u = 0 and tip along +X. */
-function leafSurfacePoints(
-  length: number,
-  width: number,
-  rows: number,
-  cols: number,
-  isCotyledon: boolean,
-): number[] {
-  const positions: number[] = [];
-
-  for (let row = 0; row <= rows; row += 1) {
-    const u = row / rows;
-    const profile =
-      Math.sin(Math.PI * u) ** (isCotyledon ? 0.45 : 0.75) *
-      (isCotyledon ? 1 : 0.72 + 0.28 * (1 - u));
-    for (let col = 0; col <= cols; col += 1) {
-      const v = (col / cols) * 2 - 1;
-      const x = length * u;
-      const y = width * 0.5 * profile * v;
-      // Cup the blade toward its normal and raise the midrib slightly. The
-      // centre line catches a highlight, so the leaf reads as a lamina rather
-      // than a flat coloured card.
-      const cup = width * 0.055 * Math.sin(Math.PI * u) * (1 - v * v);
-      const midrib = width * 0.035 * Math.max(0, 1 - Math.abs(v) * 5) * Math.sin(Math.PI * u);
-      const z = cup + midrib - width * 0.02 * Math.abs(v) * profile;
-      positions.push(x, y, z);
-    }
-  }
-  return positions;
-}
-
 /**
  * The ink under a blade: a band that follows the blade's own silhouette.
  *
@@ -488,6 +467,13 @@ function buildLeafOutlineGeometry(
 
 /** How close to its parent's tip a child may leave before the tip turns for it. */
 const TIP_ATTACH = 0.85;
+/**
+ * How much of its own shank a non-foliar child keeps at a junction.
+ *
+ * Sized from the parent's local radius alone, a lateral that leaves where the
+ * parent has tapered to nothing gets a hairline base and reads as detached.
+ */
+const JUNCTION_MIN_SHANK = 0.5;
 
 /** Which way a node's own part runs, from where it leaves its parent to its tip. */
 function parentDirection(parent: {
@@ -1311,6 +1297,14 @@ export class MeshPlantRenderer {
       // the parent carrying it. This used to be the parent's full radius, which
       // drew a branch off a trunk as a cone 2.65x its own thickness.
       let tubeStartRadius = jointStartRadius(parentRadiusAtAttach, tubeEndRadius, softPart);
+      // A junction is a knuckle, not a hairline. A lateral that leaves a parent
+      // where the parent has tapered to almost nothing - a root's last third -
+      // was sized from that local radius alone: its base came out two or three
+      // millimetres wide and the two parts read as detached, joined by a thread
+      // of root-coloured tissue. The base keeps a share of the child's own shank.
+      if (!softPart) {
+        tubeStartRadius = Math.max(tubeStartRadius, tubeEndRadius * JUNCTION_MIN_SHANK);
+      }
 
       // Anything emerging from a seed starts thin so the seed never turns into
       // a cone with a giant base.
@@ -1341,6 +1335,25 @@ export class MeshPlantRenderer {
           growsUp: segmentEnd.y > parent.position.y,
         });
         segmentStart = new THREE.Vector3(start.x, start.y, start.z);
+      } else if (
+        typeof node.attachFraction === 'number' &&
+        node.attachFraction < 1 &&
+        parent.parentAttachPosition &&
+        parentSegment
+      ) {
+        // On the parent's *drawn* centre line, not the straight line between its
+        // two ends. A root bows by up to 12% of its length, so at a fraction of
+        // 0.6 the chord sits centimetres off the tube the player sees: the child
+        // began in mid-air beside its parent and only the base disc crossed back.
+        const t = Math.min(1, Math.max(0, node.attachFraction));
+        const drawnEnd = parentSegment.p0.clone().lerp(parentSegment.p1, parentGrowth);
+        segmentStart = parentSegment.p0.clone().lerp(drawnEnd, t);
+        if (parentSegment.bendAxis && Math.abs(parentSegment.bend) > 1e-5) {
+          segmentStart.addScaledVector(
+            parentSegment.bendAxis,
+            parentSegment.bend * Math.sin(Math.PI * t),
+          );
+        }
       } else if (
         typeof node.attachFraction === 'number' &&
         node.attachFraction < 1 &&
@@ -1550,15 +1563,16 @@ export class MeshPlantRenderer {
         const isCotyledon = node.nodeType === 'cotyledon';
         // Cotyledons are seed leaves: fleshy and large enough to read as the
         // first photosynthetic organs. True leaves start smaller and broaden
-        // as the node matures.
-        const leafLength = isCotyledon
-          ? THREE.MathUtils.clamp(parentVisualRadius * 6.2, 0.3, this.quality.maxLeafSize * 1.2)
-          : THREE.MathUtils.clamp(
-              resolveDrawnRadius(node.nodeType, node.radius, node.biomass) * 14,
-              0.14,
-              Math.min(0.3, this.quality.maxLeafSize),
-            );
-        const leafWidth = leafLength * (isCotyledon ? 0.88 : 0.66);
+        // as the node matures. The rule lives in `bladeSizeFor` because Plant
+        // Lab frames the camera by it as well as this building by it.
+        const blade = bladeSizeFor(
+          node.nodeType,
+          node,
+          parentVisualRadius,
+          this.quality.maxLeafSize,
+        );
+        const leafLength = blade?.length ?? 0;
+        const leafWidth = blade?.width ?? 0;
         const leafCount = isCotyledon
           ? 1
           : Math.min(this.quality.maxLeavesPerNode, Math.max(1, Math.floor(node.biomass / 3)));
@@ -1703,6 +1717,9 @@ export class MeshPlantRenderer {
         originalRadius1: tubeEndRadius,
         originalLength: length,
         bend,
+        // Which way the bend bows, in world space: local +X of the tube, the axis
+        // `shapeTubeGeometry` offsets along.
+        bendAxis: new THREE.Vector3(1, 0, 0).applyQuaternion(tubeQuaternion),
         elbow,
         axis: axisDir.clone(),
         childrenKey,
@@ -1729,19 +1746,11 @@ export class MeshPlantRenderer {
     const safeAxis = axis.lengthSq() < 1e-6 ? new THREE.Vector3(0, 1, 0) : axis.clone().normalize();
 
     // Build an explicit blade frame instead of using lookAt, whose roll is
-    // arbitrary. Local +X runs from the petiole to the tip, +Z is the upper
-    // face, and +Y is the leaf's width.
-    const forward = new THREE.Vector3(safeAxis.x, 0, safeAxis.z);
-    if (forward.lengthSq() < 1e-4) {
-      forward.set(Math.cos(angle), 0, Math.sin(angle));
-    }
-    forward.normalize();
-    if (!isCotyledon) forward.applyAxisAngle(safeAxis, angle);
-
-    const normal = new THREE.Vector3(0, 1, 0)
-      .addScaledVector(forward, isCotyledon ? 0.1 : 0.2)
-      .normalize();
-    forward.addScaledVector(normal, -forward.dot(normal)).normalize();
+    // arbitrary. Local +X runs from the node to the tip, +Z is the upper face,
+    // and +Y is the leaf's width. The frame itself comes from `bladeFrameFor`,
+    // which is also what the WebGPU builder builds its laminae from: the two
+    // used to decide a blade's pitch separately, so one plant drew two canopies.
+    const { forward, normal } = bladeFrameFor(safeAxis, angle, isCotyledon);
     const side = new THREE.Vector3().crossVectors(normal, forward).normalize();
     const correctedForward = new THREE.Vector3().crossVectors(side, normal).normalize();
 

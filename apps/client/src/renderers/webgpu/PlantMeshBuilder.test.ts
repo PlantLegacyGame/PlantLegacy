@@ -159,9 +159,16 @@ describe('plant mesh builder mutation geometry', () => {
     // Same topology, wider tube: the radius is baked into positions, so the
     // bounds grow even though the vertex count does not.
     assert.equal(thick.vertices.length, plain.vertices.length);
+    // Only the stem, and only a band of it: the canopy blade reaches further out
+    // in x than a 0.06 m stem does and a leaf is not what bark widens, and the
+    // seed's own ovoid is wider than the stem where it leaves. The stem runs
+    // from y 0.4 to 1.2 with its blade at the top, so the band just under the
+    // blade is stem and nothing else.
     let plainMax = 0;
     let thickMax = 0;
     for (let i = 0; i < plain.vertices.length; i += FLOATS_PER_VERTEX) {
+      const y = plain.vertices[i + 1] ?? 0;
+      if (y < 0.9 || y > 1.1) continue;
       plainMax = Math.max(plainMax, Math.abs(plain.vertices[i]));
       thickMax = Math.max(thickMax, Math.abs(thick.vertices[i]));
     }

@@ -34,14 +34,33 @@
  @group(0) @binding(9) var<storage, read> plantLooks: array<PlantLook>;
 
 /** The composed look for one organ of one plant. */
+/**
+ * A shoot is green tissue, not bark.
+ *
+ * The pass has no green shoot array - bark is its only woody texture - so the
+ * bark grain is kept as value and the colour is the shoot's own. Drawn straight
+ * from the bark array, every seedling read as tan driftwood with leaves stuck to
+ * it. A flexible shoot (vine, culm, stolon) is a shade darker than a stem.
+ */
+fn shootGreen(barkColour: vec3f, flexible: bool) -> vec3f {
+  let grain = smoothstep(0.10, 0.62, dot(barkColour, vec3f(0.299, 0.587, 0.114)));
+  return mix(
+    select(vec3f(0.13, 0.30, 0.11), vec3f(0.11, 0.25, 0.09), flexible),
+    select(vec3f(0.30, 0.58, 0.21), vec3f(0.25, 0.49, 0.17), flexible),
+    grain,
+  );
+}
+
 fn lookForOrgan(plantIndex: u32, nodeType: f32) -> LookOrgan {
   if (plantIndex >= arrayLength(&plantLooks)) {
     return neutralLookOrgan();
   }
   let look = plantLooks[plantIndex];
   // Organ families follow the visual node types the mesh packs: 0 root,
-  // 1 stem, 2 vine, 3 leaf, 4 seed, 5 flower, 6 spore sac, 7 cotyledon.
-  if (nodeType < 2.5) {
+  // 1 trunk and thorn, 2 vine, 3 leaf, 4 seed, 5 flower, 6 spore sac,
+  // 7 cotyledon, 9 green shoot. A shoot is woody tissue under the bark
+  // mutation, so it takes the woody look with the trunk.
+  if (nodeType < 2.5 || (nodeType > 8.5 && nodeType < 9.5)) {
     return look.woody;
   }
   if (nodeType > 2.5 && nodeType < 3.5) {
@@ -63,6 +82,26 @@ fn lookForOrgan(plantIndex: u32, nodeType: f32) -> LookOrgan {
  @group(0) @binding(6) var sporeSacTextureArray: texture_2d_array<f32>;
  @group(0) @binding(7) var seedTextureArray: texture_2d_array<f32>;
  @group(0) @binding(8) var textureArraySampler: sampler;
+
+/** The drawn line's thickness in metres: how far the ink shell is pushed out. */
+const INK_HULL_M = 0.006;
+/** The ink line: dark green-black, the value of a pen, not of the sky. */
+const INK_COLOUR = vec3f(0.055, 0.065, 0.05);
+/** Texels across one texture-array layer; matches the renderer's array size. */
+const TEXTURE_ARRAY_SIZE = 256.0;
+
+/**
+ * The mip a pixel needs, from the footprint of that pixel in the layer's uv.
+ *
+ * The arrays were sampled at level 0 unconditionally, so minification kept all
+ * 256 texels of detail and the grain crawled and shimmered on every stem in the
+ * middle distance. Taking the level from the derivatives is what makes the mip
+ * chain the renderer now builds actually get used.
+ */
+fn textureLod(uv: vec2f) -> f32 {
+  let footprint = max(length(dpdx(uv)), length(dpdy(uv)));
+  return clamp(log2(max(footprint, 1e-6) * TEXTURE_ARRAY_SIZE), 0.0, 8.0);
+}
 
  fn hiddenVertex() -> VertexOutput {
    return VertexOutput(
@@ -158,10 +197,13 @@ fn lookForOrgan(plantIndex: u32, nodeType: f32) -> LookOrgan {
       skinnedNormal = skinned.normal;
     }
 
-    // Outline type (8): expand along normal for outline effect
+    // Outline type (8) is the gold selection wire; ink (type 10) is the drawn
+    // line the mesh path has around every organ. Both are drawn from a shell
+    // that has been expanded along the surface normal.
     let isOutline = nodeType >= 7.5 && nodeType < 8.5;
-    let outlineOffset = select(0.0, 0.025, isOutline);
-    worldPosition += skinnedNormal * outlineOffset;
+    let isInk = nodeType >= 9.5 && nodeType < 10.5;
+    let expansion = select(select(0.0, 0.025, isOutline), INK_HULL_M, isInk);
+    worldPosition += skinnedNormal * expansion;
 
     let clipPosition = frame.viewProjection * vec4f(worldPosition, 1.0);
 
@@ -182,10 +224,22 @@ fn lookForOrgan(plantIndex: u32, nodeType: f32) -> LookOrgan {
 
  @fragment
  fn fs_main(input: VertexOutput, @builtin(front_facing) frontFacing: bool) -> @location(0) vec4f {
+   // First, before any branch or discard: derivatives are only defined in uniform
+   // control flow, and the ink and ground tests below are per-fragment. This is
+   // the mip a pixel needs - the arrays used to be sampled at level 0 always, so
+   // a stem across the field kept all 256 texels and its grain crawled.
+   let texLod = textureLod(input.uv);
    if (groundBlocks(input.worldPosition)) {
      discard;
    }
    if (soilOccludes(input.worldPosition)) {
+     discard;
+   }
+   // The soil the cavity removed. `soilOccludes` exempts the whole shaft column,
+   // so the plant inside it drew over the rim and the wall it is actually
+   // behind; this restores that earth, as the volume it is. See
+   // `pitSoilOccludes`.
+   if (pitSoilOccludes(input.worldPosition, renderData[input.plantIndex].groundY)) {
      discard;
    }
    // The analytic sphere `soilOccludes` tests sits below the drawn terrain, so
@@ -207,6 +261,13 @@ fn lookForOrgan(plantIndex: u32, nodeType: f32) -> LookOrgan {
 
    // Outline type (8): gold wireframe
    let isOutline = input.nodeType >= 7.5 && input.nodeType < 8.5;
+   // Ink (type 10) is the drawn silhouette line: the outline pipeline keeps only
+   // the far side of its expanded shell, so what reaches this shader is the rim
+   // that no body surface is in front of. Flat, unlit, and not tissue - a leaf
+   // behind it must not tint it and the sun must not light it.
+   if (input.nodeType >= 9.5 && input.nodeType < 10.5) {
+     return vec4f(INK_COLOUR, 1.0);
+   }
 
 // C02b: Sample from texture arrays based on node type and variation
     var baseColor = vec3f(0.34, 0.62, 0.20);
@@ -216,37 +277,43 @@ fn lookForOrgan(plantIndex: u32, nodeType: f32) -> LookOrgan {
 
     if (isOutline) {
       baseColor = vec3f(1.0, 0.84, 0.0); // Gold
-    } else if (input.nodeType < 0.5) {
-      // Root: bark texture
-      texColor = textureSampleLevel(barkTextureArray, textureArraySampler, input.uv, variationIndex, 0.0).rgb;
-      hasTexture = true;
     } else if (input.nodeType < 1.5) {
-      // Stem: bark texture
-      texColor = textureSampleLevel(barkTextureArray, textureArraySampler, input.uv, variationIndex, 0.0).rgb;
+      // Root and woody bark: trunk, thorn, the root system.
+      texColor = textureSampleLevel(barkTextureArray, textureArraySampler, input.uv, variationIndex, texLod).rgb;
       hasTexture = true;
     } else if (input.nodeType < 2.5) {
-      // Vine: bark texture (darker)
-      texColor = textureSampleLevel(barkTextureArray, textureArraySampler, input.uv, variationIndex, 0.0).rgb;
+      // Flexible green shoot: vine, culm, stolon.
+      texColor = shootGreen(
+        textureSampleLevel(barkTextureArray, textureArraySampler, input.uv, variationIndex, texLod).rgb,
+        true,
+      );
       hasTexture = true;
     } else if (input.nodeType < 3.5) {
       // Leaf: leaf texture
-      texColor = textureSampleLevel(leafTextureArray, textureArraySampler, input.uv, variationIndex, 0.0).rgb;
+      texColor = textureSampleLevel(leafTextureArray, textureArraySampler, input.uv, variationIndex, texLod).rgb;
       hasTexture = true;
     } else if (input.nodeType < 4.5) {
       // Seed: seed texture
-      texColor = textureSampleLevel(seedTextureArray, textureArraySampler, input.uv, variationIndex, 0.0).rgb;
+      texColor = textureSampleLevel(seedTextureArray, textureArraySampler, input.uv, variationIndex, texLod).rgb;
       hasTexture = true;
     } else if (input.nodeType < 5.5) {
       // Flower: flower texture
-      texColor = textureSampleLevel(flowerTextureArray, textureArraySampler, input.uv, variationIndex, 0.0).rgb;
+      texColor = textureSampleLevel(flowerTextureArray, textureArraySampler, input.uv, variationIndex, texLod).rgb;
       hasTexture = true;
     } else if (input.nodeType < 6.5) {
       // Spore sac: spore sac texture
-      texColor = textureSampleLevel(sporeSacTextureArray, textureArraySampler, input.uv, variationIndex, 0.0).rgb;
+      texColor = textureSampleLevel(sporeSacTextureArray, textureArraySampler, input.uv, variationIndex, texLod).rgb;
       hasTexture = true;
     } else if (input.nodeType < 7.5) {
       // Cotyledon: leaf texture (yellow-green)
-      texColor = textureSampleLevel(leafTextureArray, textureArraySampler, input.uv, variationIndex, 0.0).rgb;
+      texColor = textureSampleLevel(leafTextureArray, textureArraySampler, input.uv, variationIndex, texLod).rgb;
+      hasTexture = true;
+    } else if (input.nodeType < 9.5) {
+      // Upright green shoot: stem, branch.
+      texColor = shootGreen(
+        textureSampleLevel(barkTextureArray, textureArraySampler, input.uv, variationIndex, texLod).rgb,
+        false,
+      );
       hasTexture = true;
     }
 
@@ -310,15 +377,27 @@ fn lookForOrgan(plantIndex: u32, nodeType: f32) -> LookOrgan {
      baseColor = applyPlantLook(baseColor, look, input.worldPosition, frame);
    }
 
-   let healthFactor = 1.0 - frame.healthTintStrength * 0.3;
-   baseColor = mix(vec3f(0.42, 0.30, 0.16), baseColor, healthFactor);
+   // No health wash here. This used to mix every organ 15% into a dead brown
+   // from `frame.healthTintStrength`, whatever the plant's actual health was:
+   // a healthy shoot was drawn sick, and every colour in the pass read olive.
+   // The mesh path never tinted - health there is per-part material, from each
+   // node's own health band - so a tint driven by a frame-wide number was never
+   // the same statement, only a grey film.
 
    let sunDirection = normalize(frame.sunDirection.xyz);
    let nDotL = max(dot(normal, sunDirection), 0.0);
-   // Generous ambient plus a soft sky fill keeps the player plant readable
-   // even when the sun is low or the camera looks at its shaded side.
-   let skyFill = vec3f(0.06, 0.09, 0.11) * (0.5 + 0.5 * normal.y);
-   var lit = vec4f(baseColor * (0.45 + 0.55 * nDotL) + skyFill, 1.0);
+   // A key light with a real shadow side, plus a sky fill that carries the
+   // shaded face. The ambient floor here was 0.45, so no surface could fall
+   // below 45% of its albedo: contrast collapsed and every tube read as a soft
+   // gradient with no form. 0.2 keeps the shaded side readable (and the night
+   // readable, where the moon is the only key) while letting the terminator show.
+   let skyFill = vec3f(0.07, 0.10, 0.12) * (0.35 + 0.65 * max(normal.y, 0.0));
+   // A tube standing up faces the horizon, not the sun: at 20% ambient a stem at
+   // noon came out almost black while the blades above it were lit. The horizon
+   // band is the fill that keeps a vertical surface green, and it is what makes
+   // 0.32 affordable - the wash this replaced was 0.45 for every surface.
+   let horizonFill = vec3f(0.06, 0.075, 0.065) * (1.0 - abs(normal.y));
+   var lit = vec4f(baseColor * (0.32 + 0.68 * nDotL) + skyFill + horizonFill, 1.0);
 
     let viewDirection = normalize(frame.cameraPos.xyz - input.worldPosition);
     // Backlight: a leaf with a light behind it glows through its own tissue, the

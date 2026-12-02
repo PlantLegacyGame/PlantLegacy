@@ -59,6 +59,10 @@ const skyDuskScratch = new THREE.Color();
 const skyNightScratch = new THREE.Color();
 
 import {
+  buildTerrainDetailGeometry,
+  type TerrainDetailGrid,
+} from '../terrain/terrainDetailPatch.js';
+import {
   type AtmosphereShell,
   atmosphereShellFadeForAltitude,
   createAtmosphereShell,
@@ -123,6 +127,7 @@ import {
 import {
   type PlanetReliefParams,
   planetReliefAt,
+  planetSeaBedAt,
   planetSurfaceReliefAt,
 } from './environment/planetRelief.js';
 import { createReliefNormalCube } from './environment/planetReliefNormals.js';
@@ -339,6 +344,12 @@ export class EnvironmentRenderer {
   private groundMesh: THREE.Mesh | null;
   /** The play disc, kept so terrain edits can rebuild it from the new surface. */
   private playDisk: THREE.Mesh | null = null;
+  /**
+   * The 0.5 m patch over recent soil edits. The play disc is 2 m and a tunnel
+   * cell is 0.5 m; this is the surface that can actually draw and collide with
+   * one cell at its own size.
+   */
+  private terrainDetailMesh: THREE.Mesh | null = null;
   /** Metre-scale ground patches, exposed so physics can collide with the relief. */
   terrainMeshes: THREE.Mesh[] = [];
   /** The base planet sphere; the play disc is its child and stays visible. */
@@ -904,6 +915,7 @@ export class EnvironmentRenderer {
         //     painted the whole horizon and every basin as ocean.
         if (this.waterTuning.oceanEnabled ?? true) {
           this.planetSeaLevelM = this.waterTuning.seaLevelM ?? DEFAULT_WATER_FIELD_TUNING.seaLevelM;
+          const seaField = getTerrainParams();
           this.planetSea = createPlanetSea(
             config.planetRadiusM,
             this.planetSeaLevelM,
@@ -915,11 +927,17 @@ export class EnvironmentRenderer {
             // sea therefore flooded the cap as one straight-edged rectangle. The
             // lift is the same function the terrain field uses (see
             // `withPlayDryFloor`), so ground and water agree on the floor.
+            // `planetSeaBedAt` is the one bed: the mask's waterline reads the same
+            // function, so the coast drawn from orbit cannot drift from the water
+            // again (it did: the mask built its own bed and painted a third of the
+            // world as ocean over a body that is 1.7% sea).
             (direction) =>
-              withPlayDryFloor(
+              planetSeaBedAt(
+                direction,
+                this.reliefParams ?? null,
+                seaField,
                 direction.x * config.planetRadiusM,
                 direction.z * config.planetRadiusM,
-                planetReliefAt(direction, this.reliefParams as PlanetReliefParams),
               ),
             this.waterTuning.colors ?? DEFAULT_WATER_COLORS,
             undefined,
@@ -2327,7 +2345,18 @@ export class EnvironmentRenderer {
     // The body is a closed surface, so from inside it is the underside of the
     // sky: keep it on, and the slab becomes the detailed patch in the ceiling
     // instead of the whole of it.
-    globe.visible = true;
+    // The shell is opaque (fade 1) from 60 km up and covers the whole disc, so
+    // the body behind it is 166k triangles and a full procedural material drawn
+    // for nothing. Measured at 113 km: hiding just this mesh took the frame from
+    // 35.6 ms to 18.7 ms - 17 ms, more than every other planet layer combined.
+    // It stays on while the shell is still blending (the climb needs a body under
+    // the coat) and while the eye is under the soil, where the globe is the
+    // underside of the sky.
+    const shellCovering =
+      this.orbitalShell !== null &&
+      this.orbitalShell.mesh.material instanceof THREE.ShaderMaterial &&
+      Number(this.orbitalShell.mesh.material.uniforms.uFade.value) >= 0.999;
+    globe.visible = !shellCovering || this.eyeUnderSoil;
     // The ring is a metre-scale seam closure: 1,948 radial spokes from the play
     // disc's rim out to 20 km. From orbit those spokes are far below a pixel and
     // alias into a starburst, while the ring's own browner shading paints a
@@ -2528,6 +2557,9 @@ export class EnvironmentRenderer {
       // through the night side (S37); the orbital face owns the view there.
       this.planetDetailMesh.visible = !eyeUnder && !this.planetViewActive;
     }
+    if (this.terrainDetailMesh) {
+      this.terrainDetailMesh.visible = !eyeUnder && !this.planetViewActive;
+    }
     if (this.planetBodyMesh) {
       // The body is a bare sphere at the mean radius. It is not a backdrop: its
       // surface is *above* every basin in the relief, so wherever the ground
@@ -2698,18 +2730,25 @@ export class EnvironmentRenderer {
     let maxM = Number.NEGATIVE_INFINITY;
     const latitudeStep = Math.PI / height;
     const longitudeStep = (Math.PI * 2) / width;
-    // Four samples a texel, at the quarter points. Even with the short octaves
-    // filtered out the 2 km hills are barely two texels wide, so one point per
-    // texel picked a different hill on every row and the disc grew a moire.
-    // Averaging is what a kilometre-wide look at the ground physically is.
-    const offsets = [-0.25, 0.25];
+    // One sample a texel: the 3x3 low-pass below is the averaging. Four taps a
+    // texel were here to stop a moire when the mask read filtered relief; on the
+    // full field they quadrupled the bake for a difference the blur already
+    // makes, and the bake is a synchronous pass on the first frame past 22 km -
+    // measured at 411 ms with four taps, so they go.
+    const offsets = [0];
     const sampleAt = (latitude: number, longitude: number): number => {
       const cosLat = Math.cos(latitude);
       direction.set(cosLat * Math.cos(longitude), Math.sin(latitude), cosLat * Math.sin(longitude));
-      return relief
-        ? terrainRelief(direction.x * this.planetRadiusM, direction.z * this.planetRadiusM, field) +
-            planetReliefAt(direction, relief, 1_000)
-        : terrainRelief(direction.x * this.planetRadiusM, direction.z * this.planetRadiusM, field);
+      const x = direction.x * this.planetRadiusM;
+      const z = direction.z * this.planetRadiusM;
+      // The bed the planet-wide sea actually stands on - the far relief, lifted
+      // to the play area's dry floor. One function, shared with the sea's own
+      // vertices, so the coast drawn from 200 km cannot drift from the water
+      // again: this mask used to build its own bed (the authored near field, the
+      // relief at full detail, no floor), which put sea over dry ground and land
+      // over the sea. Measured then: 35% of the world below sea level against
+      // 1.7% of water on the body.
+      return planetSeaBedAt(direction, relief, field, x, z);
     };
     for (let j = 0; j < height; j += 1) {
       const latitude = (0.5 - (j + 0.5) / height) * Math.PI;
@@ -2722,7 +2761,7 @@ export class EnvironmentRenderer {
             value += sampleAt(lat, longitude + dLon * longitudeStep);
           }
         }
-        value *= 0.25;
+        value /= offsets.length * offsets.length;
         heights[j * width + i] = value;
         if (value < minM) minM = value;
         if (value > maxM) maxM = value;
@@ -3175,7 +3214,10 @@ export class EnvironmentRenderer {
    * the collider stands on and what every ground query returns are one surface,
    * without regenerating 600k vertices and their normals on the main thread.
    */
-  setTerrainOffset(offsetAt: (x: number, z: number) => number): void {
+  setTerrainOffset(
+    offsetAt: (x: number, z: number) => number,
+    discOffsetAt: (x: number, z: number) => number = offsetAt,
+  ): void {
     if (!this.playDisk) return;
     this.terrainOffsetAt = offsetAt;
     // The guard baked the old bed. Rebuild it from the new surface and hand it
@@ -3196,7 +3238,9 @@ export class EnvironmentRenderer {
     // A newer edit supersedes an unfinished pass: both jobs rebuild from the
     // cached base, so restarting cannot double-apply an offset.
     const jobs: (SurfaceUpdateStep | null)[] = [];
-    const disk = createPlayDiskSurfaceUpdate(this.playDisk, offsetAt);
+    // The fine patch hides the coarse disc beneath itself; only the disc takes
+    // that extra drop. The ring and the water guard use the real surface.
+    const disk = createPlayDiskSurfaceUpdate(this.playDisk, discOffsetAt);
     if (disk) jobs.push(disk);
     if (this.horizonRing) {
       // The ring's first row is the disc's rim vertex. Moving it by the same
@@ -3205,6 +3249,52 @@ export class EnvironmentRenderer {
       if (ring) jobs.push(ring);
     }
     this.surfaceUpdate = jobs.length > 0 ? jobs : null;
+  }
+
+  /**
+   * Replace the fine ground patch used for tunnel sinks.
+   *
+   * The patch is a child of the planet body, like the play disc, so it follows
+   * the same body frame. Its geometry and its 0.25 m grid are built from one set
+   * of heights; the
+   * caller lowers the coarse disc and heightfield under this footprint so only
+   * the fine surface is visible or standable there.
+   */
+  setTerrainDetailGrid(grid: TerrainDetailGrid | null): void {
+    const parent = this.planetBodyMesh;
+    if (!parent) return;
+    if (this.terrainDetailMesh) {
+      parent.remove(this.terrainDetailMesh);
+      this.terrainDetailMesh.geometry.dispose();
+      this.terrainDetailMesh = null;
+    }
+    if (!grid) return;
+    const arrays = buildTerrainDetailGeometry(grid);
+    const count = arrays.positions.length / 3;
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(arrays.positions, 3));
+    geometry.setAttribute('normal', new THREE.BufferAttribute(arrays.normals, 3));
+    geometry.setAttribute('uv', new THREE.BufferAttribute(arrays.uvs, 2));
+    geometry.setAttribute(
+      'aSurfaceCut',
+      new THREE.BufferAttribute(new Float32Array(count).fill(1), 1),
+    );
+    geometry.setAttribute('aSoilAo', new THREE.BufferAttribute(new Float32Array(count), 1));
+    geometry.setAttribute('aFarRelief', new THREE.BufferAttribute(new Float32Array(count), 1));
+    geometry.setAttribute('aRing', new THREE.BufferAttribute(new Float32Array(count), 1));
+    geometry.setAttribute('aSkirt', new THREE.BufferAttribute(new Float32Array(count), 1));
+    geometry.setAttribute('aSkirtTop', new THREE.BufferAttribute(new Float32Array(count * 3), 3));
+    geometry.setIndex(new THREE.BufferAttribute(arrays.indices, 1));
+    geometry.computeBoundingSphere();
+
+    const mesh = new THREE.Mesh(geometry, this.groundMaterial);
+    mesh.name = 'planet-terrain-detail';
+    mesh.position.y = this.planetRadiusM;
+    mesh.receiveShadow = true;
+    mesh.castShadow = false;
+    mesh.visible = !this.eyeUnderSoil && !this.planetViewActive;
+    parent.add(mesh);
+    this.terrainDetailMesh = mesh;
   }
 
   /**

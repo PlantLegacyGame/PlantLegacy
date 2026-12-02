@@ -74,14 +74,24 @@ function addRootCap(group: AccentGroup, length: number, radius: number): void {
 
 /** A few hairs, only where a fine feeder root would carry them. */
 function addRootHairs(group: AccentGroup, length: number, radius: number): void {
-  const height = Math.max(0.018, Math.min(0.09, length * 0.14));
+  // A hair is a bristle, not a stick: it used to scale with the segment (14% of
+  // its length, up to 9 cm on a radicle), which is a thin line standing off the
+  // root, not a hair growing out of it.
+  const height = Math.max(0.008, Math.min(0.02, radius));
+  const up = new THREE.Vector3(0, 1, 0);
   for (let i = 0; i < 4; i += 1) {
     const angle = (i / 4) * Math.PI * 2 + 0.4;
     const at = length * (0.42 + i * 0.1);
-    const x = Math.cos(angle) * radius * 0.85;
-    const z = Math.sin(angle) * radius * 0.85;
-    const hair = cylinder(x, at, z, radius * 0.12, radius * 0.04, height, Math.cos(angle) * 0.75);
-    hair.rotation.y = angle;
+    // A hair leaves the skin and droops outward. It used to be a vertical stalk
+    // standing beside the root, offset from the surface with its own tilt, so
+    // four of them read as thin sticks floating around the root rather than as
+    // hairs growing out of it (obvious wherever the soil is not hiding them).
+    const outward = new THREE.Vector3(Math.cos(angle), -0.45, Math.sin(angle)).normalize();
+    const hair = cylinder(0, 0, 0, radius * 0.12, radius * 0.03, height, 0);
+    hair.quaternion.setFromUnitVectors(up, outward);
+    hair.position
+      .set(Math.cos(angle) * radius * 0.92, at, Math.sin(angle) * radius * 0.92)
+      .addScaledVector(outward, height * 0.4);
     group.add(hair);
   }
 }
@@ -117,25 +127,27 @@ function addTuber(group: AccentGroup, length: number, radius: number): void {
   }
 }
 
-/** A thin twining tendril that leaves the final third of a vine. */
+/**
+ * A tendril leaving the last third of a vine: a short arc that reaches for
+ * support and tapers, the way a tendril actually looks.
+ *
+ * It used to be a 2.4-turn helix wound around the vine's own axis. At the vine's
+ * 14 mm that is a coil a few centimetres across - a loop of wire hanging beside
+ * the plant, which is exactly how it read. A tendril curls only as far as it
+ * needs to, so this one leaves the shoot, sweeps out and hooks once.
+ */
 function addTendril(group: AccentGroup, length: number, radius: number): void {
-  const start = Math.max(0.03, length * 0.62);
-  const turns = 2.4;
-  const points: THREE.Vector3[] = [];
-  for (let i = 0; i <= 24; i += 1) {
-    const t = i / 24;
-    const angle = t * Math.PI * 2 * turns;
-    const reach = radius * (2.2 + 0.8 * t);
-    points.push(
-      new THREE.Vector3(
-        Math.cos(angle) * reach,
-        start + length * 0.38 * t,
-        Math.sin(angle) * reach,
-      ),
-    );
-  }
+  const start = Math.max(0.03, length * 0.68);
+  const reach = Math.max(0.02, radius * 4.2);
+  const rise = Math.max(0.03, length * 0.22);
+  const points = [
+    new THREE.Vector3(0, start, 0),
+    new THREE.Vector3(reach * 0.55, start + rise * 0.7, reach * 0.2),
+    new THREE.Vector3(reach, start + rise, reach * 0.55),
+    new THREE.Vector3(reach * 1.1, start + rise * 1.3, reach * 0.95),
+  ];
   const curve = new THREE.CatmullRomCurve3(points);
-  group.add(mesh(new THREE.TubeGeometry(curve, 28, Math.max(0.0015, radius * 0.16), 4, false)));
+  group.add(mesh(new THREE.TubeGeometry(curve, 18, Math.max(0.0015, radius * 0.18), 5, false)));
 }
 
 /**
@@ -146,7 +158,7 @@ function addTendril(group: AccentGroup, length: number, radius: number): void {
  * rim, so the missing wedge is missing geometry, not a painted-on mark.
  */
 function addFloatingPad(group: AccentGroup, length: number, radius: number): void {
-  const padRadius = Math.max(0.04, radius * 4.4);
+  const padRadius = Math.max(0.03, radius * 2.2);
   const notchHalf = 0.34;
   const start = -Math.PI / 2 + notchHalf;
   const end = (Math.PI * 3) / 2 - notchHalf;
@@ -156,8 +168,12 @@ function addFloatingPad(group: AccentGroup, length: number, radius: number): voi
   shape.lineTo(Math.cos(end) * padRadius * 0.3, Math.sin(end) * padRadius * 0.3);
   shape.lineTo(Math.cos(start) * padRadius * 0.3, Math.sin(start) * padRadius * 0.3);
   shape.closePath();
+  // The pad is a lamina in the plane of its own segment, not a disc laid across
+  // it. A floating pad grows sideways across the water, so its segment is
+  // already horizontal: rotating the disc into the segment's cross-section (the
+  // old `-PI/2`) stood it on edge and the pad read as a vertical dish beside the
+  // shoot. Left in the shape's own plane it lies flat, which is what a pad is.
   const pad = mesh(new THREE.ShapeGeometry(shape, 28));
-  pad.rotation.x = -Math.PI / 2;
   pad.position.y = length;
   pad.scale.y = 0.82;
   group.add(pad);
@@ -165,8 +181,7 @@ function addFloatingPad(group: AccentGroup, length: number, radius: number): voi
   const rimShape = shape.clone();
   const rim = mesh(new THREE.ShapeGeometry(rimShape, 28));
   rim.scale.set(0.95, 0.95, 1);
-  rim.rotation.x = -Math.PI / 2;
-  rim.position.y = length + radius * 0.004;
+  rim.position.set(0, length + radius * 0.004, 0);
   rim.scale.y = 0.82;
   group.add(rim);
 }
@@ -198,7 +213,10 @@ function addSeedDetail(group: AccentGroup, length: number, radius: number): void
 
 /** Node bands and the pale lenticels of a green stem. */
 function addStemDetail(group: AccentGroup, length: number, radius: number): void {
-  addRingedStem(group, length, radius, 2);
+  // No node rings. A stem is a tapered tube, and the ring this used to add sat
+  // at 1.08 x the tip radius: on the wider part of the taper it stood proud of
+  // the bark as a hoop around every internode, which read as a loop rather than
+  // a node. Lenticels carry the bark texture instead.
   for (let i = 0; i < 6; i += 1) {
     const angle = (i / 6) * Math.PI * 2 + 0.2;
     const at = length * (0.22 + (i % 3) * 0.24);
@@ -229,17 +247,19 @@ function addBranchDetail(group: AccentGroup, length: number, radius: number): vo
     );
     group.add(bud);
   }
-  addRingedStem(group, length, radius, 1);
+  // A branch is a stem, so it gets no hoop either; see `addStemDetail`.
 }
 
 /** The widened foot where a trunk meets the soil. */
 function addTrunkFlare(group: AccentGroup, length: number, radius: number): void {
+  // The foot only: no rings. Three rings at 1.08 x the radius read as barrel
+  // hoops on every trunk segment, and a trunk grown as more than one segment
+  // stacked a collar of them at each joint.
   const flare = mesh(
-    new THREE.ConeGeometry(radius * 2.3, Math.max(0.04, length * 0.2), 10, 1, true),
+    new THREE.ConeGeometry(radius * 1.6, Math.max(0.03, length * 0.12), 10, 1, true),
   );
-  flare.position.y = Math.max(0.02, length * 0.08);
+  flare.position.y = Math.max(0.015, length * 0.06);
   group.add(flare);
-  addRingedStem(group, length, radius, 3);
 }
 
 /** Midrib, lateral veins and a serrated edge on a leaf blade. */
@@ -303,9 +323,14 @@ function addSporeDetail(group: AccentGroup, length: number, radius: number): voi
 /** Lenticels and the bark fissures that appear as a root thickens. */
 function addRootDetail(group: AccentGroup, length: number, radius: number): void {
   addRootHairs(group, length, radius);
-  for (let i = 0; i < 5; i += 1) {
-    const angle = (i / 5) * Math.PI * 2 + 0.3;
-    const fissure = mesh(new THREE.BoxGeometry(radius * 0.06, length * 0.22, radius * 0.04));
+  for (let i = 0; i < 3; i += 1) {
+    const angle = (i / 3) * Math.PI * 2 + 0.3;
+    // A bark fissure is a plate lying in the skin, sized against the root it is
+    // on. These were 6% of the radius wide and 22% of the *segment* long, held
+    // off the surface, so on a radicle they were thin fins a hand's width long
+    // that read as hairs floating around the root wherever soil stopped hiding
+    // them.
+    const fissure = mesh(new THREE.BoxGeometry(radius * 0.7, radius * 2.2, radius * 0.08));
     fissure.position.set(
       Math.cos(angle) * radius * 0.94,
       length * (0.35 + (i % 2) * 0.18),

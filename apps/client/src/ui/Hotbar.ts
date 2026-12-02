@@ -58,12 +58,13 @@ const STYLE = `
     bottom: calc(var(--pl-hotbar-bottom, 12px) + env(safe-area-inset-bottom, 0px));
     transform: translateX(-50%);
     display: flex;
-    gap: 6px;
-    padding: 6px;
-    border-radius: 14px;
-    background: color-mix(in srgb, var(--pl-panel, #1c1710) 82%, transparent);
-    border: 1px solid color-mix(in srgb, var(--pl-line, #6b5c42) 55%, transparent);
-    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.35);
+    gap: 4px;
+    padding: 4px;
+    /* A tray, not a framed box: the slots are the structure, so the bar is one
+       quiet fill behind them. */
+    border-radius: 2px;
+    background: color-mix(in srgb, var(--pl-panel, #1c1710) 78%, transparent);
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.32);
     z-index: 40;
     pointer-events: auto;
     user-select: none;
@@ -78,11 +79,14 @@ const STYLE = `
     min-width: 44px;
     min-height: 44px;
     padding: 0;
-    border-radius: 10px;
-    border: 1px solid color-mix(in srgb, var(--pl-line, #6b5c42) 45%, transparent);
+    /* Set to none rather than omitted: a button with no border rule keeps the
+       browser's own 2px outset, which is what drew a frame around every slot. */
+    border: none;
+    border-radius: 2px;
     background: color-mix(in srgb, var(--pl-slot, #2a2318) 88%, transparent);
     color: var(--pl-ink, #efe6d2);
     font: inherit;
+    font-size: var(--font-1);
     cursor: pointer;
     display: grid;
     place-items: center;
@@ -92,10 +96,11 @@ const STYLE = `
     outline: 2px solid var(--pl-focus, #ffd27a);
     outline-offset: 2px;
   }
+  /* One rule on the chosen slot is the whole selection language: no glow, no
+     border on every slot. */
   .pl-hotbar__slot[aria-pressed="true"] {
-    border-color: var(--pl-focus, #ffd27a);
-    box-shadow: inset 0 0 0 1px var(--pl-focus, #ffd27a), 0 0 10px rgba(255, 210, 122, 0.3);
-    background: color-mix(in srgb, var(--pl-focus, #ffd27a) 16%, var(--pl-slot, #2a2318));
+    box-shadow: inset 0 0 0 2px var(--pl-focus, #ffd27a);
+    background: color-mix(in srgb, var(--pl-focus, #ffd27a) 14%, var(--pl-slot, #2a2318));
   }
   .pl-hotbar__slot.is-empty { opacity: 0.55; cursor: default; }
   .pl-hotbar__icon { display: grid; place-items: center; width: 20px; height: 20px; line-height: 1; }
@@ -103,19 +108,20 @@ const STYLE = `
   .pl-hotbar__count {
     position: absolute;
     right: 3px;
-    bottom: 2px;
-    font-size: 10px;
+    bottom: 1px;
+    font-size: var(--font-1);
     font-variant-numeric: tabular-nums;
     color: var(--pl-ink-dim, #cbbfa4);
     text-shadow: 0 1px 0 rgba(0, 0, 0, 0.6);
   }
   .pl-hotbar__key {
     position: absolute;
-    left: 4px;
-    top: 2px;
-    font-size: 9px;
+    left: 3px;
+    top: 0;
+    font-size: var(--font-1);
+    line-height: 1.2;
     color: var(--pl-ink-dim, #cbbfa4);
-    opacity: 0.85;
+    opacity: 0.7;
   }
   /* Phones: on the bottom edge, clear of the home indicator. */
   @media (hover: none) and (pointer: coarse) {
@@ -129,9 +135,6 @@ const STYLE = `
     }
     .pl-hotbar::-webkit-scrollbar { display: none; }
     .pl-hotbar__slot { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .pl-hotbar__slot { transition: none; }
   }
 `;
 

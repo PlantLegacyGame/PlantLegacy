@@ -1,3 +1,6 @@
+/**
+ * Ambient Vite client types plus the build-time server-origin and baked-config flags.
+ */
 /// <reference types="vite/client" />
 
 /**

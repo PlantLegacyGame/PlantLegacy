@@ -11,16 +11,27 @@ import type * as THREE from 'three';
  */
 const WIRE_NODE_CLASS: Record<string, number> = {
   seed: 4,
+  // Roots: drawn underground, thin and pale, never in the body box.
   radicle: 0,
   root: 0,
   lateral_root: 0,
+  rhizome: 0,
+  tuber: 0,
+  pneumatophore: 0,
+  // Shoots: wood and the runner, all stem class.
   stem: 1,
   branch: 1,
+  trunk: 1,
+  culm: 1,
+  stolon: 1,
+  thorn: 1,
   vine: 2,
+  // Blades: one blade per node, whatever the organ is called.
   leaf: 3,
   cotyledon: 3,
   flower: 3,
   spore_sac: 3,
+  floating_leaf: 3,
 };
 
 export function wireNodeClass(type: string | undefined): number {

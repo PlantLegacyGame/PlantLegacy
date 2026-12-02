@@ -253,6 +253,9 @@ uniform vec4 uFarSeaParams;
 uniform float uReliefShading;
 // The narrowest the shore's blend can be, in metres of height. See coastBand.
 uniform float uShoreBandM;
+// 1 applies the seam LOD correction; 0 turns it off, so one frame can be compared
+// with and without it at the same sun (see seamBias in main).
+uniform float uMaskSeamBias;
 uniform float uFarSeaFlag;
 varying vec3 vPlanetFixed;
 varying vec3 vDir;
@@ -291,8 +294,17 @@ float fbm(vec3 p) {
 
 // Height above the sea at a mask UV, in metres: the same reading main() makes
 // from uFarSeaParams, so a tap and the centre sample agree.
-float farHeightAboveSea(vec2 uv) {
-  return uFarSeaParams.y + texture2D(uFarLandMask, uv).r * uFarSeaParams.z - uFarSeaParams.w;
+//
+// The bias argument is the seam correction from main(): the mask is equirectangular, so its
+// u comes from atan(), and at the branch cut one pixel's footprint spans the
+// whole map. The hardware reads that as 512 texels per pixel for that one column
+// and samples the coarsest mip in the chain, so the seam's height, land test and
+// shore tone all differ from their neighbours and the meridian draws as a
+// hairline. The direction has no seam, so its derivative is the honest footprint
+// and the bias takes back the mip jump the atan cut invents. It is 0 everywhere
+// else, so the limb keeps the mip chain the coast needs.
+float farHeightAboveSea(vec2 uv, float bias) {
+  return uFarSeaParams.y + texture2D(uFarLandMask, uv, bias).r * uFarSeaParams.z - uFarSeaParams.w;
 }
 
 // The share of the fragment's own footprint that is land, 0..1.
@@ -311,7 +323,7 @@ float farHeightAboveSea(vec2 uv) {
 // footprint reaches two texels per pixel; the disc is magnified (~0.85 texel per
 // pixel at 220 km), so the sampler sits on mip 0 and bilinear filtering returns
 // the crest's own value at the crest's centre. See S57.
-float farShoreLand(vec2 uv, float centre, float band) {
+float farShoreLand(vec2 uv, float centre, float band, float bias) {
   // Not named smooth: that is a reserved word in GLSL ES 3.00, and the shader
   // would fail to compile.
   float bandValue = smoothstep(-band, band, centre);
@@ -320,13 +332,16 @@ float farShoreLand(vec2 uv, float centre, float band) {
   if (abs(centre) >= band) return bandValue;
   // One pixel of UV, in half-footprint halves. Clamped because seaUV.x runs
   // through atan() and jumps a whole turn at the seam, where the derivative is
-  // the map rather than the footprint.
+  // the map rather than the footprint: without the clamp the four taps would sit
+  // most of a map apart. The *sample*'s own mip level is corrected separately, by
+  // the bias argument (see farHeightAboveSea) - this clamp only keeps the offsets
+  // sane, it does not fix the seam on its own.
   vec2 footprint = min(fwidth(uv), vec2(0.004)) * 0.5;
   float taps =
-    step(0.0, farHeightAboveSea(uv + vec2(-footprint.x, -footprint.y))) +
-    step(0.0, farHeightAboveSea(uv + vec2(footprint.x, -footprint.y))) +
-    step(0.0, farHeightAboveSea(uv + vec2(-footprint.x, footprint.y))) +
-    step(0.0, farHeightAboveSea(uv + vec2(footprint.x, footprint.y)));
+    step(0.0, farHeightAboveSea(uv + vec2(-footprint.x, -footprint.y), bias)) +
+    step(0.0, farHeightAboveSea(uv + vec2(footprint.x, -footprint.y), bias)) +
+    step(0.0, farHeightAboveSea(uv + vec2(-footprint.x, footprint.y), bias)) +
+    step(0.0, farHeightAboveSea(uv + vec2(footprint.x, footprint.y), bias));
   taps *= 0.25;
   return taps > 0.0 && taps < 1.0 ? taps : bandValue;
 }
@@ -334,32 +349,11 @@ float farShoreLand(vec2 uv, float centre, float band) {
 void main() {
   vec3 dir = normalize(vDir);
   vec3 normal = normalize(vNormalW);
-  // Provinces: two octave bands, one for the shape of a region and one for its
-  // grain. Everything below is a mix of the palette's soil, foliage and frost.
-  float region = fbm(dir * 3.1);
-  // Not named "texture": three's WebGL2 path rewrites texture2D() calls to
-  // texture(), and a local of that name shadows the built-in and fails to link.
-  float grain = fbm(dir * 9.0);
-  // The dirt the player stands on is the *middle* of the soil ramp, not its ends:
-  // soil_mid under the sun reads as the warm orange-brown of the play area. The
-  // first version mixed the ramp's two ends across the whole disc, which is how
-  // orbit grew pale continents that the ground under the plant does not have. The
-  // base is the mid step now, and the provinces only lean it towards the ends.
-  vec3 dirt = mix(uSoilLow, uSoilHigh, 0.52);
-  vec3 province = mix(uSoilLow, uSoilHigh, smoothstep(0.30, 0.70, region));
-  vec3 surface = mix(dirt, province, 0.6);
-  // One broad tone swing over the whole province, so the disc has light and
-  // dark country at the scale a globe is read from - not only the fine grain.
-  surface *= 0.86 + 0.28 * region;
-  // Pale rock provinces: from orbit a dry world needs some tonal range or the
-  // disc is one brown ball, but this is bare ground, not vegetation. The world
-  // has no plant cover yet, so no green is mixed here at all.
-  float paleRock = smoothstep(0.38, 0.64, region + grain * 0.18);
-  surface = mix(surface, uSoilHigh, paleRock * 0.14);
-  // Bare rock where the noise is high: a little of the pale step of the soil ramp,
-  // enough to break the provinces up without painting a second country.
-  float rock = smoothstep(0.62, 0.80, grain) * smoothstep(0.25, 0.65, region);
-  surface = mix(surface, uSoilHigh, rock * 0.14);
+  // The province colour is built after the mask is read (see region and grain
+  // below): it is the world's own height and slope, not a second noise field.
+  // fbm(dir) used to paint the provinces here, with no relation to the ground the
+  // player stands on or the water they see - a quarter of the disc was pale
+  // mottling that no surface in the game has.
   // The sea. One height field covers the whole face: every height is metres
   // above the body, so the sea level is one number and no curvature term is
   // needed. The mask is equirectangular - longitude and latitude of the
@@ -372,6 +366,18 @@ void main() {
     atan(fixedDir.z, fixedDir.x) * 0.15915494309189535 + 0.5,
     0.5 - asin(clamp(fixedDir.y, -1.0, 1.0)) * 0.3183098861837907
   );
+  // The mask's mip level, taken back from the atan seam. See farHeightAboveSea:
+  // fwidth(seaUV.x) is a whole turn at the branch cut, so the sampler reads the
+  // coarsest mip for one column and the meridian draws as a hairline. The length
+  // of the direction's own derivative is the true angular footprint of the pixel,
+  // in turns, and it has no seam. The bias is 0 wherever the UV footprint is the
+  // honest one, so the limb keeps its mip chain.
+  float seamBias = 0.0;
+  {
+    float angularStep = length(fwidth(fixedDir)) * 0.15915494309189535;
+    float uvStep = max(fwidth(seaUV.x), 1e-6);
+    seamBias = log2(clamp(angularStep, 1e-6, uvStep) / uvStep) * uMaskSeamBias;
+  }
   // The mask's polar rows are one texel wide, and a fragment's longitude is
   // meaningless within a degree of the pole: atan turns a full circle there, so
   // the top row was smeared around the disc as a starburst - the "crater with
@@ -383,11 +389,11 @@ void main() {
   // filtered out of the stored heights once, when the mask is baked (see
   // ensureOrbitalFarMask), so the read here is one fetch - averaging nine texels
   // per fragment instead measured 19 ms a frame from orbit.
-  float maskHeightSmooth = texture2D(uFarLandMask, seaUV).r;
+  float maskHeightSmooth = texture2D(uFarLandMask, seaUV, seamBias).r;
   float polar = smoothstep(0.995, 0.9998, abs(fixedDir.y));
   if (polar > 0.0) {
     float poleV = fixedDir.y > 0.0 ? 0.002 : 0.998;
-    float poleHeight = texture2D(uFarLandMask, vec2(0.5, poleV)).r;
+    float poleHeight = texture2D(uFarLandMask, vec2(0.5, poleV), seamBias).r;
     maskHeightSmooth = mix(maskHeightSmooth, poleHeight, polar);
   }
   // The stored height is quantised to 1/255 of the relief span, which bands the
@@ -399,17 +405,52 @@ void main() {
   // at sea (2026-11-29). Land tone keeps the grain; the shore is decided on the
   // height the jitter never touches.
   float maskHeight = maskHeightSmooth + (hash(vec3(seaUV * 917.0, 3.0)) - 0.5) * 0.006;
-  float relief = uFarSeaParams.y + maskHeight * uFarSeaParams.z;
   float aboveSea = uFarSeaParams.y + maskHeightSmooth * uFarSeaParams.z - uFarSeaParams.w;
-  // The mask's own height is the land's large form. Pale dust on the high
-  // ground and a cooler, darker soil in the basins give the disc a second
-  // scale of province colour; the noise above is the small one.
-  // The mask is 8-bit and a kilometre per texel, so its isolines step: a hard
-  // threshold on it painted the high ground as flat plateaus with straight edges
-  // - the blocky tiles the disc showed from orbit. The region noise breaks each
-  // boundary up so no two plateaus share one.
-  float highland = smoothstep(0.58, 0.90, maskHeight + (region - 0.5) * 0.12);
-  float basinFloor = 1.0 - smoothstep(0.10, 0.38, maskHeight + (grain - 0.5) * 0.10);
+  // Provinces from the world's own field.
+  //
+  // region is the height the mask stores - the same bed the sea stands on - so
+  // a pale province is high ground and a dark one is a basin, everywhere the
+  // player could stand. grain is the local slope, read one texel east: real
+  // relief, so rock appears on flanks and not in an invented pattern.
+  float region = clamp(maskHeightSmooth, 0.0, 1.0);
+  // Within a few degrees of the pole the mask's columns are a fraction of a texel
+  // apart, so neighbouring fragments read heights from kilometres away in the
+  // world and the tone swept into a fan of rays off the play area. There is no
+  // terrain in that fan: the ground there is the same dry soil all the way to the
+  // play area. Flattening the tone towards the mid step for those degrees removes
+  // the rays and invents nothing - it is one flat tone, which is what the mask
+  // cannot resolve there.
+  float poleCalm = 1.0 - smoothstep(0.93, 0.997, abs(fixedDir.y));
+  float tone = mix(0.5, region, poleCalm);
+  // One texel east, kept: the relief shading below reads the same texel, and a
+  // second fetch of it was a whole-disc duplicate.
+  float maskEast = texture2D(uFarLandMask, seaUV + vec2(0.00390625, 0.0), seamBias).r;
+  // A texel of the mask is a kilometre, and a flank steps a handful of the
+  // stored 8-bit units across one: at 6x the whole disc measured below the 0.45
+  // the rock term needs, so rock never drew. 25x puts a real flank in the band.
+  float grain = clamp(abs(maskEast - maskHeightSmooth) * 25.0 * poleCalm, 0.0, 1.0);
+  // The dirt the player stands on is the *middle* of the soil ramp, not its ends:
+  // soil_mid under the sun reads as the warm orange-brown of the play area. The
+  // base is the mid step, and the provinces only lean it towards the ends.
+  vec3 dirt = mix(uSoilLow, uSoilHigh, 0.52);
+  vec3 province = mix(uSoilLow, uSoilHigh, smoothstep(0.30, 0.70, tone));
+  vec3 surface = mix(dirt, province, 0.6);
+  // One broad tone swing over the whole province, so the disc has light and
+  // dark country at the scale a globe is read from.
+  surface *= 0.86 + 0.28 * tone;
+  // Pale dust on the high ground. The world has no plant cover yet, so no green
+  // is mixed here; this is bare rock, and it follows the height field.
+  float paleRock = smoothstep(0.60, 0.86, tone) * (1.0 - grain * 0.4);
+  surface = mix(surface, uSoilHigh, paleRock * 0.16);
+  // Bare rock on a flank: the pale step of the soil ramp where the gradient is
+  // steep, which is where a slope actually shows through soil.
+  float rock = smoothstep(0.45, 0.85, grain) * smoothstep(0.25, 0.65, tone);
+  surface = mix(surface, uSoilHigh, rock * 0.12);
+  // The mask's own height is the land's large form: pale dust on the high
+  // ground and a cooler, darker soil in the basins give the disc its scale of
+  // province colour, all of it the world's own elevation.
+  float highland = smoothstep(0.58, 0.90, maskHeight);
+  float basinFloor = 1.0 - smoothstep(0.10, 0.38, maskHeight);
   surface = mix(surface, uSoilHigh, highland * 0.16);
   surface = mix(surface, uSoilLow * 0.72, basinFloor * 0.20);
   // The palette has a vegetation role; the first shell declared it and never
@@ -417,7 +458,7 @@ void main() {
   // A trace in sheltered lowlands keeps it from becoming a green planet: this
   // is the colour of distant plant cover, not a second biome.
   float sheltered = (1.0 - highland) * (1.0 - basinFloor * 0.4);
-  float vegetation = smoothstep(0.52, 0.78, region + grain * 0.08) * sheltered * 0.07;
+  float vegetation = smoothstep(0.52, 0.78, tone + grain * 0.08) * sheltered * 0.07;
   surface = mix(surface, uVegetation, vegetation);
   // Below sea level is water; the ramp is the shoreline's own width, so a
   // shelving coast draws a shallow band and a cliff does not.
@@ -443,8 +484,7 @@ void main() {
   float spanM = max(1.0, uFarSeaParams.z);
   // Two texels away, both already smoothed in the bake: a continent's flank
   // rather than the quantisation of one stored height.
-  float maskEast = texture2D(uFarLandMask, seaUV + vec2(0.00390625, 0.0)).r;
-  float maskNorth = texture2D(uFarLandMask, seaUV + vec2(0.0, 0.0078125)).r;
+  float maskNorth = texture2D(uFarLandMask, seaUV + vec2(0.0, 0.0078125), seamBias).r;
   float slopeEast = (maskEast - maskHeight) * spanM / (texelArc * 2.0);
   float slopeNorth = (maskNorth - maskHeight) * spanM / (texelArc * 2.0);
   // A continent's flank is flattened by the mask's kilometre-per-texel grid, so
@@ -495,7 +535,7 @@ void main() {
   // The waterline is decided over the fragment's own footprint (see
   // farShoreLand): a crest that flips texel by texel across a row of pixels
   // becomes one fraction per fragment instead of a dashed line (S57).
-  float land = farShoreLand(seaUV, aboveSea, coastBand);
+  float land = farShoreLand(seaUV, aboveSea, coastBand, seamBias);
   float sea = uFarSeaFlag * (1.0 - land);
   float depthBelow = max(0.0, -aboveSea);
   // Open water from orbit is never one tone. Without a slow variation the whole
@@ -578,6 +618,7 @@ void main() {
   // is lit by the relief the mask describes, which is what gives the continents
   // their hills from orbit.
   vec3 litNormal = normalize(mix(reliefNormal, normal, sea));
+  vec3 twilightTint = mix(uHaze, vec3(1.0, 0.60, 0.38), 0.45);
   float sunDot = dot(litNormal, uSunDir);
   // A soft terminator: the lit face, the line, and the night side that keeps a
   // little of its own colour instead of going black.
@@ -591,16 +632,42 @@ void main() {
   // A hill's flank should catch the light, not fall into a black basin. The old
   // floor (0.45) let one large south-facing slope shade a third of the disc.
   float shade = mix(1.0, 0.72 + 0.28 * clamp(sunDot, 0.0, 1.0), reliefOn);
-  // A night side is dark. The old floor of 0.10 was a fifth of the day face by
-  // the time ambient was added, so the planet read as dusk at midnight; space
-  // has no air to fill the shadow and the only fill here is the trace the
-  // renderer adds, so the floor is a tenth of what it was.
-  vec3 colour = surface * (0.012 + 0.988 * lit) * shade;
+  // A night side is dark, but it is not a cut-out. The floor was 0.10 - a fifth
+  // of the day face by the time ambient was added, so the planet read as dusk at
+  // midnight - and then 0.012, which was below the grade's own last stop: the
+  // unlit half had no shape at all, and the terminator had nothing to fade into.
+  // 0.035 keeps the silhouette readable at midnight without the dusk.
+  vec3 colour = surface * (0.035 + 0.965 * lit) * shade;
+  // The band the terminator was missing.
+  //
+  // The body steps from lit to shadow at the geometric line, and with nothing
+  // drawn in that band the night half read as a pitch-black cut with the day
+  // half beside it: "1 side of the planet is completely pitch black and has no
+  // transitional terminator" (2026-12-01). Air in front of a body is lit from
+  // the side exactly there, which is the warm line every planet photograph has
+  // between its day and its night. The twilight term peaks on the line and falls to
+  // zero about 20 degrees either side of it; it is added as light, not as
+  // surface, so it cannot brighten the ground under a player's feet.
+  // On the geometric normal, not the relief-tilted one: the terminator is a
+  // property of the body's shape, and a band drawn from the relief dot wobbled with
+  // every hill and marched across the disc as the eye moved.
+  float geoDot = dot(normal, uSunDir);
+  float twilight = smoothstep(-0.34, 0.0, geoDot) * (1.0 - smoothstep(0.0, 0.34, geoDot));
+  colour += twilightTint * twilight * 0.20 * shade;
   // The deck takes its tone from the air it hangs in, not a constant: a white
   // constant made every cloud the same chalk whatever the sky was doing, so the
   // disc had no time of day in it (2026-11-29).
   vec3 cloudTone = mix(vec3(0.95, 0.96, 0.98), uHaze, 0.30);
-  colour = mix(colour, cloudTone, cloud * 0.38);
+  // The deck is lit by the same sun as the body under it: chalk on the day
+  // face, warm along the terminator, a dark silhouette at night. One constant
+  // tone painted the same pale blobs across both halves of the planet, which is
+  // exactly "the clouds are globally all the same colour" - the deck had no
+  // time of day of its own.
+  vec3 dayCloud = cloudTone * (0.30 + 0.80 * clamp(sunDot, 0.0, 1.0));
+  vec3 nightCloud = mix(uHaze * 0.16, vec3(0.045, 0.05, 0.065), 0.5);
+  vec3 deckTone = mix(nightCloud, dayCloud, lit);
+  deckTone = mix(deckTone, twilightTint * 0.85, twilight * 0.55);
+  colour = mix(colour, deckTone, cloud * mix(0.30, 0.52, lit));
   // Air at the limb: brightest where the sphere turns away from the eye, warm
   // where the sun hits it. This is the band the sky dome cannot paint, because
   // the planet's own body covers that direction. The exponent is high on
@@ -702,16 +769,23 @@ export function createOrbitalShell(
     uFarSeaParams: { value: new THREE.Vector4(1, -15, 40, 6) },
     uReliefShading: { value: 2.4 },
     uShoreBandM: { value: ORBITAL_SHORE_BAND_MIN_M },
+    uMaskSeamBias: { value: 1 },
     uFarLandMask: { value: null as THREE.Texture | null },
   };
   const material = new THREE.ShaderMaterial({
     uniforms,
     vertexShader: VERTEX,
     fragmentShader: FRAGMENT,
-    transparent: true,
-    // The shell never writes depth: it is a coat over the body, and writing
-    // depth from a transparent pass is how a second shell ends up invisible.
-    depthWrite: false,
+    // A solid body, not a coat, once the fade is done: opaque, writing depth.
+    // The shell used to stay transparent with `depthWrite: false` at every
+    // altitude, which is the right pass for the climb (it blends over the crust)
+    // but the wrong one for the face the player orbits: a transparent pass is
+    // sorted against every other transparent object and blended over whatever is
+    // behind it, so the body could be tinted by, or blended with, the layers it
+    // is supposed to cover. The finished shell is opaque and writes depth; the
+    // climb still blends, because at 25-60 km it really is a coat (see setFade).
+    transparent: false,
+    depthWrite: true,
     fog: false,
   });
   const mesh = new THREE.Mesh(geometry, material);
@@ -728,6 +802,15 @@ export function createOrbitalShell(
       const value = THREE.MathUtils.clamp(Number.isFinite(fade) ? fade : 0, 0, 1);
       uniforms.uFade.value = value;
       mesh.visible = value > 0.001;
+      // The body is solid once the shell owns the face. Below that it is a coat
+      // blending over the crust, and an opaque half-faded shell would pop the
+      // whole planet into view at 60 km; so the pass is transparent only while
+      // the fade is actually blending, and opaque with depth writes at the top.
+      // Both are render state, not program state: no recompile is needed (and
+      // `needsUpdate` here would rebuild the shader for an unused #define).
+      const opaque = value >= 0.999;
+      material.transparent = !opaque;
+      material.depthWrite = opaque;
     },
     setSunDir(dir: THREE.Vector3) {
       uniforms.uSunDir.value.copy(dir);

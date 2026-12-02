@@ -88,6 +88,40 @@ test('the shell sits just above the body and hides at zero fade', () => {
   assert.equal(material.uniforms.uFade.value, 0);
 });
 
+/**
+ * The shell is a coat while it blends, and a body once it owns the face.
+ *
+ * It used to stay transparent with `depthWrite: false` at every altitude. That is
+ * the right pass for the 25-60 km climb, where it really is a coat over the
+ * crust, and the wrong one at 200 km, where it covers the whole disc: a
+ * transparent pass is sorted against every other transparent object and blended
+ * over whatever is behind it, so the body could be tinted by, or draw under, the
+ * layers it is supposed to cover. The finished shell is opaque and writes depth;
+ * the climb still blends, or the whole planet would pop in at 60 km.
+ */
+test('the finished shell is opaque and writes depth; the fading one blends', () => {
+  const shell = createOrbitalShell(100_000, {
+    soilLow: new THREE.Color('#3a2a1d'),
+    soilHigh: new THREE.Color('#a08a6a'),
+    vegetation: new THREE.Color('#3f5a34'),
+    haze: new THREE.Color('#9fc4d8'),
+    seaDeep: new THREE.Color('#20404a'),
+    seaShallow: new THREE.Color('#6fa3a8'),
+  });
+  const material = shell.mesh.material as THREE.ShaderMaterial;
+  shell.setFade(1);
+  assert.equal(material.transparent, false, 'a finished shell must not blend');
+  assert.equal(material.depthWrite, true, 'a finished shell must write depth');
+  // Mid-climb it is a coat over the crust, not a solid: the fade has to blend.
+  shell.setFade(0.5);
+  assert.equal(material.transparent, true, 'a fading shell must blend');
+  assert.equal(material.depthWrite, false, 'a blending shell must not write depth');
+  // And it goes solid again when the climb completes.
+  shell.setFade(0.999);
+  assert.equal(material.transparent, false);
+  assert.equal(material.depthWrite, true);
+});
+
 test('a far relief mask paints the sea over the whole face', () => {
   const shell = createOrbitalShell(100_000, {
     soilLow: new THREE.Color('#3a2a1d'),
@@ -113,6 +147,44 @@ test('a far relief mask paints the sea over the whole face', () => {
   // A refused mask changes nothing: the earlier one is still in place.
   assert.equal(material.uniforms.uFarSeaFlag.value, 1);
   assert.equal(material.uniforms.uFarSeaParams.value.z, 40);
+});
+
+/**
+ * The hairline meridian, again: the mask is equirectangular, so `atan()` makes
+ * u jump a whole turn across one pixel at the branch cut. The hardware reads that
+ * as 512 texels per pixel there, samples the coarsest mip, and the shore tone of
+ * that column no longer matches its neighbours. The direction has no seam, so its
+ * own derivative is the honest footprint; every mask fetch has to take the bias
+ * derived from it, or the meridian comes back.
+ */
+test('every mask fetch takes the seam mip bias', () => {
+  const shell = createOrbitalShell(100_000, {
+    soilLow: new THREE.Color('#3a2a1d'),
+    soilHigh: new THREE.Color('#a08a6a'),
+    vegetation: new THREE.Color('#3f5a34'),
+    haze: new THREE.Color('#9fc4d8'),
+    seaDeep: new THREE.Color('#20404a'),
+    seaShallow: new THREE.Color('#6fa3a8'),
+  });
+  const material = shell.mesh.material as THREE.ShaderMaterial;
+  assert.equal(material.uniforms.uMaskSeamBias.value, 1, 'the correction is on by default');
+  assert.match(material.fragmentShader, /seamBias = log2\(/, 'the bias is derived per fragment');
+  assert.match(
+    material.fragmentShader,
+    /length\(fwidth\(fixedDir\)\)/,
+    'from the seamless direction',
+  );
+  // The helper, the east/north slope taps and the pole blend all sample the mask.
+  assert.ok(
+    material.fragmentShader.includes('texture2D(uFarLandMask, uv, bias)'),
+    'the shore helper must sample with the bias',
+  );
+  for (const needle of [
+    'uv + vec2(-footprint.x, -footprint.y), bias',
+    'vec2(0.5, poleV), seamBias',
+  ]) {
+    assert.ok(material.fragmentShader.includes(needle), `mask fetch without the bias: ${needle}`);
+  }
 });
 
 test('the shell shader leaves the texture built-in alone', () => {
@@ -201,7 +273,7 @@ test('the shell decides the waterline over the fragment footprint', () => {
   // The sea test has to go through the footprint helper, and that helper has to
   // measure the pixel; a shader that dropped either would compile and look like
   // the old one.
-  assert.match(fragment, /float land = farShoreLand\(seaUV, aboveSea, coastBand\);/);
+  assert.match(fragment, /float land = farShoreLand\(seaUV, aboveSea, coastBand, seamBias\);/);
   assert.match(fragment, /float sea = uFarSeaFlag \* \(1\.0 - land\);/);
   assert.match(fragment, /fwidth\(uv\)/);
 });

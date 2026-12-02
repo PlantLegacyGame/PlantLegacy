@@ -13,6 +13,18 @@
 /** Health probe timeout: a hung socket must not stall the retry loop. */
 const PROBE_TIMEOUT_MS = 4000;
 
+/**
+ * How many failed probes before offering the store page.
+ *
+ * The origin the client probes is compiled into the bundle at build time, so a
+ * copy that was built when the server lived somewhere else asks a host that may
+ * no longer exist. That copy never recovers by retrying, and this screen never
+ * reloads, so without a way out a player sits on it forever. Thirty seconds is
+ * long enough for a genuine restart to finish and short enough that the wrong
+ * host stops being mistaken for a stopped server.
+ */
+const STALE_LINK_AFTER_ATTEMPTS = 10;
+
 export interface ServerWaitOptions {
   /** Server origin the client talks to (`http://localhost:8080` in dev). */
   origin: string;
@@ -20,6 +32,8 @@ export interface ServerWaitOptions {
   retryMs?: number;
   /** Called after each failed probe, for logging and diagnostics. */
   onAttempt?: (attempt: number, reason: string) => void;
+  /** Where the current build of the game can be opened, when this one is stale. */
+  freshBuildUrl?: string;
 }
 
 const OVERLAY_ID = 'server-unreachable';
@@ -58,9 +72,23 @@ function ensureOverlay(): HTMLDivElement {
 
   const attempt = document.createElement('div');
   attempt.dataset.role = 'attempt';
-  attempt.style.cssText = 'font-size:13px;opacity:0.55;font-family:ui-monospace,monospace';
+  attempt.style.cssText = 'font-size:12px;opacity:0.6;font-variant-numeric:tabular-nums';
 
-  overlay.append(title, detail, attempt);
+  // Only shown once retrying has stopped looking like a restart. The link is a
+  // sibling of the sentence so screen readers read them in order.
+  const stale = document.createElement('div');
+  stale.dataset.role = 'stale';
+  stale.hidden = true;
+  stale.style.cssText = 'font-size:14px;opacity:0.8;max-width:46ch;line-height:1.5';
+  const staleLink = document.createElement('a');
+  staleLink.dataset.role = 'stale-link';
+  staleLink.textContent = 'Open the current version';
+  staleLink.target = '_blank';
+  staleLink.rel = 'noopener';
+  staleLink.style.cssText = 'color:#a7d98a;text-decoration:underline';
+  stale.append('Taking longer than a restart. ', staleLink);
+
+  overlay.append(title, detail, attempt, stale);
   document.body.appendChild(overlay);
   return overlay;
 }
@@ -71,17 +99,28 @@ function describeOrigin(origin: string): string {
   return resolved || 'the game server';
 }
 
-function setOverlayText(origin: string, attempt: number, reason: string): void {
+function setOverlayText(
+  origin: string,
+  attempt: number,
+  reason: string,
+  freshBuildUrl?: string,
+): void {
   const overlay = ensureOverlay();
   const detail = overlay.querySelector('[data-role="detail"]');
   const counter = overlay.querySelector('[data-role="attempt"]');
   if (detail) {
     detail.textContent =
-      `The game needs its backend at ${describeOrigin(origin)}. The world is safe — the ` +
+      `The game needs its backend at ${describeOrigin(origin)}. The world is safe. The ` +
       'server is either starting or stopped. This screen retries by itself and the ' +
       'game opens as soon as it answers.';
   }
   if (counter) counter.textContent = `attempt ${attempt} · ${reason}`;
+  const stale = overlay.querySelector<HTMLDivElement>('[data-role="stale"]');
+  const staleLink = overlay.querySelector<HTMLAnchorElement>('[data-role="stale-link"]');
+  if (stale && freshBuildUrl) {
+    if (staleLink) staleLink.href = freshBuildUrl;
+    stale.hidden = attempt < STALE_LINK_AFTER_ATTEMPTS;
+  }
 }
 
 /** Remove the notice, if it is on screen. */
@@ -118,7 +157,7 @@ async function probeHealth(origin: string): Promise<{ ok: true } | { ok: false; 
  * rejects: there is no useful fallback state for "no server", only waiting.
  */
 export async function waitForServer(options: ServerWaitOptions): Promise<void> {
-  const { origin, retryMs = 3000, onAttempt } = options;
+  const { origin, retryMs = 3000, onAttempt, freshBuildUrl } = options;
   let attempt = 0;
   for (;;) {
     const health = await probeHealth(origin);
@@ -128,7 +167,7 @@ export async function waitForServer(options: ServerWaitOptions): Promise<void> {
     }
     attempt += 1;
     onAttempt?.(attempt, health.reason);
-    setOverlayText(origin, attempt, health.reason);
+    setOverlayText(origin, attempt, health.reason, freshBuildUrl);
     await new Promise((resolve) => setTimeout(resolve, retryMs));
   }
 }

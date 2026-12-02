@@ -22,7 +22,7 @@
  */
 import type { TerrainFieldParams } from '@plant-legacy/shared/world';
 import type * as THREE from 'three';
-import { terrainRelief } from './planetSurface.ts';
+import { terrainRelief, withPlayDryFloor } from './planetSurface.ts';
 
 /**
  * Biasing the noise down puts most of the world under the configured sea
@@ -125,9 +125,12 @@ export function planetReliefAt(
   params: PlanetReliefParams,
   /**
    * Drop octaves shorter than this, metres. 0 keeps the whole field the ground
-   * is drawn from. The orbital mask asks for the long ones only: at a kilometre
-   * per texel the 160 m and 380 m octaves are aliasing, not relief, and they
-   * were the salt-and-pepper mottling across the disc.
+   * is drawn from. Filtering is for a *slope* (a normal map can smooth its own
+   * aliasing); it is never for a waterline. The orbital mask asked for the long
+   * octaves only, and because the dropped short octaves are most of the field's
+   * variance, its heights collapsed towards their mean - which sits at sea level
+   * - so 35% of the world tested as ocean while the sea stood on 4% of it. Use
+   * `planetSeaBedAt` for anything that decides water.
    */
   minWavelengthM = 0,
 ): number {
@@ -212,4 +215,28 @@ export function planetSurfaceReliefAt(
   const x = horizontal * Math.cos(phi);
   const z = horizontal * Math.sin(phi);
   return terrainRelief(x, z, field) + planetReliefAt(direction, relief);
+}
+
+/**
+ * The bed the planet-wide sea stands on: the far relief, lifted clear of the
+ * play area's dry floor.
+ *
+ * One function for every surface that has to agree about where the water is -
+ * the sea's own vertices, the per-fragment water test and the orbital mask's
+ * waterline. They used to be three copies of the formula, and the mask's copy
+ * had drifted: it added the authored near field, asked for the relief with the
+ * short octaves filtered out, and skipped the floor. The disc then painted sea
+ * over dry ground and land over water (35% of the world below sea level against
+ * 4% of water on the body). Reads the whole field, on purpose: a waterline
+ * decided on filtered relief collapses towards that field's mean.
+ */
+export function planetSeaBedAt(
+  direction: Pick<THREE.Vector3, 'x' | 'y' | 'z'>,
+  relief: PlanetReliefParams | null,
+  field: Parameters<typeof terrainRelief>[2],
+  x: number,
+  z: number,
+): number {
+  const bed = relief ? planetReliefAt(direction, relief) : terrainRelief(x, z, field);
+  return withPlayDryFloor(x, z, bed);
 }

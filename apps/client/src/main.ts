@@ -234,6 +234,24 @@ import {
 } from './state/sessionJournal.js';
 import { craterDropAt, nodeWorldY } from './terrain/deformedSurface.ts';
 import { heightfieldHeights, terrainBandHeightAt } from './terrain/groundCollider.ts';
+import {
+  createTerrainDetailGrid,
+  DETAIL_PATCH_CELL_M,
+  DETAIL_PATCH_HALF_M,
+  DETAIL_PATCH_HIDE_M,
+  DETAIL_PATCH_SKIN_M,
+  detailGridColliderHeights,
+  detailGridContains,
+  detailGridHeightAt,
+  type TerrainDetailGrid,
+} from './terrain/terrainDetailPatch.ts';
+import {
+  applyTerrainHeightField,
+  createTerrainHeightDeltas,
+  parseTerrainHeightField,
+  type TerrainHeightField,
+  terrainHeightDeltaAt,
+} from './terrain/terrainHeightField.ts';
 import { type ActionBarAPI, createActionBar } from './ui/ActionBar.js';
 import { type ContextHintAPI, createContextHint } from './ui/ContextHint.js';
 import {
@@ -4102,26 +4120,110 @@ let terrainRevision = 0;
  * disagree about where the ground is.
  */
 let surfaceCraters: readonly CraterRecord[] = [];
+/** The sparse cell deltas from `TERRAIN_REGION`: tunnels, collapse and backfill. */
+const terrainHeightDeltas = createTerrainHeightDeltas();
+/**
+ * The fine 0.5 m surface over the terrain region the player last asked about.
+ *
+ * The coarse disc is 2 m and the play heightfield about 2.4 m; a single 0.5 m
+ * tunnel cell falls between their vertices. This patch draws and collides with
+ * the cell at its own size, and the coarse surfaces are lowered beneath it.
+ */
+let terrainDetailGrid: TerrainDetailGrid | null = null;
+let terrainDetailCenter: { x: number; z: number } | null = null;
 
 /** The crust floor the server clamps every carve to, in metres below the base. */
 function terrainMaxDepthM(): number {
   return getTerrainParams().maxDepthM ?? 12;
 }
 
-/** Metres the surface has been lowered at a pole-local point, metres. */
+/**
+ * Metres the surface has been lowered at a pole-local point.
+ *
+ * Craters keep their analytic profile: it is smooth at any tessellation, and the
+ * region's cells already contain the same carve. Reading those cells inside a
+ * rim as well would double the drop and turn the bowl into 0.5 m steps. Every
+ * other soil edit (root tunnels, collapse, backfill and their displacement ring)
+ * comes from the server's height deltas, which is the only place their exact
+ * shape is stored.
+ */
 function terrainOffsetAt(x: number, z: number): number {
-  return craterDropAt(surfaceCraters, x, z, terrainMaxDepthM());
+  const craterDrop = craterDropAt(surfaceCraters, x, z, terrainMaxDepthM());
+  if (craterDrop > 0) return craterDrop;
+  const delta = terrainHeightDeltaAt(terrainHeightDeltas, x, z);
+  return delta === null ? 0 : -delta;
 }
 
-/** The deformed ground height at a pole-local point, world metres. */
-function clientTerrainY(x: number, z: number): number {
+/** The deformed ground height at a pole-local point, before the fine patch. */
+function rawTerrainY(x: number, z: number): number {
   const base = planetTerrainY(renderConfig?.planetRadiusM ?? 0, x, z, getTerrainParams());
   return base - terrainOffsetAt(x, z);
 }
 
+/**
+ * The deformed ground height at a pole-local point, world metres.
+ *
+ * Inside the fine patch this is the patch's own bilinear surface, not the
+ * nearest 0.5 m server cell. Ground queries, the camera floor and the patch
+ * then read the surface that is actually drawn and collided with.
+ */
+function clientTerrainY(x: number, z: number): number {
+  if (terrainDetailGrid) {
+    const local = detailGridHeightAt(terrainDetailGrid, x, z);
+    if (local !== null) return local;
+  }
+  return rawTerrainY(x, z);
+}
+
+/** The coarse disc's offset: the real surface, or lowered under the fine patch. */
+function playDiskOffsetAt(x: number, z: number): number {
+  const offset = terrainOffsetAt(x, z);
+  return terrainDetailGrid && detailGridContains(terrainDetailGrid, x, z)
+    ? offset + DETAIL_PATCH_HIDE_M
+    : offset;
+}
+
+/**
+ * Rebuild the 0.5 m patch from the region that just arrived.
+ *
+ * The region is chunk-aligned and may extend up to 8 m past the requested
+ * centre; a 64 m patch still contains the whole 60 m request. `heightAt` uses
+ * `rawTerrainY`, the server edit without the patch's skin, because sampling
+ * through `clientTerrainY` here would read the previous patch instead.
+ */
+function rebuildTerrainDetailSurface(field?: TerrainHeightField): void {
+  // The plant root is the stable centre. Region requests also follow the
+  // camera, and a stale camera target used to recentre the fine patch over a
+  // previous spawn while the root and its tunnels were somewhere else.
+  if (!terrainDetailCenter && field) {
+    terrainDetailCenter = {
+      x: field.originX + (field.cols * field.cellSizeM) / 2,
+      z: field.originZ + (field.rows * field.cellSizeM) / 2,
+    };
+  }
+  const center = terrainDetailCenter;
+  const hasEdits = terrainHeightDeltas.cells.size > 0 || surfaceCraters.length > 0;
+  const grid =
+    center && hasEdits
+      ? createTerrainDetailGrid(
+          center.x,
+          center.z,
+          DETAIL_PATCH_HALF_M,
+          DETAIL_PATCH_CELL_M,
+          (x, z) => rawTerrainY(x, z) + DETAIL_PATCH_SKIN_M,
+        )
+      : null;
+  terrainDetailGrid = grid;
+  environmentRenderer?.setTerrainDetailGrid(grid);
+  placeTerrainDetailCollider(grid);
+}
+
 /** Redraw the ground and rebuild its collider after a surface edit. */
-function rebuildTerrainSurface(): void {
-  environmentRenderer?.setTerrainOffset(terrainOffsetAt);
+function rebuildTerrainSurface(field?: TerrainHeightField): void {
+  rebuildTerrainDetailSurface(field);
+  // The fine patch hides the coarse surface under itself; only the disc takes
+  // that extra drop. The ring and the water guard use the real ground.
+  environmentRenderer?.setTerrainOffset(terrainOffsetAt, playDiskOffsetAt);
   // Both colliders sample their heights over the next frames; the old ones stay
   // in place until the new surface is ready.
   rebuildPlayDiskCollider();
@@ -4130,34 +4232,45 @@ function rebuildTerrainSurface(): void {
   rebuildTerrainBandCollider();
 }
 let lastTerrainRequestMs = Number.NEGATIVE_INFINITY;
-/** One edit replay per connection: a reconnect must not ask on every welcome. */
-let terrainReplayRequested = false;
+/** The server accepts one terrain region every 2 s; leave a little margin. */
+const TERRAIN_REGION_MIN_INTERVAL_MS = 2_100;
+/** A tunnel edit waiting for that interval; the newest edit's centre wins. */
+let pendingTerrainRegion: { x: number; z: number } | null = null;
 
-/**
- * Ask for the play area's terrain edits on a fresh connection.
- *
- * The welcome payload carries the plant, not the ground it stands on. A crater
- * carved while this client was away came back undeformed: the server had settled
- * the plant into a pit the client drew as flat. The region request is the only
- * way to read edits by revision, and its payload radius is capped at 120 m, so
- * the edit radius is asked for separately.
- */
-function requestTerrainReplay(): void {
-  if (terrainReplayRequested) return;
+function sendTerrainRegionRequest(
+  x: number,
+  z: number,
+  radiusM: number,
+  editsRadiusM?: number,
+  revision = terrainRevision,
+): void {
   if (!ws || ws.readyState !== WebSocket.OPEN) return;
-  terrainReplayRequested = true;
+  lastTerrainRequestMs = performance.now();
   ws.send(
     JSON.stringify({
       type: MESSAGE_TYPE.TERRAIN_REGION_REQUEST,
       payload: {
-        worldX: 0,
-        worldZ: 0,
-        radiusM: 60,
-        editsRadiusM: PLAY_DISK_RADIUS_M,
-        revision: 0,
+        worldX: x,
+        worldZ: z,
+        radiusM,
+        ...(editsRadiusM === undefined ? {} : { editsRadiusM }),
+        revision,
       },
     }),
   );
+}
+
+/**
+ * Ask for the spawn area's terrain on a WELCOME.
+ *
+ * The welcome payload carries the plant, not the ground it stands on. A crater
+ * or tunnel made while this client was away came back undeformed: the server had
+ * settled the plant into a pit the client drew as flat. One region around the
+ * new root carries the heights there and, through `editsRadiusM`, the crater
+ * records for the whole disc, so a WELCOME does not need a second request.
+ */
+function requestTerrainReplay(x: number, z: number): void {
+  sendTerrainRegionRequest(x, z, 60, PLAY_DISK_RADIUS_M, 0);
 }
 
 // Shared by the soil cutaway shader and the per-frame transition update.
@@ -4716,23 +4829,23 @@ function updateRootSight(deltaTime: number): void {
   soilCutawayUniforms.uRootSightSoilOpacity.value = rootSightConfig.soilOpacity;
 
   const isEnabled = rootSightStateMachineIsEnabled(rootSightMachine);
+  // A tunnel or collapse has no analytic shape on the client; its heights only
+  // arrive in a region reply. Fetch one after the newest edit instead of waiting
+  // for Root Sight to open or for a reconnect, so the daylight surface updates
+  // while the root is still growing.
+  if (pendingTerrainRegion && ws && ws.readyState === WebSocket.OPEN) {
+    if (performance.now() - lastTerrainRequestMs >= TERRAIN_REGION_MIN_INTERVAL_MS) {
+      const at = pendingTerrainRegion;
+      pendingTerrainRegion = null;
+      sendTerrainRegionRequest(at.x, at.z, 20);
+    }
+  }
   // While the ground is open, refresh the sparse-soil edits so tunnels dug
   // since the last request (by this plant or a nearby rival) are in the cavity.
   if (isEnabled && ws && ws.readyState === WebSocket.OPEN) {
     const now = performance.now();
     if (now - lastTerrainRequestMs > 10_000) {
-      lastTerrainRequestMs = now;
-      ws.send(
-        JSON.stringify({
-          type: MESSAGE_TYPE.TERRAIN_REGION_REQUEST,
-          payload: {
-            worldX: controls.target.x,
-            worldZ: controls.target.z,
-            radiusM: 60,
-            revision: terrainRevision,
-          },
-        }),
-      );
+      sendTerrainRegionRequest(controls.target.x, controls.target.z, 60);
     }
   }
   // Plant occlusion and the root aura use the same player-centred sphere as
@@ -4760,6 +4873,10 @@ function updateRootSight(deltaTime: number): void {
     // analytic soil test, so the rest of the world still hides what the earth
     // stands in front of.
     rootSightConfig.eyeWindowRadius,
+    // The cut's own vertical bounds, so the plant pass can test the volume of
+    // soil that was removed rather than a ring drawn at its mouth.
+    soilCutawayUniforms.uRootSightApertureTopY.value,
+    soilCutawayUniforms.uRootSightApertureBottomY.value,
   );
 }
 
@@ -4976,11 +5093,15 @@ function createWorldChrome(): void {
     'right:14px',
     'bottom:104px',
     'z-index:150',
-    'padding:4px 8px',
-    'border-radius:6px',
-    'background:rgba(8,14,10,.58)',
-    'color:var(--warm-ink, #f0ead6)',
-    'font:500 10px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace',
+    'padding:3px 7px',
+    'border-radius:2px',
+    'background:rgba(8,14,10,.5)',
+    'color:var(--ink-muted, #cbbfa4)',
+    'font-weight:400',
+    'font-size:var(--font-1)',
+    'line-height:1.4',
+    'font-family:inherit',
+    'font-variant-numeric:tabular-nums',
     'letter-spacing:.02em',
     'pointer-events:none',
     'white-space:nowrap',
@@ -5206,6 +5327,9 @@ async function initC01(): Promise<void> {
   // blank white page a stopped server used to leave behind.
   await waitForServer({
     origin: httpOrigin,
+    // The origin is compiled in, so an old build can outlive the host it names.
+    // The overlay offers the store page once retrying stops looking like a restart.
+    freshBuildUrl: 'https://summer.games/plant-legacy',
     onAttempt: (attempt, reason) =>
       console.warn(`[PlantLegacy] server unreachable (${reason}), retry ${attempt}`),
   });
@@ -7269,8 +7393,22 @@ async function initPlantRenderer(): Promise<void> {
   // server places nodes with, so drawing and aiming cannot drift from the model.
   await loadGrowthGeometryConfig(httpOrigin);
 
-  // Try WebGPU renderer first (with automatic fallback to SDF)
-  if (renderConfig?.webgpuEnabled && isWebGPUSupported() && !webgpuRetired) {
+  // Try WebGPU renderer first (with automatic fallback to SDF).
+  //
+  // `?renderer=webgpu` (or `?renderer=webgl`) asks for a pass explicitly. The
+  // switch that ships is the renderer config's `webgpu_enabled`, which is off by
+  // default, so without this there is no way to look at a live plant drawn by the
+  // WebGPU path from the game - Plant Lab has had the parameter all along and the
+  // game read nothing. It only chooses between the two renderers that already
+  // exist; a device that cannot run WebGPU still falls back on its own.
+  const rendererRequest = new URLSearchParams(window.location.search).get('renderer');
+  const wantWebGPU =
+    rendererRequest === 'webgpu'
+      ? true
+      : rendererRequest === 'webgl'
+        ? false
+        : Boolean(renderConfig?.webgpuEnabled);
+  if (wantWebGPU && renderConfig && isWebGPUSupported() && !webgpuRetired) {
     let canvasEl: HTMLCanvasElement | null = null;
     try {
       canvasEl = document.createElement('canvas');
@@ -7719,6 +7857,12 @@ let vitalsClockSubEl: HTMLSpanElement | null = null;
 let vitalsWeatherEl: HTMLDivElement | null = null;
 let vitalsWeatherTextEl: HTMLSpanElement | null = null;
 let vitalsWeatherEtaEl: HTMLSpanElement | null = null;
+// How many players share the world. The server serves this at /metrics; the card
+// is the cheapest place to read it, and a failed poll leaves the last number up.
+let vitalsOnlineEl: HTMLDivElement | null = null;
+let vitalsOnlineTextEl: HTMLSpanElement | null = null;
+let vitalsOnlinePollStarted = false;
+const VITALS_ONLINE_POLL_MS = 20_000;
 let vitalsTickerStarted = false;
 const vitalsRowEls = new Map<
   string,
@@ -7743,11 +7887,18 @@ const VITALS_CSS = `
     z-index: 200;
     display: none;
     flex-direction: column;
-    gap: 6px;
-    padding: 9px 11px 10px;
+    gap: 8px;
+    padding: 10px 12px 11px;
     width: clamp(176px, 15vw, 232px);
     max-width: calc(100vw - 2 * var(--hud-corner));
     box-sizing: border-box;
+    /* The shared hud-panel frame is dropped here: the card is a block of text on
+       soil, not a window. Contrast comes from the fill, not an outline. */
+    border: none;
+    border-radius: 2px;
+    box-shadow: none;
+    background: color-mix(in srgb, var(--hud-bg) 94%, transparent);
+    font-size: var(--font-1);
     /* Nothing may paint outside the card: a season name and a weather name are
        both server text, and one long one used to run out over the panel edge. */
     overflow: hidden;
@@ -7759,15 +7910,15 @@ const VITALS_CSS = `
     flex-wrap: wrap;
     gap: 2px 8px;
     min-width: 0;
-    font-size: var(--hud-font-sm);
+    font-size: var(--font-2);
     color: var(--bone-100);
-    letter-spacing: 0.02em;
+    letter-spacing: 0.01em;
     font-variant-numeric: tabular-nums;
   }
-  .pl-vitals__clock-main { font-weight: 600; white-space: nowrap; }
+  .pl-vitals__clock-main { font-weight: 700; white-space: nowrap; }
   .pl-vitals__clock-sub {
-    color: var(--ink-dim);
-    font-size: var(--hud-font-xs);
+    color: var(--ink-muted);
+    font-size: var(--font-1);
     min-width: 0;
     overflow-wrap: anywhere;
     text-align: right;
@@ -7778,9 +7929,8 @@ const VITALS_CSS = `
     flex-wrap: wrap;
     gap: 2px 6px;
     min-width: 0;
-    padding: 3px 0 5px;
-    border-bottom: 1px solid var(--hud-border-muted);
-    font-size: var(--hud-font-sm);
+    padding: 0;
+    font-size: var(--font-1);
     line-height: 1.35;
     color: var(--ink-muted);
   }
@@ -7789,21 +7939,10 @@ const VITALS_CSS = `
      out of the panel: the two used to share one nowrap line, so a long condition
      ran straight out of the card. */
   .pl-vitals__weather-label { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
-  .pl-vitals__weather-dot {
-    width: 6px; height: 6px; border-radius: 50%;
-    background: var(--leaf-500);
-    flex: none;
-    align-self: center;
-  }
+  /* Weather and stores carry their state in the text colour, not in a lamp or a
+     pulsing dot: a glowing dot was decoration the reading player paid for. */
   .pl-vitals__weather[data-tone='notice'] { color: var(--gold-400); }
-  .pl-vitals__weather[data-tone='notice'] .pl-vitals__weather-dot { background: var(--gold-400); }
   .pl-vitals__weather[data-tone='warning'] { color: var(--ember-400); }
-  .pl-vitals__weather[data-tone='warning'] .pl-vitals__weather-dot {
-    background: var(--ember-500);
-    box-shadow: 0 0 8px var(--ember-500);
-  }
-  .pl-vitals__weather.is-urgent .pl-vitals__weather-dot { animation: pl-vitals-pulse 1.4s ease-in-out infinite; }
-  @keyframes pl-vitals-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
   .pl-vitals__weather-eta {
     margin-left: auto;
     color: inherit;
@@ -7811,14 +7950,24 @@ const VITALS_CSS = `
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
   }
-  .pl-vitals__rows { display: flex; flex-direction: column; gap: 5px; }
+  /* Who is online: one short line, dimmer than the stores, so it reads as
+     company rather than as something to manage. Hidden until a count arrives. */
+  .pl-vitals__online {
+    padding: 0;
+    font-size: var(--font-1);
+    color: var(--ink-muted);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .pl-vitals__online[hidden] { display: none; }
+  .pl-vitals__rows { display: flex; flex-direction: column; gap: 6px; }
   .pl-vitals__row {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, auto);
     align-items: center;
     gap: 2px 8px;
     min-width: 0;
-    font-size: var(--hud-font-sm);
+    font-size: var(--font-1);
     color: var(--ink-muted);
   }
   .pl-vitals__label {
@@ -7832,36 +7981,31 @@ const VITALS_CSS = `
      label that gives up room first. */
   .pl-vitals__value {
     color: var(--bone-100);
+    font-size: var(--font-2);
+    font-weight: 700;
     font-variant-numeric: tabular-nums;
     text-align: right;
     white-space: nowrap;
   }
   .pl-vitals__track {
     grid-column: 1 / -1;
-    height: 4px;
-    border-radius: 2px;
-    background: rgba(239, 233, 216, 0.13);
+    height: 3px;
+    background: rgba(239, 233, 216, 0.12);
     overflow: hidden;
   }
   .pl-vitals__track[hidden] { display: none; }
+  /* One flat colour per state and no transition: a bar that slides is motion the
+     player did not ask for, and a four-stop gradient read as decoration on a
+     three-pixel line. */
   .pl-vitals__fill {
     height: 100%;
     width: 100%;
     transform-origin: left center;
-    border-radius: 2px;
-    /* Pale green at the empty end to a deep, saturated green at the full end.
-       It used to run to --leaf-300, which is the near-white foliage-100 step:
-       on a four-pixel bar that read as a white smear rather than a plant's
-       store. Four stops, so the bar always looks alive at any fill level. */
-    background: linear-gradient(90deg, var(--leaf-400) 0%, var(--leaf-500) 45%, var(--leaf-600) 75%, var(--leaf-700) 100%);
-    transition: transform 220ms ease-out;
+    background: var(--leaf-500);
   }
-  .pl-vitals__row[data-tone='low'] .pl-vitals__fill { background: linear-gradient(90deg, var(--ember-700), var(--gold-400)); }
+  .pl-vitals__row[data-tone='low'] .pl-vitals__fill { background: var(--gold-400); }
   .pl-vitals__row[data-tone='low'] .pl-vitals__value { color: var(--gold-400); }
-  .pl-vitals__row[data-tone='critical'] .pl-vitals__fill {
-    background: linear-gradient(90deg, var(--ember-800), var(--ember-400));
-    animation: pl-vitals-pulse 1.2s ease-in-out infinite;
-  }
+  .pl-vitals__row[data-tone='critical'] .pl-vitals__fill { background: var(--ember-500); }
   .pl-vitals__row[data-tone='critical'] .pl-vitals__value { color: var(--ember-400); }
   /* On a phone the status card owns the top row, so the vitals sit under it and
      use the full width instead of squeezing into the corner next to it.
@@ -7876,10 +8020,6 @@ const VITALS_CSS = `
       width: auto;
     }
     .pl-vitals__rows { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px 12px; }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .pl-vitals__row[data-tone='critical'] .pl-vitals__fill,
-    .pl-vitals__weather.is-urgent .pl-vitals__weather-dot { animation: none; }
   }
 `;
 
@@ -7946,14 +8086,18 @@ function createResourceReadout(): void {
   vitalsWeatherEl = document.createElement('div');
   vitalsWeatherEl.className = 'pl-vitals__weather';
   vitalsWeatherEl.dataset.tone = 'calm';
-  const weatherDot = document.createElement('i');
-  weatherDot.className = 'pl-vitals__weather-dot';
-  weatherDot.setAttribute('aria-hidden', 'true');
   vitalsWeatherTextEl = document.createElement('span');
   vitalsWeatherTextEl.className = 'pl-vitals__weather-label';
   vitalsWeatherEtaEl = document.createElement('span');
   vitalsWeatherEtaEl.className = 'pl-vitals__weather-eta';
-  vitalsWeatherEl.append(weatherDot, vitalsWeatherTextEl, vitalsWeatherEtaEl);
+  vitalsWeatherEl.append(vitalsWeatherTextEl, vitalsWeatherEtaEl);
+
+  vitalsOnlineEl = document.createElement('div');
+  vitalsOnlineEl.className = 'pl-vitals__online';
+  vitalsOnlineEl.hidden = true;
+  vitalsOnlineTextEl = document.createElement('span');
+  vitalsOnlineTextEl.className = 'pl-vitals__online-label';
+  vitalsOnlineEl.append(vitalsOnlineTextEl);
 
   vitalsRowsEl = document.createElement('div');
   vitalsRowsEl.className = 'pl-vitals__rows';
@@ -7991,12 +8135,50 @@ function createResourceReadout(): void {
     vitalsRowEls.set(spec.id, { row, fill, value });
   }
 
-  resourceReadoutElement.append(clock, vitalsWeatherEl, vitalsRowsEl);
+  resourceReadoutElement.append(clock, vitalsWeatherEl, vitalsOnlineEl, vitalsRowsEl);
   // The layer is `pointer-events: none` and each child opts in; going through
   // the shell is what does the opting in. A direct append left a readout that
   // looked right and could not be hovered (D2's class of bug).
   uiShell?.attachTo('hud', resourceReadoutElement);
   updateVitalsClock();
+  startOnlinePoll();
+}
+
+/**
+ * Read the online count from the server's own metrics.
+ *
+ * The game already knows how many sockets the world holds; this only asks it.
+ * A failure is not an error state worth showing: the last number stays up (and
+ * nothing shows at all before the first answer), because a stale "3 online" is
+ * less misleading than a red line in the corner of a living world.
+ */
+async function refreshOnlineCount(): Promise<void> {
+  try {
+    const response = await fetch(`${httpOrigin}/metrics`, { method: 'GET' });
+    if (!response.ok) return;
+    const body = (await response.json()) as {
+      players?: { online?: unknown; capacity?: unknown };
+    };
+    const online = body.players?.online;
+    const capacity = body.players?.capacity;
+    if (typeof online !== 'number' || !Number.isFinite(online)) return;
+    if (!vitalsOnlineEl || !vitalsOnlineTextEl) return;
+    vitalsOnlineTextEl.textContent = `${online} online`;
+    vitalsOnlineEl.title =
+      typeof capacity === 'number' && Number.isFinite(capacity)
+        ? `${online} of ${capacity} player slots in use`
+        : `${online} players connected`;
+    vitalsOnlineEl.hidden = false;
+  } catch {
+    // No server, no number: keep whatever was last painted.
+  }
+}
+
+function startOnlinePoll(): void {
+  if (vitalsOnlinePollStarted) return;
+  vitalsOnlinePollStarted = true;
+  void refreshOnlineCount();
+  window.setInterval(() => void refreshOnlineCount(), VITALS_ONLINE_POLL_MS);
 }
 
 /**
@@ -11168,8 +11350,23 @@ const PLANET_VIEW_LAND_EYE_UP_M = 10;
 const PLANET_VIEW_LAND_EYE_BACK_M = 24;
 
 /**
- * The ground under the eye when the orbit hands over: the spot the zoom was
- * closing on. Returns null if the body's size or surface is not known yet.
+ * The ground the orbit comes down on: the middle of the planet view.
+ *
+ * In planet view the rig is bound to the whole body - its target is the body's
+ * centre and the globe is what the frame is built around - so a zoom asks to
+ * come down on the middle of the planet, not on a point off to one side of it.
+ * The axis that answers that is the eye-to-centre line, which is the screen
+ * centre while the orbit frames the globe (measured in the client: from planet
+ * view the camera's forward axis and its own radial were 179.6 degrees apart,
+ * i.e. the same line).
+ *
+ * The camera's forward axis is *not* used here. Below two kilometres the rig
+ * stops aiming at the centre and pitches up to the horizon (`lookBlend` in
+ * `stepPlanetViewCamera`), so the frame centre is ground kilometres ahead and a
+ * descent that followed it landed 558 m off the middle of the body - at the rim
+ * of the only terrain there is, with the plant behind it.
+ *
+ * Returns null if the body's size or surface is not known yet.
  */
 function planetViewLandingSeat(): THREE.Vector3 | null {
   const radius = renderConfig?.planetRadiusM ?? 0;
@@ -11180,7 +11377,23 @@ function planetViewLandingSeat(): THREE.Vector3 | null {
   if (!(distance > 1e-3)) return null;
   planetViewEye.multiplyScalar(1 / distance);
   const relief = environmentRenderer.reliefAtDirection(planetViewEye) ?? 0;
-  return planetViewCentre.clone().addScaledVector(planetViewEye, radius + relief);
+  const seat = planetViewCentre.clone().addScaledVector(planetViewEye, radius + relief);
+  // The only ground this world draws at walking height is the play disk, and an
+  // orbit panned even a few degrees off the pole arrives over the bare base
+  // sphere. The descent used to stand the eye there: the renderer measures a
+  // standing eye against the ground under it, called it buried and switched the
+  // body, terrain and orbital faces off (measured in the running client: eye
+  // y -350.4, target y -360.4, drawn ground 11.75 - a black frame with the sea's
+  // blue blotches and no plant in it). An axis that reaches off the disk comes
+  // down on the middle of the world - the play area - instead of on a rim point
+  // that would leave the plant behind. The height is the ground's own:
+  // `bindGroundY` is exact over the disk and continuous with the ring outside it.
+  if (Math.hypot(seat.x, seat.z) > PLAY_DISK_RADIUS_M * 0.9) {
+    seat.set(0, 0, 0);
+  }
+  const ground = bindGroundY(seat.x, seat.z);
+  if (Number.isFinite(ground)) seat.y = ground;
+  return seat;
 }
 
 /**
@@ -11450,6 +11663,9 @@ const crustColliderTiming = { built: 0, msTotal: 0, msMax: 0 };
 /** The play disc's heightfield collider, rebuilt when the soil is edited. */
 let playDiskColliderBody: RAPIER.RigidBody | null = null;
 let playDiskCollider: RAPIER.Collider | null = null;
+/** The 0.5 m heightfield under the detail patch, if one is live. */
+let terrainDetailColliderBody: RAPIER.RigidBody | null = null;
+let terrainDetailCollider: RAPIER.Collider | null = null;
 /**
  * The play heightfield's undeformed corners, sampled once.
  *
@@ -11527,6 +11743,46 @@ function placePlayDiskCollider(heights: Float32Array): void {
   terrainColliderRefs.push(playDiskCollider);
 }
 
+/** Remove the fine patch collider before replacing the patch or the world. */
+function removeTerrainDetailCollider(): void {
+  if (!terrainDetailColliderBody) return;
+  const world = rapierWorld.getWorld();
+  if (terrainDetailCollider) {
+    const stale = terrainColliderRefs.indexOf(terrainDetailCollider);
+    if (stale >= 0) terrainColliderRefs.splice(stale, 1);
+  }
+  world.removeRigidBody(terrainDetailColliderBody);
+  terrainDetailColliderBody = null;
+  terrainDetailCollider = null;
+}
+
+/**
+ * Put the fine patch's heightfield into the physics world.
+ *
+ * It covers the same square as the drawn patch and uses the same corner
+ * heights. The coarse heightfield is lowered by `DETAIL_PATCH_HIDE_M` under
+ * this footprint, so the player stands on the fine ground, not on a coarse lid
+ * above the visible pit.
+ */
+function placeTerrainDetailCollider(grid: TerrainDetailGrid | null): void {
+  removeTerrainDetailCollider();
+  if (!grid || !physicsReady) return;
+  const world = rapierWorld.getWorld();
+  const body = world.createRigidBody(
+    RAPIER.RigidBodyDesc.fixed().setTranslation(grid.centerX, 0, grid.centerZ),
+  );
+  terrainDetailCollider = world.createCollider(
+    RAPIER.ColliderDesc.heightfield(grid.cells, grid.cells, detailGridColliderHeights(grid), {
+      x: grid.widthM,
+      y: 1,
+      z: grid.widthM,
+    }),
+    body,
+  );
+  terrainDetailColliderBody = body;
+  terrainColliderRefs.push(terrainDetailCollider);
+}
+
 /**
  * Build the coarse ground beyond the play disc.
  *
@@ -11591,7 +11847,7 @@ function stepTerrainColliderRebuild(budgetMs = COLLIDER_REBUILD_BUDGET_MS): void
       const row = index % side;
       const x = (col / cells - 0.5) * width;
       const z = (row / cells - 0.5) * width;
-      play.heights[index] = (playColliderBaseHeights[index] as number) - terrainOffsetAt(x, z);
+      play.heights[index] = (playColliderBaseHeights[index] as number) - playDiskOffsetAt(x, z);
       play.cursor += 1;
       if ((play.cursor & 1023) === 0 && performance.now() >= deadline) return;
     }
@@ -11668,9 +11924,9 @@ async function handleWelcome(payload: unknown): Promise<void> {
     totalEnergy: message.totalEnergy,
   });
   welcome = message;
-  // A crater carved before this connection is not in WELCOME; fetch the ground's
-  // edits once the plant is adopted, so the drawn ground matches the server.
-  requestTerrainReplay();
+  // A crater or tunnel carved before this connection is not in WELCOME; fetch
+  // the ground around the new root once the plant is adopted.
+  requestTerrainReplay(welcome.rootNode?.x ?? 0, welcome.rootNode?.z ?? 0);
   pendingSpawn = null;
   closeSpawnScene();
   showGeodeticReadout();
@@ -11686,6 +11942,7 @@ async function handleWelcome(payload: unknown): Promise<void> {
   plantReady = true;
   ownRootNodeId = welcome.rootNode?.id ?? null;
   if (welcome.rootNode) {
+    terrainDetailCenter = { x: welcome.rootNode.x, z: welcome.rootNode.z };
     lastOwnAnchor.set(
       welcome.rootNode.x,
       clientSurfaceY(welcome.rootNode.x, welcome.rootNode.z, welcome.rootNode.y),
@@ -11695,21 +11952,6 @@ async function handleWelcome(payload: unknown): Promise<void> {
   }
   clearOwnPlantMissing();
   serverTick = welcome.tick;
-  // Pull the soil edits around the spawn so a restart shows the tunnels
-  // that were dug before it.
-  if (ws && ws.readyState === WebSocket.OPEN) {
-    ws.send(
-      JSON.stringify({
-        type: MESSAGE_TYPE.TERRAIN_REGION_REQUEST,
-        payload: {
-          worldX: welcome.rootNode?.x ?? 0,
-          worldZ: welcome.rootNode?.z ?? 0,
-          radiusM: 60,
-          revision: 0,
-        },
-      }),
-    );
-  }
 
   // Reload controls config now that the server is reachable.
   // initC01() fetches /config/controls before WebSocket connects;
@@ -12374,11 +12616,26 @@ function handleResourceUpdate(payload: unknown, ctx: MessageContext): void {
 }
 
 function handleTerrainRegion(payload: unknown): void {
-  // The height/moisture payload is the authoritative soil snapshot. The
-  // renderer derives its base surface from the same shared field, so
-  // only the revision is needed here until the chunk texture path lands.
+  // The height payload is the authoritative soil snapshot; moisture is not drawn
+  // from here. Fold it into the one surface function and rebuild the drawn
+  // ground, its colliders and the water guard only if a cell actually moved.
   const region = payload as { revision?: number };
   terrainRevision = Math.max(terrainRevision, Number(region.revision ?? 0));
+  const field = parseTerrainHeightField(payload);
+  if (!field) return;
+  // Even an unchanged height payload may be the first one that covers the
+  // player's current area. Rebuild the fine patch on every reply so it is never
+  // left over an old spawn, but skip the coarse collider work when no cell moved.
+  const changed = applyTerrainHeightField(terrainHeightDeltas, field);
+  if (!changed) {
+    rebuildTerrainDetailSurface(field);
+    environmentRenderer?.setTerrainOffset(terrainOffsetAt, playDiskOffsetAt);
+    return;
+  }
+  rebuildTerrainSurface(field);
+  // Root Sight's mouth and bowl are fitted to the ground too; do not wait for
+  // the next scheduled cavity build to move them onto the new bed.
+  lastCavityBuildMs = Number.NEGATIVE_INFINITY;
 }
 
 function handleTerrainEdits(payload: unknown): void {
@@ -12399,6 +12656,7 @@ function handleTerrainEdits(payload: unknown): void {
   // rebuild the disc, its colliders and the water's guard once: rebuilding per
   // record redrew the ground and rebaked the guard textures for each one.
   let cratersChanged = false;
+  let soilChanged = false;
   for (const edit of update.edits ?? []) {
     if (typeof edit.x !== 'number' || typeof edit.y !== 'number' || typeof edit.z !== 'number') {
       continue;
@@ -12442,6 +12700,7 @@ function handleTerrainEdits(payload: unknown): void {
       z: edit.z,
       radiusM: Math.max(0.1, Number(edit.radiusM ?? 0.2)),
     });
+    soilChanged = true;
   }
   if (cratersChanged) {
     rebuildTerrainSurface();
@@ -12452,6 +12711,10 @@ function handleTerrainEdits(payload: unknown): void {
   // Tunnels are small and bounded; keep the newest few hundred so a
   // long session cannot grow the cavity input without limit.
   if (terrainEdits.length > 256) terrainEdits = terrainEdits.slice(-256);
+  if (soilChanged) {
+    const newest = terrainEdits[terrainEdits.length - 1];
+    if (newest) pendingTerrainRegion = { x: newest.x, z: newest.z };
+  }
   terrainRevision = Math.max(terrainRevision, Number(update.revision ?? 0));
 }
 
@@ -13823,7 +14086,6 @@ async function connect(): Promise<void> {
     // cleanly.
     pingSentAt = null;
     console.log('[PlantLegacy] WebSocket OPEN - connected to server');
-    terrainReplayRequested = false;
     setStatus('Connected', 'ok');
     setDetail('WebSocket connected, sending HELLO...');
     // Send HELLO

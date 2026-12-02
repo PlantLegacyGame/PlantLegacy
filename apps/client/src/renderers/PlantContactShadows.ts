@@ -51,7 +51,7 @@ export interface FootprintNode {
 const AIRBORNE_M = 0.35;
 /** A node within this of its soil counts as standing on it. */
 const SURFACE_BAND_M = 0.12;
-const MIN_SPREAD_RADIUS_M = 0.16;
+const MIN_SPREAD_RADIUS_M = 0.06;
 
 /**
  * One footprint per plant: its base, and how far its body spreads above ground.
@@ -69,7 +69,7 @@ export function plantFootprints(
   // Two passes: the foot first, then the spread measured from it. Accumulating
   // the spread while the foot was still moving measured early parts from a foot
   // the plant did not have.
-  const above = new Map<string, Array<{ x: number; y: number; z: number }>>();
+  const above = new Map<string, Array<{ x: number; y: number; z: number; radius?: number }>>();
   for (const node of nodes) {
     const p = node.position;
     if (!Number.isFinite(p.x) || !Number.isFinite(p.y) || !Number.isFinite(p.z)) continue;
@@ -77,28 +77,50 @@ export function plantFootprints(
     if (p.y < fieldY(p.x, p.z) - SURFACE_BAND_M) continue;
     const plantId = node.plantId ?? (node.isOwnPlant ? 'own' : 'rival');
     const list = above.get(plantId);
-    if (list) list.push({ x: p.x, y: p.y, z: p.z });
-    else above.set(plantId, [{ x: p.x, y: p.y, z: p.z }]);
+    const part = { x: p.x, y: p.y, z: p.z, radius: node.radius };
+    if (list) list.push(part);
+    else above.set(plantId, [part]);
   }
 
-  const feet = new Map<string, { x: number; y: number; z: number; spread: number }>();
+  const feet = new Map<
+    string,
+    { x: number; y: number; z: number; spread: number; height: number; baseRadius: number }
+  >();
   for (const [plantId, list] of above) {
     let base = list[0];
     if (!base) continue;
     for (const p of list) if (p.y < base.y) base = p;
     let spread = 0;
-    for (const p of list) spread = Math.max(spread, Math.hypot(p.x - base.x, p.z - base.z));
-    feet.set(plantId, { x: base.x, y: base.y, z: base.z, spread });
+    let height = 0;
+    let baseRadius = 0.03;
+    for (const p of list) {
+      spread = Math.max(spread, Math.hypot(p.x - base.x, p.z - base.z));
+      height = Math.max(height, p.y - base.y);
+      // The stem's own thickness where it meets the soil: the contact patch is
+      // the foot's mark, and this is the foot.
+      if (p.y - base.y <= 0.15 && p.radius) baseRadius = Math.max(baseRadius, p.radius);
+    }
+    feet.set(plantId, { x: base.x, y: base.y, z: base.z, spread, height, baseRadius });
   }
 
   const out: Array<Omit<PlantFootprint, 'groundY'>> = [];
   for (const [plantId, foot] of feet) {
     if (foot.y - fieldY(foot.x, foot.z) > AIRBORNE_M) continue;
+    // The contact patch is the foot's mark, not the canopy's: it is drawn 2.5
+    // radii across (see `update`), so a radius taken from the plant's reach came
+    // out as a disc well over a metre wide under a seedling - a crater, and the
+    // one thing on the soil that a plant's own shade can never be. It is sized
+    // from the stem's own thickness where it meets the soil, then kept inside
+    // both the plant's spread and its height. The canopy's shade is the body's
+    // own per-part patches; this is only the point the plant touches down on.
+    const byBase = foot.baseRadius * 2.2 + 0.04;
+    const bySpread = foot.spread * 0.5;
+    const byHeight = foot.height * 0.45;
     out.push({
       plantId,
       x: foot.x,
       z: foot.z,
-      radius: Math.max(MIN_SPREAD_RADIUS_M, foot.spread * 0.55),
+      radius: Math.max(MIN_SPREAD_RADIUS_M, Math.min(byBase, bySpread, byHeight)),
     });
   }
   return out;
@@ -264,10 +286,12 @@ export class PlantContactShadows {
     this.discMaterial = new THREE.MeshBasicMaterial({
       // The same ink as a drop's contact patch, a little lighter: a plant is a
       // bigger body than a pebble but its shadow still has to stay a shadow.
-      color: 0x120c05,
+      color: 0x11120a,
       map: this.soft,
       transparent: true,
-      opacity: 0.24,
+      // A contact patch is a shadow, not a hole: at a quarter strength a
+      // seedling's mark was as dark as its own stem and read as a pit.
+      opacity: 0.18,
       depthWrite: false,
     });
     options.scene.add(this.group);

@@ -16,7 +16,7 @@
  * and Node's type stripping refuses `enum`.
  */
 export const PlantTextureType = {
-  Bark: 0, // Stems, branches, vines, roots
+  Bark: 0, // Roots, trunks, thorns; the grain a green shoot is tinted from
   Leaf: 1, // Leaves, cotyledons
   Flower: 2, // Flowers
   SporeSac: 3, // Spore sacs

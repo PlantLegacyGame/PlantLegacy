@@ -28,21 +28,21 @@
     },
     "resolution_floor": {
       "type": "number",
-      "value": 0.9,
+      "value": 1,
       "range": [
         0.1,
         1
       ],
-      "notes": "Minimum renderer pixel ratio relative to devicePixelRatio. Was 0.75, and 0.5 before that: whenever the scene got heavier - more plants, a finer terrain level - the band spends resolution first, and the whole frame, the raymarched plant most of all, was drawn at three quarters of the screen and upscaled, which is the blur a player notices as soon as the world grows. At 0.9 the same lever still exists (the band must be able to spend something, and renderConfig.test.ts asserts it can), but its normal worst case is a tenth of the frame rather than a quarter. A machine that still cannot hold the target after quality_emergency_after_ms may step down to resolution_floor_emergency (0.75), so the old quarter-scale picture remains an escape hatch, not the starting point."
+      "notes": "Minimum renderer pixel ratio. 1 is one drawn pixel per CSS pixel: the floor at which the frame is still 1:1 and nothing is upscaled. It was 0.9, and 0.75 before that: whenever the scene got heavier - more plants, a finer terrain level - the band spent resolution first, and the whole frame, the raymarched plant most of all, was drawn below the screen's own size and upscaled, which is the blur a player notices as soon as the world grows. The band still has a resolution lever: on a dense display the ceiling is the display's own ratio (1.425 here), so it can spend 1.425 down to 1.0, and below that it spends draw distance and then the tier. renderConfig.test.ts asserts that a lever above the floor still exists."
     },
     "resolution_floor_emergency": {
       "type": "number",
-      "value": 0.75,
+      "value": 1,
       "range": [
         0.5,
-        0.9
+        1
       ],
-      "notes": "AL-03: the lower floor the band may use only after the frame has stayed over budget for quality_emergency_after_ms. The normal 0.9 floor is a visual choice; this is the escape hatch that keeps the target frame rate reachable on a GPU-bound machine instead of stopping at 0.9 and missing every frame."
+      "notes": "AL-03: the lower floor the band may use only after the frame has stayed over budget for quality_emergency_after_ms. It may never sit below resolution_floor: the emergency band exists to let a GPU-bound machine reach its target through draw distance and tier, not to reintroduce the quarter-scale upscale this file was changed to remove. With both floors at 1 the emergency branch is inert by construction, and a config edit that lowers it below the normal floor fails renderConfig.test.ts."
     },
     "quality_emergency_after_ms": {
       "type": "integer",

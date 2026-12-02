@@ -25,6 +25,7 @@ import {
   nodeAttachmentPoint,
   nodeRenderRadius,
   resolveAttachFraction,
+  seedBodyHalfHeight,
 } from '@plant-legacy/shared/growth';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -32,7 +33,9 @@ import { loadPaletteConfig } from './config/clientConfig.ts';
 import { fetchConfigDocument } from './config/configSource.js';
 import { applyGrowthGeometry } from './config/growthGeometryConfig.js';
 import { parseMutationVisuals } from './config/mutationVisuals.ts';
+import { getPlantRendererConfig, loadPlantRendererConfig } from './config/plantRendererConfig.ts';
 import { applyOrganPalette, MeshPlantRenderer } from './renderers/MeshPlantRenderer.ts';
+import { bladeSizeFor, DEFAULT_MAX_LEAF_SIZE } from './renderers/plant/bladeSize.ts';
 import {
   configureMutationVisuals,
   lookFromMutations,
@@ -102,13 +105,15 @@ interface GrowthPayload {
 }
 
 /**
- * One plant, shaped from the served growth table.
+ * The lab's fallback for an empty world: two bodies, not one.
  *
- * The topology is the game's own: seed, radicle, laterals that bud at the
- * configured attach fraction, a two-internode stem, a branch, leaves, a flower
- * and a spore sac. All five organ families are present, because a mutation's
- * target decides which of them it paints (`foliage`, `woody`, `seed`, `bloom`)
- * and a lab missing the family would draw the style as "nothing happened".
+ * `grown` is a plant the way the game grows one - a root plate, two flat
+ * cotyledons, a stack of stem internodes with alternating foliage, one branch
+ * and a bloom. A single body carrying all nineteen organs was a sculpture: a
+ * bark sleeve on a seedling, a pad in the canopy, a runner dragging the
+ * silhouette sideways. So the mutation-only organs live on `samples` instead, a
+ * small display laid out on the soil beside the plant - and the mutation preview
+ * stays about a plant.
  */
 /**
  * The parent as the shared attach rule wants it: its live position, and the
@@ -144,20 +149,26 @@ const attachPoint = (
   return new THREE.Vector3(point.x, point.y, point.z);
 };
 
+/**
+ * A lab body. `grown` is a plant the way the game grows one; `samples` is a
+ * small display of the organs a grown body does not carry. Both are placed by the
+ * same code, so a sample cannot drift from the rules the plant obeys.
+ */
+type LabBody = 'grown' | 'samples';
+
 function buildPlant(
   lengths: Record<string, number>,
   costs: Record<string, number>,
   plantId: string,
-  offsetX: number,
+  offset: THREE.Vector3,
   branchFraction: number,
+  body: LabBody = 'grown',
 ): PlantNodeData[] {
   const length = (type: string) => lengths[type] ?? 0.2;
   const cost = (type: string) => costs[type] ?? 1;
-  const visualType = (type: string): number =>
-    isRootOrgan(type) ? 0 : ['leaf', 'cotyledon', 'flower', 'spore_sac'].includes(type) ? 2 : 1;
 
   const nodes: PlantNodeData[] = [];
-  const origin = new THREE.Vector3(offsetX, 0, 0);
+  const origin = offset.clone();
 
   const add = (
     type: string,
@@ -172,13 +183,25 @@ function buildPlant(
     // said, so a branch at 0.6 hung beside the trunk instead of budding from it.
     const start = parent ? attachPoint(parent, dir, attachFraction) : origin.clone();
     const position = start.clone().addScaledVector(dir, length(type));
+    // A child is never wider than the part carrying it. Every organ's radius
+    // used to come from its own table entry alone, so a branch could be fatter
+    // than the stem it left and the fork's knuckle grew to cover the thickest
+    // child - a ball on a stalk. The server's radii are allometric for exactly
+    // this reason; the lab applies the same rule to what it places.
+    const tableRadius = nodeRenderRadius(type, cost(type));
+    const carryingRadius = parent ? parent.radius : 0;
+    const radius =
+      carryingRadius > 0.02 ? Math.min(tableRadius, carryingRadius * 0.9) : tableRadius;
     const node: PlantNodeData = {
       id: `${plantId}:${type}:${nodes.length}`,
       plantId,
       position,
-      type: visualType(type),
+      // The wire's own organ class, not a second mapping: the WebGPU builder
+      // reads `type` for its leaf (3) and seed (4) passes, and a class table
+      // that disagrees with the packet draws a seed as a stem there.
+      type: wireNodeClass(type),
       nodeType: type,
-      radius: nodeRenderRadius(type, cost(type)),
+      radius,
       parentId: parent?.id ?? null,
       children: [],
       age: 0,
@@ -204,21 +227,86 @@ function buildPlant(
   };
 
   const seed = add('seed', null, new THREE.Vector3(0, 1, 0));
-  const radicle = add('radicle', seed, new THREE.Vector3(0, -1, 0));
-  add('lateral_root', radicle, new THREE.Vector3(1, -0.35, 0.2), branchFraction);
-  add('lateral_root', radicle, new THREE.Vector3(-0.9, -0.4, -0.25), branchFraction);
 
-  const stem = add('stem', seed, new THREE.Vector3(0, 1, 0));
-  const upper = add('stem', stem, new THREE.Vector3(0.08, 1, 0.04));
-  add('cotyledon', stem, new THREE.Vector3(0.75, 1, 0));
-  add('leaf', upper, new THREE.Vector3(0.6, 0.9, 0.1));
-  add('leaf', upper, new THREE.Vector3(-0.7, 0.8, -0.1));
-  const branch = add('branch', upper, new THREE.Vector3(0.9, 0.35, 0.15), branchFraction);
-  add('leaf', branch, new THREE.Vector3(0.5, 0.6, 0));
-  add('flower', branch, new THREE.Vector3(0.2, 0.9, 0.1));
-  add('spore_sac', upper, new THREE.Vector3(-0.3, 0.7, 0.5));
+  // The sample display carries the organs a grown body does not: a runner with
+  // its storage and its breathing root, a woody trunk, a culm and its pad, a
+  // thorn, a vine and a spore sac. It is small, and it stands beside the plant
+  // rather than pretending to be one.
+  if (body === 'samples') {
+    addOrganSamples(add, seed);
+    return nodes;
+  }
+
+  // --- roots ----------------------------------------------------------------
+  // A root plate: the radicle goes down, the root turns out under the plant and
+  // two feeders spread from it. No runner, no tuber, no breathing root - those
+  // are mutations, and they belong on the sample display.
+  const radicle = add('radicle', seed, new THREE.Vector3(0.25, -1, 0.1));
+  const root = add('root', radicle, new THREE.Vector3(0.6, -1, 0.15));
+  add('lateral_root', root, new THREE.Vector3(0.9, -0.25, 0.35), branchFraction);
+  add('lateral_root', root, new THREE.Vector3(-0.85, -0.5, -0.3), branchFraction);
+
+  // --- shoot ----------------------------------------------------------------
+  // Cotyledons are the seed's first leaves and lie almost flat; they are not two
+  // upright blades on the stem.
+  add('cotyledon', seed, new THREE.Vector3(0.92, 0.28, 0.15));
+  add('cotyledon', seed, new THREE.Vector3(-0.92, 0.28, -0.15));
+  // A shoot is a stack of green internodes, the way the game's own bodies grow:
+  // a stem continues into another stem, and foliage alternates up the column.
+  let column = add('stem', seed, new THREE.Vector3(0.05, 1, 0.02));
+  for (let internode = 0; internode < 2; internode += 1) {
+    const side = internode % 2 === 0 ? 1 : -1;
+    column = add('stem', column, new THREE.Vector3(0.07 * side, 1, 0.03 * side));
+    // Leaves spread out to the side and slightly up: a blade seen edge-on reads
+    // as a spike. They sit along the internode rather than only at its tip, so
+    // the shoot is a leafy column instead of a mast with flags at the joints.
+    add('leaf', column, new THREE.Vector3(0.85 * side, 0.35, 0.25 * side), 0.45);
+    add('leaf', column, new THREE.Vector3(-0.5 * side, 0.4, -0.75 * side), 0.9);
+  }
+
+  // One branch, one leaf of its own and a bloom at its tip: a young plant, the
+  // way the game grows one before any mutation widens the menu.
+  const branch = add('branch', column, new THREE.Vector3(0.75, 0.4, 0.25));
+  add('leaf', branch, new THREE.Vector3(0.55, 0.55, 0.15));
+  add('flower', branch, new THREE.Vector3(0.25, 0.95, 0.25));
 
   return nodes;
+}
+
+/**
+ * The organs a grown plant does not carry, on a small display sample.
+ *
+ * A body that carries every organ at once read as a sculpture, not a plant: the
+ * trunk was a bark sleeve on a seedling, the pad hung in the canopy, and the
+ * runner dragged the silhouette sideways. So the grown body stays a plant, and
+ * the mutation-only organs are shown here instead - a sample sheet standing on
+ * the soil beside it, at the same scale the rules place them at.
+ */
+function addOrganSamples(
+  add: (
+    type: string,
+    parent: PlantNodeData | null,
+    direction: THREE.Vector3,
+    attachFraction?: number,
+  ) => PlantNodeData,
+  seed: PlantNodeData,
+): void {
+  // A specimen row, not a plant: a runner grown along the soil in three
+  // segments, with one organ standing on each so every part reads on its own.
+  // A single 50 cm runner put all of them on top of each other.
+  const runnerA = add('rhizome', seed, new THREE.Vector3(1, 0.02, 0));
+  add('tuber', runnerA, new THREE.Vector3(0.2, -0.5, -0.8), 0.5);
+  const runnerB = add('rhizome', runnerA, new THREE.Vector3(1, 0.01, 0.06));
+  add('pneumatophore', runnerB, new THREE.Vector3(0.05, 1, -0.2), 0.35);
+  const trunk = add('trunk', runnerB, new THREE.Vector3(0.2, 1, 0.1), 0.8);
+  add('thorn', trunk, new THREE.Vector3(0.75, 0.1, 0.55), 0.5);
+  add('vine', trunk, new THREE.Vector3(-0.6, 0.7, 0.35), 0.8);
+  add('spore_sac', trunk, new THREE.Vector3(0.1, 1, 0.15));
+  const runnerC = add('rhizome', runnerB, new THREE.Vector3(1, 0.01, -0.04));
+  add('stolon', runnerC, new THREE.Vector3(0.95, 0.02, 0.3), 0.6);
+  // The culm stands at the head of the row, so its pad reads above the rest.
+  const culm = add('culm', seed, new THREE.Vector3(0.05, 1, 0.1));
+  add('floating_leaf', culm, new THREE.Vector3(0.92, 0.05, 0.2));
 }
 
 // ---------- a real plant, from the server ----------
@@ -282,6 +370,32 @@ async function loadRealPlant(plantId: string): Promise<PlantInspection | null> {
   }
 }
 
+/**
+ * The biggest plant the server currently holds, if there is a grown one.
+ *
+ * The lab's own specimen is a stand-in: fine for checking a colour, useless for
+ * checking a joint, because it is not geometry the game grew. When the world has
+ * a real plant - a bot, the gallery, a live player - the lab shows that instead
+ * and only falls back to the specimen for an empty world.
+ */
+async function loadGrownServerPlant(): Promise<PlantInspection | null> {
+  try {
+    const response = await fetch('/dev/plant');
+    if (!response.ok) return null;
+    const body = (await response.json()) as {
+      ok?: boolean;
+      plants?: Array<{ id: string; nodeCount: number }>;
+    };
+    if (!body.ok || !body.plants || body.plants.length === 0) return null;
+    const grown = [...body.plants].sort((a, b) => b.nodeCount - a.nodeCount)[0];
+    // A seed is not a plant: a one- or two-node body shows no joint either.
+    if (!grown || grown.nodeCount < 6) return null;
+    return await loadRealPlant(grown.id);
+  } catch {
+    return null;
+  }
+}
+
 interface Bounds {
   centerX: number;
   centerZ: number;
@@ -291,30 +405,100 @@ interface Bounds {
   depth: number;
 }
 
-function boundsOf(nodes: WireNode[]): Bounds {
+/** The part of a node the draw-space bounds need, for both wire and built nodes. */
+interface BoundsItem {
+  id: string;
+  parentId: string | null;
+  type: string;
+  x: number;
+  y: number;
+  z: number;
+  radius?: number;
+  biomass: number;
+}
+
+/**
+ * The drawn extent of a plant, in its own metres.
+ *
+ * A plant is framed by its body above the soil: the ground is drawn and hides
+ * the rest, in the game and in the lab alike.
+ */
+function measureBounds(items: readonly BoundsItem[]): Bounds {
+  const byId = new Map(items.map((node) => [node.id, node]));
+  // The soil is where the seed sits, not the deepest root tip. The server's root
+  // node is the seed's base contact point, so taking the lowest drawn point as
+  // the floor lifted the whole root system — hairs, fissures and all — above the
+  // lab's ground plane, where nothing hid it the way soil does in the game.
+  const soilY = items.find((node) => node.type === 'seed')?.y ?? Number.POSITIVE_INFINITY;
   let minX = Number.POSITIVE_INFINITY;
   let maxX = Number.NEGATIVE_INFINITY;
   let minY = Number.POSITIVE_INFINITY;
   let maxY = Number.NEGATIVE_INFINITY;
   let minZ = Number.POSITIVE_INFINITY;
   let maxZ = Number.NEGATIVE_INFINITY;
-  for (const node of nodes) {
-    minX = Math.min(minX, node.x);
-    maxX = Math.max(maxX, node.x);
-    minY = Math.min(minY, node.y);
-    maxY = Math.max(maxY, node.y);
-    minZ = Math.min(minZ, node.z);
-    maxZ = Math.max(maxZ, node.z);
+  for (const node of items) {
+    // Underground parts are drawn but not framed: the camera fits the plant the
+    // game shows, standing on the soil.
+    if (node.y < soilY) continue;
+    // A plant is more than its node positions. A blade is drawn out from the tip
+    // and reaches a whole blade length past it, and a seed is a body around its
+    // base, so fitting positions alone cropped the canopy off the top of the
+    // frame. The reach is the drawn organ's own size, from the rules that draw it.
+    const drawnRadius = node.radius ?? nodeRenderRadius(node.type, node.biomass);
+    const parent = node.parentId === null ? undefined : byId.get(node.parentId);
+    const parentRadius = parent
+      ? (parent.radius ?? nodeRenderRadius(parent.type, parent.biomass))
+      : 0;
+    const blade = bladeSizeFor(
+      node.type,
+      { radius: node.radius, biomass: node.biomass },
+      parentRadius,
+      DEFAULT_MAX_LEAF_SIZE,
+    );
+    const reach = Math.max(
+      drawnRadius,
+      blade?.length ?? 0,
+      node.type === 'seed' ? seedBodyHalfHeight(drawnRadius) : 0,
+    );
+    minX = Math.min(minX, node.x - reach);
+    maxX = Math.max(maxX, node.x + reach);
+    minY = Math.min(minY, node.y - reach);
+    maxY = Math.max(maxY, node.y + reach);
+    minZ = Math.min(minZ, node.z - reach);
+    maxZ = Math.max(maxZ, node.z + reach);
   }
+  const floor = Number.isFinite(soilY) ? soilY : minY;
   return {
     centerX: (minX + maxX) / 2,
     centerZ: (minZ + maxZ) / 2,
-    baseY: minY,
-    height: maxY - minY,
+    baseY: floor,
+    height: maxY - floor,
     width: maxX - minX,
     depth: maxZ - minZ,
   };
 }
+
+/** A live plant's bounds: the body above its soil line. */
+const boundsOf = (nodes: readonly WireNode[]): Bounds => measureBounds(nodes);
+
+/**
+ * The lab's own specimen. Above ground by default - a plant in soil is framed
+ * the way the game frames one - or whole, roots included, when the ground is
+ * hidden.
+ */
+const boundsOfSkeleton = (nodes: readonly PlantNodeData[]): Bounds =>
+  measureBounds(
+    nodes.map((node) => ({
+      id: node.id,
+      parentId: node.parentId,
+      type: node.nodeType ?? '',
+      x: node.position.x,
+      y: node.position.y,
+      z: node.position.z,
+      radius: node.radius,
+      biomass: node.biomass,
+    })),
+  );
 
 /**
  * Map one live plant into draw space at `offsetX`.
@@ -387,15 +571,29 @@ function nodesFromWire(
   });
 }
 
-/** Fit the camera, fog, ground and shadow box to a plant of real size. */
-function frameRealPlant(bounds: Bounds, spacing: number): void {
-  const span = Math.max(bounds.width, bounds.depth, bounds.height, 0.6);
-  const height = Math.max(bounds.height, 0.2);
-  camera.position.set(spacing * 0.8, height * 0.62, span * 1.5);
+/**
+ * Fit the camera, fog, ground and shadow box to a plant of real size.
+ *
+ * `floorY` is the bottom of the framed body in draw space: the soil (0) for a
+ * live plant, which is shifted to stand on it, or the deepest root tip for the
+ * lab's own specimen, which is shown whole.
+ */
+function frameRealPlant(bounds: Bounds, spacing: number, floorY = 0): void {
+  // Headroom for what the bounds still cannot see: a mutation's leaf scale, and
+  // a blade that points straight at the camera and leaves its own frame.
+  const HEADROOM = 1.12;
+  // Two copies stand `spacing` apart, so the frame has to hold both of them and
+  // not just one plant's own width - a wide specimen leaned out of the shot.
+  const span = Math.max(bounds.width + spacing, bounds.depth, bounds.height, 0.6) * HEADROOM;
+  const height = Math.max(bounds.height, 0.2) * HEADROOM;
+  // Centring on the bottom of what is framed keeps a specimen with its roots in
+  // frame instead of pushing them under the bottom edge.
+  const centreY = floorY + height * 0.45;
+  camera.position.set(spacing * 0.8, centreY + height * 0.17, span * 1.5);
   camera.near = Math.max(0.01, span / 2000);
   camera.far = Math.max(60, span * 40);
   camera.updateProjectionMatrix();
-  controls.target.set(0, height * 0.45, 0);
+  controls.target.set(0, centreY, 0);
   controls.minDistance = Math.max(0.05, span * 0.12);
   controls.maxDistance = Math.max(12, span * 8);
   controls.update();
@@ -448,7 +646,29 @@ async function startWebGPU(
   // `rainParticleCount` defaults to 1,500 and the pass keeps drawing them with
   // no weather to justify it: in the lab that read as white streaks over a clear
   // sky. The lab shows a plant, not a forecast.
-  const renderer = new WebGPURenderer(device, { maxPlants: 4, rainParticleCount: 0 });
+  const geometry = getPlantRendererConfig();
+  const renderer = new WebGPURenderer(device, {
+    maxPlants: 4,
+    rainParticleCount: 0,
+    // The keys `main.ts` hands the game's pass. `leafSize` and
+    // `leafCountPerNode` are the served values, and the sides are the mesh
+    // path's, so a stem is the same prism in both renderers.
+    leafSize: geometry.leafSize,
+    leafCountPerNode: geometry.leafCountPerNode,
+    tubeSides: geometry.meshTubeRadialSegments,
+    rootSides: geometry.rootSides,
+    chainRingSpacingM: geometry.chainRingSpacingM,
+    chainSagittaTolM: geometry.chainSagittaTolM,
+    windStrength: geometry.windStrength,
+    windSpeed: geometry.windSpeed,
+    healthTintStrength: geometry.healthTintStrength,
+    mutation0Param: geometry.mutation0Param,
+    mutation1Param: geometry.mutation1Param,
+    mutation2Param: geometry.mutation2Param,
+    mutationBioluminescence: geometry.mutationBioluminescenceStrength,
+    mutationBarkThicknessScale: geometry.mutationBarkThicknessScale,
+    mutationVariegation: geometry.mutationVariegationStrength,
+  });
   if (!(await renderer.initialize())) {
     renderer.destroy();
     device.destroy();
@@ -458,7 +678,9 @@ async function startWebGPU(
   renderer.setCamera(camera);
   renderer.resize(window.innerWidth, window.innerHeight, Math.min(2, window.devicePixelRatio));
   renderer.setSunDirection(sunDir);
-  // The lab's ground is flat at y = 0; the plants were centred on it already.
+  // The lab's ground is flat. The pass discards everything below a plant's
+  // ground height, which is how the game keeps roots under the soil; `G` hides
+  // the ground and tells the pass to draw them.
   renderer.setGroundHeightAt(() => 0);
   renderer.updatePlants(nodes, performance.now());
   return renderer;
@@ -519,6 +741,12 @@ async function main(): Promise<void> {
       .catch(() => null),
   ]);
 
+  // The same document the game builds its WebGPU pass from: the lab used to
+  // construct the renderer from defaults alone, so it drew 8-sided tubes with
+  // its own wind and mutation params while the game drew 12 with the served
+  // ones. `loadPlantRendererConfig` keeps the served values or its defaults.
+  await loadPlantRendererConfig('');
+
   const growth = (growthDoc ?? {}) as GrowthPayload;
   applyGrowthGeometry(growth);
 
@@ -542,11 +770,17 @@ async function main(): Promise<void> {
   // hand-built plant is fine for checking a colour and useless for checking a
   // joint: it is not the geometry the game ships.
   const requestedPlantId = new URLSearchParams(window.location.search).get('plant');
-  const inspection = requestedPlantId ? await loadRealPlant(requestedPlantId) : null;
+  // A named plant is drawn even if it is unborn; otherwise the lab prefers a
+  // plant the server actually grew to the hand-built specimen.
+  const inspection = requestedPlantId
+    ? await loadRealPlant(requestedPlantId)
+    : await loadGrownServerPlant();
   /** Part id → the duration the server gave it, for parts still growing. */
   const growthSeconds = new Map<string, number>();
   let plain: PlantNodeData[];
   let mutant: PlantNodeData[];
+  /** The mutation-only organs, on their own small display. Empty for a live plant. */
+  let samples: PlantNodeData[] = [];
   let sourceLine: string;
 
   if (inspection) {
@@ -569,14 +803,46 @@ async function main(): Promise<void> {
     frameRealPlant(bounds, spacing);
     sourceLine = `plant ${inspection.plantId} · ${inspection.nodeCount} nodes from the server`;
   } else {
-    plain = buildPlant(lengths, costs, 'plain', -0.85, branchFraction);
-    mutant = buildPlant(lengths, costs, 'mutant', 0.85, branchFraction);
+    // The grown body is laid out at the origin first: its own extent decides how
+    // far apart the two copies stand.
+    const specimen = buildPlant(lengths, costs, 'measure', new THREE.Vector3(), branchFraction);
+    const bounds = boundsOfSkeleton(specimen);
+    const spacing = Math.max(bounds.width, bounds.depth, 0.6) + 0.45;
+    plain = buildPlant(
+      lengths,
+      costs,
+      'plain',
+      new THREE.Vector3(-spacing / 2, 0, 0),
+      branchFraction,
+    );
+    mutant = buildPlant(
+      lengths,
+      costs,
+      'mutant',
+      new THREE.Vector3(spacing / 2, 0, 0),
+      branchFraction,
+    );
+    // The rare organs stand on their own sample, in front of the pair, at two
+    // thirds of the plant's size: a display of parts, not a second plant.
+    // Full size and on the near side, so the row stands in front of the pair
+    // instead of between them, where it crowded the mutation compare.
+    samples = buildPlant(
+      lengths,
+      costs,
+      'samples',
+      new THREE.Vector3(0, 0.02, Math.max(0.9, (bounds.depth + 0.4) * 0.5 + 0.9)),
+      branchFraction,
+      'samples',
+    );
+    // Framed above the soil, like a live plant, over everything that is drawn.
+    frameRealPlant(boundsOfSkeleton([...plain, ...mutant, ...samples]), 0);
+    const organTypes = new Set([...plain, ...samples].map((node) => node.nodeType));
     sourceLine = requestedPlantId
       ? `plant ${requestedPlantId} not found — synthetic skeleton`
-      : 'synthetic skeleton · add ?plant=<id> for a real plant';
+      : `no grown plant on the server — specimen · ${organTypes.size} organ types · G for the roots`;
   }
 
-  const allNodes = [...plain, ...mutant];
+  const allNodes = [...plain, ...mutant, ...samples];
   // `?renderer=webgpu` draws through the game's WebGPU pass instead. The mesh
   // path stays the default: it is the one every device has, and it carries the
   // lab's ink, shadows and mutation looks.
@@ -625,7 +891,14 @@ async function main(): Promise<void> {
     let fractionError = 0;
     for (const node of allNodes) {
       const fraction = node.attachFraction;
-      if (fraction === undefined || fraction >= 1) continue;
+      // The sample row deliberately spaces its parts along its runner, so its
+      // fractions are not the plant's branch fraction and are not a mistake.
+      if (fraction === undefined || fraction >= 1 || node.plantId === 'samples') continue;
+      // The guard is about laterals and branches. Foliage attaches wherever the
+      // shoot puts it - a leaf at 0.45 of an internode is how a column of
+      // alternating leaves grows, not a stale attach point.
+      const type = node.nodeType;
+      if (type === 'leaf' || type === 'cotyledon' || type === 'floating_leaf') continue;
       fractionError = Math.max(fractionError, Math.abs(fraction - branchFraction));
     }
     // `maxAnchorGap` is the drawn start against the rule, and a lateral's drawn
@@ -787,6 +1060,11 @@ async function main(): Promise<void> {
     } else if (event.key === 'g' || event.key === 'G') {
       ground.visible = !ground.visible;
       grid.visible = ground.visible;
+      // The WebGPU pass discards every fragment under a plant's ground height,
+      // which is how the game hides roots. With the ground hidden the viewer is
+      // looking at the root organs, so the pass is told the ground is far below -
+      // and the pass re-uploads every plant against it.
+      gpu?.setGroundHeightAt(() => (ground.visible ? 0 : -1000));
     }
   });
 

@@ -4,6 +4,22 @@ import { describe, it } from 'node:test';
 
 const SOURCE = readFileSync(new URL('./waterMaterial.ts', import.meta.url), 'utf8');
 
+describe('the sea is lit by the sun over it', () => {
+  it('darkens the open sea on the night side of the body', () => {
+    // Every reflection in this shader is sampled from the sky's own colours,
+    // which are the colours of the hour at the play area (the pole). At the
+    // pole's noon each ocean on the night hemisphere mirrored a bright horizon
+    // and read as luminous cyan patches against a black planet - the water half
+    // of "one side of the planet is pitch black" (2026-12-01).
+    assert.match(
+      SOURCE,
+      /if \(uPlanetSeaCentre\.w > 0\.5 \|\| uOceanMode > 0\.5\) \{\s*\n\s*float seaDay = smoothstep\(-0\.18, 0\.35, dot\(localUp, sunDirN\)\);/,
+      'the open sea must be shaded by the sun over it',
+    );
+    assert.match(SOURCE, /color \*= mix\(0\.10, 1\.0, seaDay\);/);
+  });
+});
+
 describe('water alpha fades', () => {
   it('only fades over a range that has a width', () => {
     // "No fade" is a pair of equal numbers, and smoothstep(edge, edge, x) divides

@@ -57,7 +57,14 @@ struct FrameUniforms {
   // and the metres it spans. Extent 0 means nothing has been baked yet.
   groundMapOrigin: vec2f,
   groundMapExtent: f32,
-  _groundMapPad: f32,
+  // 1 while the pit's lip test runs; 0 is a diagnostic that leaves it out.
+  rimTestEnabled: f32,
+  // The vertical bounds of the soil the cavity cuts out: its ceiling and floor.
+  rootSightApertureTopY: f32,
+  rootSightApertureBottomY: f32,
+  // Pads the struct to a 16-byte multiple, which a uniform struct must be.
+  _pad0: f32,
+  _pad1: f32,
 }
 
 // C02b: Per-vertex emergence data for GPU skinning
@@ -283,6 +290,75 @@ fn inRootSightShaft(worldPos: vec3f) -> bool {
     cavityRadius = frame.rootSightApertureRadius * frame.rootSightProgress;
   }
   return distance(worldPos.xz, frame.rootSightCenter.xz) <= cavityRadius;
+}
+
+/** Narrowest opening the soil draws, metres. Mirrors CAVITY_LIP_MIN_RADIUS_M. */
+const LIP_MIN_RADIUS_M: f32 = 0.05;
+/** How far past the opening the soil's hole is cut. Mirrors CAVITY_CUT_OVERREACH. */
+const CUT_OVERREACH: f32 = 1.02;
+/**
+ * Samples along the eye-to-fragment segment for the cavity's soil volume.
+ *
+ * The cavity is metres across, not centimetres like the grass, so eight samples
+ * across it are well under its own radius; the test is a volume, not a thin
+ * surface, and the error is a fraction of a clod either way.
+ */
+const PIT_MARCH_STEPS: u32 = 8u;
+
+/**
+ * Is the earth the cavity removed standing between the eye and this point?
+ *
+ * The soil shader does not cut a disc: it removes a cylinder
+ * of earth between `rootSightApertureBottomY` and `rootSightApertureTopY`, out to
+ * the opening's radius. Everything under that ceiling and outside that cylinder
+ * is still earth, so a segment that passes through it is looking at something
+ * buried - the wall, the lip, or the ground just past the opening.
+ *
+ * The ring version could only ever hide a fragment whose sightline crossed the
+ * mouth plane inside a band 35% wider than the hole, which is a sliver of the
+ * soil the pit actually removes and measured no visible pixels in the game.
+ *
+ * Local by design: a fragment at or above the mouth and away from the opening is
+ * left to `groundBlocks`, because this uses one flat ceiling and a hillside is
+ * not flat.
+ */
+fn pitSoilOccludes(worldPos: vec3f, mouthY: f32) -> bool {
+  if (frame.rimTestEnabled < 0.5) {
+    return false;
+  }
+  if (frame.rootSightEnabled == 0u || frame.rootSightProgress <= 0.05) {
+    return false;
+  }
+  let lipInner = max(LIP_MIN_RADIUS_M, frame.rootSightApertureRadius) * frame.rootSightProgress;
+  let holeRadius = lipInner * CUT_OVERREACH;
+  if (holeRadius <= 0.0) {
+    return false;
+  }
+  let centre = frame.rootSightCenter.xz;
+  if (worldPos.y >= mouthY && distance(worldPos.xz, centre) > holeRadius * 2.0) {
+    return false;
+  }
+  let eye = frame.cameraPos.xyz;
+  let toPoint = worldPos - eye;
+  if (dot(toPoint, toPoint) < 1e-6) {
+    return false;
+  }
+  let ceiling = max(frame.rootSightApertureTopY, mouthY);
+  let floorY = min(frame.rootSightApertureBottomY, mouthY);
+  for (var i = 1u; i < PIT_MARCH_STEPS; i = i + 1u) {
+    let p = eye + toPoint * (f32(i) / f32(PIT_MARCH_STEPS));
+    // Above the ceiling there is sky, not soil.
+    if (p.y > ceiling) {
+      continue;
+    }
+    // Inside the cylinder the soil was removed; below its floor the cavity is
+    // under earth again, so that counts as soil.
+    let air = distance(p.xz, centre) <= holeRadius && p.y >= floorY;
+    if (!air) {
+      return true;
+    }
+  }
+  return false;
 }
 
 fn soilOccludes(worldPos: vec3f) -> bool {

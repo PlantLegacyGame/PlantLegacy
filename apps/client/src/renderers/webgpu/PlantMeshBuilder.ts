@@ -14,6 +14,9 @@ import {
 } from '@plant-legacy/shared/growth';
 import { hash01 } from '@plant-legacy/shared/math';
 import * as THREE from 'three';
+import { bladeFrameFor } from '../plant/bladeFrame.ts';
+import { bladeSizeFor } from '../plant/bladeSize.ts';
+import { leafSurfaceIndices, leafSurfacePoints } from '../plant/leafSurface.ts';
 import {
   type MutationLookStack,
   NEUTRAL_STACK,
@@ -30,6 +33,8 @@ export const MAX_JOINTS_PER_PLANT = 64; // Max joints (segments) per plant
 /** Interleaved mesh vertex: position(3) + normal(3) + uv(2) + packed(1 u32) + emergence(2 f32) + jointIndices(4) + jointWeights(4). */
 export const MESH_VERTEX_STRIDE = 76; // 19 floats = 76 bytes
 const MESH_FLOATS_PER_VERTEX = 19;
+/** The organ type the ink shell carries; `mesh.wgsl` draws it flat and unlit. */
+const INK_NODE_TYPE = 10;
 const MESH_PACKED_WORD = 8;
 const MESH_EMERGENCE_SPAWN_TIME = 9;
 const MESH_EMERGENCE_GROWTH_PROGRESS = 10;
@@ -119,6 +124,9 @@ export interface PlantRenderPlant {
 export interface BuiltPlantMesh {
   vertices: Float32Array;
   indices: Uint32Array;
+  /** First index of the ink shell; everything before it is body geometry. */
+  inkIndexStart: number;
+  inkIndexCount: number;
   plantData: PlantRenderPlant[];
   /** Composed looks, aligned with `plantData` by plant index. */
   plantLooks: MutationLookStack[];
@@ -564,86 +572,85 @@ class MeshAccumulator {
     spawnTime = 0,
     growthProgress = 1,
     jointIndex = 0,
+    isCotyledon = false,
+    /** Width across the lamina; the blade's own aspect when omitted. */
+    width?: number,
   ): void {
-    const side = new THREE.Vector3().crossVectors(normal, direction);
-    if (side.lengthSq() < 1e-8) {
-      side.set(1, 0, 0);
+    // The blade's own frame: length along the leaf, width across it, normal out
+    // of the lamina. The normal is squared to the length first, so a blade that
+    // hangs off a tilted shoot does not fold over itself.
+    const along = direction.clone();
+    if (along.lengthSq() < 1e-8) along.set(0, 1, 0);
+    along.normalize();
+    const up = normal.clone().addScaledVector(along, -normal.dot(along));
+    if (up.lengthSq() < 1e-8) {
+      up.set(0, 1, 0).addScaledVector(along, -along.y);
+      if (up.lengthSq() < 1e-8) up.set(1, 0, 0);
     }
-    side.normalize();
+    up.normalize();
+    const side = new THREE.Vector3().crossVectors(up, along).normalize();
 
-    // Petiole (leaf stem): small cylinder at leaf base connecting to branch
-    const petioleLength = size * 0.25;
-    const petioleRadius = size * 0.03;
-    const petioleBase = base.clone();
-    const petioleTip = base.clone().addScaledVector(direction, petioleLength);
-    this.addTube(
-      petioleBase,
-      petioleTip,
-      petioleRadius,
-      petioleRadius,
-      4,
-      packed,
-      false,
-      spawnTime,
-      growthProgress,
-      jointIndex,
-    );
+    // No petiole tube here. The leaf node already draws its own stalk along the
+    // chain, and this pass used to add a second one of 25% the blade's length in
+    // front of it - so the same leaf was a quarter longer in this renderer than
+    // in the mesh path and its lamina began where the mesh path's lamina ended.
+    // The blade starts at the node, as it does there.
 
-    // Leaf blade
-    // Leaf blade: wide enough to read as a leaf rather than a sliver. The old
-    // 0.22 half-width turned every leaf into a zero-thickness spike.
-    const p0 = base.clone().addScaledVector(direction, petioleLength);
-    const p1 = p0.clone().addScaledVector(side, size * 0.45);
-    const p2 = p0.clone().addScaledVector(direction, size);
-    const p3 = p0.clone().addScaledVector(side, -size * 0.22);
+    // The lamina is the mesh path's own surface, not a four-corner card: same
+    // rounded outline, cupped centre and raised midrib, so one leaf looks like
+    // one leaf in both renderers. Six by four is enough for the curve at the
+    // ten-pixel size this pass draws a leaf at.
+    const rows = 6;
+    const cols = 4;
+    // The blade's width comes from the caller. It used to be a flat 0.55 of the
+    // length here, so the same leaf was broad in the mesh path and a card in
+    // this one, and a floating pad - a circular organ - came out as a sliver.
+    const bladeWidth = width ?? size * (isCotyledon ? 0.88 : 0.74);
+    const points = leafSurfacePoints(size, bladeWidth, rows, cols, isCotyledon);
+    const stride = cols + 1;
+    const localAt = (row: number, col: number): THREE.Vector3 => {
+      const r = Math.min(rows, Math.max(0, row));
+      const c = Math.min(cols, Math.max(0, col));
+      const i = (r * stride + c) * 3;
+      return new THREE.Vector3(points[i] ?? 0, points[i + 1] ?? 0, points[i + 2] ?? 0);
+    };
 
     const start = this.vertexCount;
-    this.pushVertex(
-      p0,
-      normal,
-      0,
-      0.5,
-      packed,
-      spawnTime,
-      growthProgress,
-      [jointIndex, 0, 0, 0],
-      [1, 0, 0, 0],
-    );
-    this.pushVertex(
-      p1,
-      normal,
-      0.35,
-      1,
-      packed,
-      spawnTime,
-      growthProgress,
-      [jointIndex, 0, 0, 0],
-      [1, 0, 0, 0],
-    );
-    this.pushVertex(
-      p2,
-      normal,
-      1,
-      0.5,
-      packed,
-      spawnTime,
-      growthProgress,
-      [jointIndex, 0, 0, 0],
-      [1, 0, 0, 0],
-    );
-    this.pushVertex(
-      p3,
-      normal,
-      0.35,
-      0,
-      packed,
-      spawnTime,
-      growthProgress,
-      [jointIndex, 0, 0, 0],
-      [1, 0, 0, 0],
-    );
-    this.addTriangle(start, start + 1, start + 2);
-    this.addTriangle(start, start + 2, start + 3);
+    for (let row = 0; row <= rows; row += 1) {
+      for (let col = 0; col <= cols; col += 1) {
+        const local = localAt(row, col);
+        const du = localAt(row + 1, col).sub(localAt(row - 1, col));
+        const dv = localAt(row, col + 1).sub(localAt(row, col - 1));
+        const localNormal = new THREE.Vector3().crossVectors(du, dv);
+        if (localNormal.lengthSq() < 1e-14) localNormal.set(0, 0, 1);
+        localNormal.normalize();
+        const worldNormal = along
+          .clone()
+          .multiplyScalar(localNormal.x)
+          .addScaledVector(side, localNormal.y)
+          .addScaledVector(up, localNormal.z)
+          .normalize();
+        const position = base
+          .clone()
+          .addScaledVector(along, local.x)
+          .addScaledVector(side, local.y)
+          .addScaledVector(up, local.z);
+        this.pushVertex(
+          position,
+          worldNormal,
+          row / rows,
+          col / cols,
+          packed,
+          spawnTime,
+          growthProgress,
+          [jointIndex, 0, 0, 0],
+          [1, 0, 0, 0],
+        );
+      }
+    }
+    for (const index of leafSurfaceIndices(rows, cols)) {
+      this.indices.push(start + index);
+    }
   }
 
   addJoint(
@@ -757,6 +764,81 @@ class MeshAccumulator {
     }
   }
 
+  /**
+   * Append an ink shell: a copy of everything built so far, tagged as ink.
+   *
+   * The mesh path outlines every organ with a second geometry; this pass drew
+   * none, which is most of why the same plant looked soft here and drawn there.
+   * The copy keeps every vertex attribute and only changes the organ type (bits
+   * 16-23 of the packed word, leaving the plant index, ownership, variation and
+   * mutation bits alone), with its winding reversed: the outline pipeline culls
+   * its back faces, so only the far side of the expanded shell is drawn, and the
+   * depth test then keeps that side only where no body surface is in front - a
+   * rim, not a coat of paint.
+   */
+  appendInkCopy(): void {
+    const vertexBase = this.packedValues.length;
+    const indexBase = this.indices.length;
+    if (vertexBase === 0 || indexBase === 0) return;
+
+    for (let i = 0; i < vertexBase; i += 1) {
+      const source = i * 8;
+      for (let component = 0; component < 8; component += 1) {
+        this.positions.push(this.positions[source + component] ?? 0);
+      }
+      const packed = this.packedValues[i] ?? 0;
+      this.packedValues.push((packed & ~(0xff << 16)) | (INK_NODE_TYPE << 16));
+      this.emergenceData.push(this.emergenceData[i * 2] ?? 0, this.emergenceData[i * 2 + 1] ?? 1);
+      for (let joint = 0; joint < 4; joint += 1) {
+        this.jointIndices.push(this.jointIndices[i * 4 + joint] ?? 0);
+        this.jointWeights.push(this.jointWeights[i * 4 + joint] ?? 0);
+      }
+    }
+    for (let i = 0; i < indexBase; i += 3) {
+      const a = this.indices[i] ?? 0;
+      const b = this.indices[i + 1] ?? 0;
+      const c = this.indices[i + 2] ?? 0;
+      // Which way round `a, b, c` really faces, from its own vertices and its
+      // own normal: the tube emitters do not agree with each other or with the
+      // seed and blade emitters about winding, and this pass draws with culling
+      // off, so nothing has ever noticed. The ink here cannot guess it, so it
+      // measures: the shell is wound *against* the outward face, which is what
+      // makes the outline pipeline's back-face culling keep the far side.
+      const outward = this.facesOutward(a, b, c);
+      this.indices.push(
+        a + vertexBase,
+        (outward ? c : b) + vertexBase,
+        (outward ? b : c) + vertexBase,
+      );
+    }
+  }
+
+  /** Whether the triangle `a, b, c` is wound the same way as its surface normal. */
+  private facesOutward(a: number, b: number, c: number): boolean {
+    const ax = this.positions[a * 8] ?? 0;
+    const ay = this.positions[a * 8 + 1] ?? 0;
+    const az = this.positions[a * 8 + 2] ?? 0;
+    const bx = this.positions[b * 8] ?? 0;
+    const by = this.positions[b * 8 + 1] ?? 0;
+    const bz = this.positions[b * 8 + 2] ?? 0;
+    const cx = this.positions[c * 8] ?? 0;
+    const cy = this.positions[c * 8 + 1] ?? 0;
+    const cz = this.positions[c * 8 + 2] ?? 0;
+    const ux = bx - ax;
+    const uy = by - ay;
+    const uz = bz - az;
+    const vx = cx - ax;
+    const vy = cy - ay;
+    const vz = cz - az;
+    const gx = uy * vz - uz * vy;
+    const gy = uz * vx - ux * vz;
+    const gz = ux * vy - uy * vx;
+    const nx = this.positions[a * 8 + 3] ?? 0;
+    const ny = this.positions[a * 8 + 4] ?? 0;
+    const nz = this.positions[a * 8 + 5] ?? 0;
+    return gx * nx + gy * ny + gz * nz >= 0;
+  }
+
   toVertexArray(): Float32Array {
     const buffer = new ArrayBuffer(this.packedValues.length * MESH_VERTEX_STRIDE);
     const floats = new Float32Array(buffer);
@@ -790,59 +872,6 @@ class MeshAccumulator {
 
     return floats;
   }
-}
-
-function leafDirection(
-  branchDirection: THREE.Vector3,
-  index: number,
-  count: number,
-  isCotyledon = false,
-  nodeId: string,
-  sunDirection: THREE.Vector3 = new THREE.Vector3(0, 1, 0),
-): { direction: THREE.Vector3; normal: THREE.Vector3 } {
-  const up = new THREE.Vector3(0, 1, 0);
-  const side = new THREE.Vector3().crossVectors(branchDirection, up);
-  if (side.lengthSq() < 1e-8) {
-    side.set(1, 0, 0);
-  }
-  side.normalize();
-  const forward = new THREE.Vector3().crossVectors(side, branchDirection).normalize();
-
-  const goldenAngle = Math.PI * (3 - Math.sqrt(5));
-  const angle = (index * goldenAngle) % (Math.PI * 2);
-
-  // Cotyledon (first leaf from root crown): horizontal, perpendicular to stem
-  // Phototropism: slowly unfolds toward sun direction
-  if (isCotyledon) {
-    // Cotyledon normal starts facing up, tilts toward sun over time (handled via growthProgress)
-    const sunHorizontal = new THREE.Vector3(sunDirection.x, 0, sunDirection.z).normalize();
-    const tilt = sunHorizontal.clone().multiplyScalar(0.3);
-    const direction = side.clone().normalize().add(tilt).normalize();
-    const normal = up.clone().addScaledVector(sunDirection, 0.15).normalize();
-    return { direction, normal };
-  }
-
-  const spread = 0.35 + (count > 1 ? 0.25 : 0);
-  const direction = side
-    .clone()
-    .multiplyScalar(Math.cos(angle))
-    .addScaledVector(forward, Math.sin(angle))
-    .addScaledVector(branchDirection, spread)
-    .normalize();
-
-  // Leaf normal faces UP (toward sun) for photosynthesis
-  // Slight angle variation for natural look - deterministic from nodeId
-  // Phototropism: tilt leaf normal toward sun direction
-  const sunPull = sunDirection.clone().multiplyScalar(0.25);
-  const normal = new THREE.Vector3(
-    (hash01(nodeId, 'leafNormalX') - 0.5) * 0.3,
-    0.85 + hash01(nodeId, 'leafNormalY') * 0.15,
-    (hash01(nodeId, 'leafNormalZ') - 0.5) * 0.3,
-  )
-    .add(sunPull)
-    .normalize();
-
-  return { direction, normal };
 }
 
 /** One node's drawn segment, resolved with the renderer's real attachment rules. */
@@ -1021,6 +1050,14 @@ export function segmentControlPoint(
  * hand-copied model. `parentDrawnEnd` is the parent's `animated` from its own
  * frame, which is how the chain stays stitched when the parent is still growing.
  */
+/**
+ * How much of its own shank a non-foliar child keeps at a junction.
+ *
+ * The same rule the mesh renderer applies, so a junction is a knuckle in both
+ * passes rather than a hairline in one of them.
+ */
+const JUNCTION_MIN_SHANK = 0.5;
+
 export function resolveSegmentFrame(
   node: PlantNodeData,
   parent: PlantNodeData,
@@ -1171,6 +1208,12 @@ export function resolveSegmentFrame(
   // child's shank, never wider than the parent that carries it. A seed is drawn
   // as an ovoid rather than a tube, so anything leaving it still starts thin.
   let startRadius = jointStartRadius(parentRadiusAtAttach, nodeRadius, softPart);
+  // The mesh path's rule, mirrored: a lateral that leaves where the parent has
+  // tapered to almost nothing kept a base a couple of millimetres wide, so the
+  // two parts read as detached and a thread of root-coloured tissue joined them.
+  if (!softPart) {
+    startRadius = Math.max(startRadius, nodeRadius * JUNCTION_MIN_SHANK);
+  }
   if (parent.nodeType === 'seed') {
     startRadius = Math.min(parentRadius, nodeRadius, isRootOrgan(node.nodeType) ? 0.03 : 0.028);
   }
@@ -1695,6 +1738,82 @@ export function buildPlantMesh(
       const bladeCap = Number.isFinite(segmentSpan)
         ? Math.max(0.1, segmentSpan * 2.2)
         : Number.POSITIVE_INFINITY;
+      // A cotyledon is sized against the seed it leaves, so the parent's drawn
+      // radius is what the shared blade rule needs.
+      const parentDrawnRadius = resolveDrawnRadius(parent.nodeType, parent.radius, parent.biomass);
+
+      // Heads are heads, not blades.
+      //
+      // The packed path handed a flower and a spore sac the leaf geometry and a
+      // distinct texture (visual types 5 and 6), so a bloom drew as a red blade
+      // pointing off the stem and a spore sac as a paddle: the organ itself was
+      // missing and only the legacy class was left. A tuber had the same fate in
+      // reverse - a root-class tube with no body. Each now gets its own shape,
+      // sized from the segment it sits on.
+      const headType = (node.nodeType ?? '').toLowerCase();
+      const isHead = headType === 'flower' || headType === 'spore_sac' || headType === 'tuber';
+      if (isHead && growthEase > 0.15) {
+        const headAxis =
+          branch.lengthSq() > 1e-8 ? branch.clone().normalize() : new THREE.Vector3(0, 1, 0);
+        const headPacked = packNode(
+          plantIndex,
+          nodeVisualType,
+          isOwn,
+          getVariationIndex(node, nodeVisualType),
+          mutationMask,
+        );
+        if (headType === 'flower') {
+          // A corolla: petals around the tip, standing in the plane across the
+          // stalk, so the bloom faces the way the shoot points.
+          const petalCount = Math.max(3, Math.min(12, Math.round(look.petalCount || 5)));
+          const reference =
+            Math.abs(headAxis.y) > 0.9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0);
+          const across = new THREE.Vector3().crossVectors(reference, headAxis).normalize();
+          const up = new THREE.Vector3().crossVectors(headAxis, across).normalize();
+          const petalSize =
+            Math.max(0.02, Math.min(bladeCap, Math.max(segmentSpan, 0.05)) * 0.9) * growthEase;
+          for (let petal = 0; petal < petalCount; petal += 1) {
+            const angle = (petal / petalCount) * Math.PI * 2;
+            const petalDir = across
+              .clone()
+              .multiplyScalar(Math.cos(angle))
+              .addScaledVector(up, Math.sin(angle))
+              .addScaledVector(headAxis, 0.35)
+              .normalize();
+            mesh.addLeaf(
+              animatedPosition,
+              petalDir,
+              headAxis,
+              petalSize,
+              headPacked,
+              spawnTime,
+              growthEase,
+              jointIndex,
+            );
+          }
+        } else {
+          // Spore sac and tuber are bodies: one rounded ovoid at the node. A
+          // tuber is far wider than the runner it swells from, so it sits back
+          // along the stalk a little; centred on the very tip it read as an egg
+          // floating beyond the row.
+          const headRadius =
+            headType === 'tuber'
+              ? Math.max(0.02, rB * 1.5)
+              : Math.max(0.012, Math.min(bladeCap * 0.5, Math.max(segmentSpan, 0.04) * 0.7));
+          const headCenter =
+            headType === 'tuber'
+              ? animatedPosition.clone().addScaledVector(headAxis, -headRadius * 0.5)
+              : animatedPosition;
+          mesh.addSeed(
+            headCenter,
+            headRadius * growthEase,
+            headPacked,
+            spawnTime,
+            growthEase,
+            jointIndex,
+          );
+        }
+      }
 
       // Seed leaves sprout a hand's width above the soil (the server places
       // cotyledons at ~0.23 m), so the canopy height gate cannot apply to them:
@@ -1706,58 +1825,87 @@ export function buildPlantMesh(
         nodeTypeNum >= 1 &&
         !isSeedNode &&
         growthEase > 0.15;
+      // Shoots that carry foliage in the game. The canopy rule below hands a
+      // shoot a few leaves of its own (a legacy filler for bare stems), and it
+      // used to key off the organ class alone - which only worked while a trunk,
+      // a culm, a runner and a thorn were all misfiled as roots. Restored to
+      // their real class they would each sprout canopy leaves they never have.
+      const leafBearing =
+        node.nodeType === undefined ||
+        node.nodeType === 'stem' ||
+        node.nodeType === 'branch' ||
+        node.nodeType === 'vine';
 
-      if (isLeafNode && canGrowLeaves) {
+      if (isLeafNode && canGrowLeaves && !isFlower && !isSporeSac) {
         const direction = branch.lengthSq() > 1e-8 ? branch.clone() : new THREE.Vector3(0, 1, 0);
-        const { normal } = leafDirection(
-          direction,
-          0,
-          1,
-          isCotyledon,
-          node.id,
-          options.sunDirection,
-        );
+        // The same frame the mesh path places its blades in: a blade that leaves
+        // the shoot at a different pitch here is a different leaf, however equal
+        // its length and width.
+        const frame = bladeFrameFor(direction, 0, isCotyledon);
+        // A floating pad lies flat on the water; a blade on a shoot points the
+        // way the shoot does. Same organ, different plane.
+        const isPad = (node.nodeType ?? '') === 'floating_leaf';
+        const bladeDirection = isPad
+          ? new THREE.Vector3(direction.x, 0, direction.z)
+          : frame.forward.clone();
+        if (bladeDirection.lengthSq() < 1e-6) bladeDirection.set(1, 0, 0);
+        if (isPad) bladeDirection.normalize();
+        const bladeNormal = isPad ? new THREE.Vector3(0, 1, 0) : frame.normal.clone();
         // Flower and spore_sac get distinct visual types
         const leafVisualType = isFlower ? 5 : isSporeSac ? 6 : nodeVisualType;
         const leafVariationIdx = getVariationIndex(node, leafVisualType);
         // Seed leaves are small relative to the seedling; at 0.6 they rendered
         // bigger than the whole stem and read as green paddles.
         const leafSizeMult = isCotyledon ? 0.3 : 0.55;
-        const blade = Math.min(
-          bladeCap,
-          options.leafSize *
-            0.9 *
-            growthEase *
-            leafSizeMult *
-            look.leafScale *
-            (isFlower ? Math.min(2, look.petalCount / 6) : 1),
-        );
+        // A leaf or cotyledon is sized from the node it hangs on, by the same
+        // rule the mesh path builds its blades from, so one plant is one plant
+        // in both renderers. `leafSize` used to size every blade at
+        // 0.25 x 0.9 x 0.3 = 0.07 m, and a cotyledon the mesh path drew at
+        // 0.45 m read as a spike here. Flowers and spore sacs are not blades:
+        // they keep the constant, with the petal count widening the corolla.
+        const organBlade = bladeSizeFor(node.nodeType, node, parentDrawnRadius);
+        const blade = organBlade
+          ? organBlade.length * growthEase * look.leafScale
+          : Math.min(
+              bladeCap,
+              options.leafSize *
+                0.9 *
+                growthEase *
+                leafSizeMult *
+                look.leafScale *
+                (isFlower ? Math.min(2, look.petalCount / 6) : 1),
+            );
         // Half the blade either side of the node covers its tilt as well as its
         // length, which is where the old box's blanket leaf margin came from.
         growBodyAround(animatedPosition, blade * 0.5);
         mesh.addLeaf(
           animatedPosition,
-          direction,
-          normal,
+          bladeDirection,
+          bladeNormal,
           blade,
           packNode(plantIndex, leafVisualType, isOwn, leafVariationIdx, mutationMask),
           spawnTime,
           growthEase,
           jointIndex,
+          isPad,
+          // A pad is round; a leaf or cotyledon takes the shared blade rule's
+          // width, so both renderers draw one lamina. The width is scaled by
+          // the same growth and look factors as the length, because the mesh
+          // path scales both: passing the rule's width untouched made an
+          // emerging blade shorter than its own width ratio and a full-grown
+          // one the right shape, so the same leaf changed proportion as it grew.
+          isPad ? blade : organBlade ? organBlade.width * growthEase * look.leafScale : undefined,
         );
         leafCount += 1;
-      } else if (canGrowLeaves && animatedPosition.y > 0.5) {
+      } else if (canGrowLeaves && animatedPosition.y > 0.5 && leafBearing) {
         const direction = branch.lengthSq() > 1e-8 ? branch.clone() : new THREE.Vector3(0, 1, 0);
         const count = Math.max(1, Math.min(3, Math.round(options.leafCountPerNode)));
         for (let leaf = 0; leaf < count && leafCount < MAX_LEAVES_PER_PLANT; leaf += 1) {
-          const { direction: leafDir, normal } = leafDirection(
-            direction,
-            leaf,
-            count,
-            false,
-            node.id,
-            options.sunDirection,
-          );
+          // Whorled the way the mesh path whorls it, and in the same plane.
+          const angle = (leaf / Math.max(1, count)) * Math.PI * 2;
+          const frame = bladeFrameFor(direction, angle);
+          const leafDir = frame.forward;
+          const normal = frame.normal;
           const leafVariationIdx = getVariationIndex(node, 3);
           // Cotyledons use distinct visual type 7 (yellow-green seed leaf)
           const leafVisualType = isCotyledon ? 7 : 3;
@@ -1927,9 +2075,17 @@ export function buildPlantMesh(
     // just to say "this node is selected" is not worth either problem.
   }
 
+  // The shell goes in last, so its indices are one contiguous run at the tail
+  // and the pass needs one extra draw call rather than one per plant.
+  const inkIndexStart = mesh.indices.length;
+  mesh.appendInkCopy();
+  const inkIndexCount = mesh.indices.length - inkIndexStart;
+
   return {
     vertices: mesh.toVertexArray(),
     indices: new Uint32Array(mesh.indices),
+    inkIndexStart,
+    inkIndexCount,
     plantData,
     plantLooks,
   };

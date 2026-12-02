@@ -26,7 +26,10 @@ export const ORGAN_ROLES = {
   stem: 'leaf_shade',
   root: 'bark_pale',
   leaf: 'leaf_body',
-  cotyledon: 'leaf_lit',
+  // A seed leaf is leaf tissue, not a highlight: `leaf_lit` is the sunlit step
+  // of a low-chroma ramp and the material is already lit, so the pair came out
+  // near-white - two pale flakes on a green seedling.
+  cotyledon: 'leaf_body',
   flower: 'flower',
   flowerCentre: 'flower_centre',
   spore: 'soil_mid',

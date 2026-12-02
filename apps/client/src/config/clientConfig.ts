@@ -1603,13 +1603,16 @@ export async function loadRenderConfig(serverOrigin: string): Promise<RenderConf
   return fetchFlat<RenderConfig>(serverOrigin, '/config/render', {
     targetFps: 60,
     fpsWarningThreshold: 0.7,
-    // One normal floor, in the file and in the fallback: 0.9. These had drifted
+    // One normal floor, in the file and in the fallback: 1. These had drifted
     // (the fallback was 0.75 while the shipped config said 0.9), so a client that
     // could not read the config drew a softer picture with no way to recover the
-    // detail. The emergency floor is a separate, lower step used only after a
-    // sustained overload, never a different default.
-    resolutionFloor: 0.9,
-    resolutionFloorEmergency: 0.75,
+    // detail. The floor is 1 - one drawn pixel per CSS pixel - so the frame is
+    // never upscaled; the band still has the display's own ratio above it to
+    // spend, and draw distance and tier below that. The emergency floor may not
+    // undercut the normal one, so a sustained overload spends those levers, never
+    // the upscaling blur the floor exists to prevent.
+    resolutionFloor: 1,
+    resolutionFloorEmergency: 1,
     qualityEmergencyAfterMs: 5000,
     maxPixelRatio: 2.0,
     maxRenderPixels: 3700000,

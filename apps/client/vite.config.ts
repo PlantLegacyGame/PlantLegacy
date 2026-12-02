@@ -1,3 +1,5 @@
+/** Vite dev-server and production-build configuration for the browser client. */
+
 import process from 'node:process';
 import { defineConfig } from 'vite';
 
@@ -62,6 +64,8 @@ export default defineConfig(({ command }) => ({
     proxy: {
       '/health': serverOrigin,
       '/ready': serverOrigin,
+      // The HUD reads the server's own metrics snapshot for its online count.
+      '/metrics': serverOrigin,
       // The title screen reads the world clock before any socket exists.
       '/world': serverOrigin,
       '/config': serverOrigin,

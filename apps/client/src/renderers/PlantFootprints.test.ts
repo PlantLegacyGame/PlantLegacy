@@ -26,7 +26,10 @@ describe('plant footprints', () => {
     assert.equal(feet.length, 1);
     const foot = feet[0];
     assert.ok(foot);
-    assert.equal(foot.radius.toFixed(2), (1 * 0.55).toFixed(2));
+    // The mark on the soil is the foot's, not the canopy's: a 0.03 m shank gives
+    // 0.106 m, and neither the canopy a metre out nor the root tip two metres
+    // away may widen it into the crater this used to draw.
+    assert.equal(foot.radius.toFixed(2), '0.11');
     assert.ok(Math.abs(foot.x) < 1e-6 && Math.abs(foot.z) < 1e-6);
   });
 
@@ -58,8 +61,19 @@ describe('plant footprints', () => {
   });
 
   it('keeps a seed-sized floor for a one-node plant', () => {
+    // A seed is about 0.13 m across, so its patch is a 0.15 m disc. It has been
+    // 0.16 (0.32 m) and then 0.1 (0.2 m): both were bigger than the seed.
     const feet = plantFootprints([node(0, 0, 0)], flat);
-    assert.equal(feet[0]?.radius, 0.16);
+    assert.equal(feet[0]?.radius, 0.06);
+  });
+
+  it('never lays a patch wider than the body standing over it', () => {
+    // Parts that reach out for half a metre while the shoot is 0.2 m tall: the
+    // shade is thrown by what is there, so it cannot be a metre across.
+    const feet = plantFootprints([node(0, 0, 0), node(0.9, 0.2, 0)], flat);
+    assert.equal(feet.length, 1);
+    const radius = feet[0]?.radius ?? 0;
+    assert.ok(radius <= 0.2 * 0.9 + 1e-9, `patch radius ${radius} must follow the plant's height`);
   });
 });
 

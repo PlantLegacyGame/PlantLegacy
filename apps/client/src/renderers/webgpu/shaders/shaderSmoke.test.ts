@@ -170,6 +170,9 @@ const BUILTINS = new Set([
   'tanh',
   'transpose',
   'trunc',
+  // Derivatives: `textureLod` reads them to choose a mip.
+  'dpdx',
+  'dpdy',
   'textureSample',
   'textureSampleLevel',
   'textureSampleCompare',
@@ -528,7 +531,9 @@ test('every vertex pipeline provides exactly the attributes its shader reads', (
     );
     checked.push(moduleName);
   }
-  assert.deepEqual(checked.sort(), ['impostor', 'mesh', 'rain']);
+  // `mesh` twice: the ink pipeline draws the same vertex format through the same
+  // shader, from the ink shell's index run.
+  assert.deepEqual(checked.sort(), ['impostor', 'mesh', 'mesh', 'rain']);
 });
 
 test('the layout check catches the rain pipeline that drew nothing', () => {

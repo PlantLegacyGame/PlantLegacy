@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import * as THREE from 'three';
-import { type PlanetReliefParams, planetReliefAt } from './planetRelief.ts';
+import { type PlanetReliefParams, planetReliefAt, planetSeaBedAt } from './planetRelief.ts';
 
 const RADIUS = 100_000;
+// planetSeaBedAt only reads the terrain field when there is no relief field; the
+// tests below always pass PARAMS, so the shape is all that matters.
+const NO_FIELD = {} as Parameters<typeof planetSeaBedAt>[2];
 const PARAMS: PlanetReliefParams = {
   amplitudeM: 160,
   seed: 1234,
@@ -46,6 +49,24 @@ describe('planet relief', () => {
     assert.ok(max - min > PARAMS.amplitudeM * 0.4, `relief span ${max - min}`);
     assert.ok(max <= PARAMS.amplitudeM * (1 - 0.55) + 1e-6);
     assert.ok(min >= -PARAMS.amplitudeM * 0.55 - 1e-6);
+  });
+
+  it('beds the sea on the whole field, lifted to the dry floor at the play area', () => {
+    // The mask's waterline, the sea's vertices and the per-fragment water test all
+    // read this one function. It has to keep the dry floor: without it the authored
+    // dip around the pole tests as sea and the disc paints water over the ground
+    // the player stands on.
+    assert.equal(planetSeaBedAt(directionAtArc(0), PARAMS, NO_FIELD, 0, 0), 8);
+    const held = planetSeaBedAt(directionAtArc(2_000), PARAMS, NO_FIELD, 0, 0);
+    assert.ok(held >= 8, `bed ${held}`);
+    // Past the floor's fade it is the relief itself, at full detail: a filtered
+    // field collapses towards its mean (sea level), which is how the mask came to
+    // paint a third of the world as ocean.
+    const far = directionAtArc(120_000);
+    assert.equal(
+      planetSeaBedAt(far, PARAMS, NO_FIELD, 5_000_000, 5_000_000),
+      planetReliefAt(far, PARAMS),
+    );
   });
 
   it('is seamless at the antimeridian and around the poles', () => {

@@ -65,7 +65,7 @@ const CLOUD_SHELL_VERTEX = /* glsl */ `
   }
 `;
 
-const CLOUD_SHELL_FRAGMENT = /* glsl */ `
+export const CLOUD_SHELL_FRAGMENT = /* glsl */ `
   ${CLOUD_NOISE_GLSL}
   ${CLOUD_MASK_GLSL}
   uniform vec3 uSunDir;
@@ -129,8 +129,17 @@ const CLOUD_SHELL_FRAGMENT = /* glsl */ `
     // Whether this part of the deck is in daylight is the sun's own elevation,
     // not the sun colour: at night the directional light is the moon, and mixing
     // its blue into the tops painted pale blue continents over the land.
-    float sunUp = smoothstep(-0.06, 0.14, sun.y);
-    float day = smoothstep(-0.12, 0.28, dot(n, sun));
+    //
+    // And it is the *fragment's* angle to the sun, never the eye's. This used to
+    // gate the whole deck on sun.y - the sun's elevation over the play area,
+    // which is the pole - so at the play area's night every cloud on the planet
+    // went to one flat tone, the day hemisphere included: "the clouds are
+    // globally all the same colour". The deck above the eye is only ever drawn
+    // from above it, so its own normal is the honest answer here.
+    // The same window as the orbital face's body band (orbitalShell.ts), so a
+    // brightly lit cloud top never sits over ground that has already gone dark
+    // at the line: one terminator, seen from above the deck and from orbit.
+    float day = smoothstep(-0.18, 0.35, dot(n, sun));
     vec3 shade = uHorizonColor * 0.30;
     vec3 lit = mix(
       uSunColor * (0.60 + 0.65 * clamp(uSunIntensity, 0.0, 1.0)),
@@ -138,14 +147,14 @@ const CLOUD_SHELL_FRAGMENT = /* glsl */ `
       0.35
     );
     // Night cloud is a dark silhouette, never a pale one.
-    vec3 color = mix(uHorizonColor * 0.32, lit, day * sunUp);
-    color = mix(color, shade, (1.0 - day) * sunUp * 0.5);
+    vec3 color = mix(uHorizonColor * 0.32, lit, day);
+    color = mix(color, shade, (1.0 - day) * 0.5);
     // A deck is not one white: thinner, high cover over a dry region reads
     // warmer and dimmer than the deep marine cloud in the next region.
     color *= mix(0.86, 1.06, region) * vec3(mix(0.97, 1.03, region), 1.0, mix(1.03, 0.97, region));
     // Cloud tops near the terminator keep a little of the day side's light on
     // their edges instead of ending at a hard line.
-    color += uSunColor * pow(clamp(dot(n, sun), 0.0, 1.0), 4.0) * 0.16 * sunUp;
+    color += uSunColor * pow(clamp(dot(n, sun), 0.0, 1.0), 4.0) * 0.16;
 
     // The veil above lays its shadow on the deck below it. Without that the two
     // layers read as one flat white mass no matter how they move.

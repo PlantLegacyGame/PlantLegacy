@@ -103,6 +103,13 @@
 
   --text-scale: 1;
 
+  /* Four sizes, two cuts (400 and 700), one family. HUD chrome asks for these
+     instead of inventing a size; text below 12px is not shipped. */
+  --font-1: calc(12px * var(--text-scale));
+  --font-2: calc(14px * var(--text-scale));
+  --font-3: calc(18px * var(--text-scale));
+  --font-4: calc(28px * var(--text-scale));
+
   /* HUD tokens — soft, organic, plant-like, fewer hard edges */
   --hud-bg: color-mix(
     in srgb,
@@ -180,7 +187,7 @@ body {
   height: 100%;
   background: radial-gradient(circle at 50% 0%, var(--palette-foliage-700) 0%, var(--loam-900) 70%);
   color: var(--bone-100);
-  font-family: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
   font-size: calc(13px * var(--text-scale));
   line-height: 1.3;
   overflow: hidden;

@@ -9,7 +9,11 @@
  * Three.js shader and return the soil shader; nothing else lives here.
  */
 
-import { CAVITY_CUT_OVERREACH } from '../cavity/profile.ts';
+import {
+  CAVITY_CUT_OVERREACH,
+  CAVITY_LIP_MIN_RADIUS_M,
+  CAVITY_LIP_OUTER_FACTOR,
+} from '../cavity/profile.ts';
 import {
   CLOUD_DRIFT,
   CLOUD_FIELD_SCALE,
@@ -18,6 +22,7 @@ import {
   CLOUD_SHADOW_CELL_SCALE,
 } from '../cloudField.ts';
 import { CLOUD_SHELL_ALTITUDE_M } from '../cloudShell.ts';
+import { ORBITAL_SHELL_FADE_END_M, ORBITAL_SHELL_FADE_START_M } from '../orbitalShell.ts';
 
 /**
  * Radius of the air bubble the soil drops around a buried eye, in metres.
@@ -491,7 +496,7 @@ vec3 soilBumpNormal(vec3 normal, vec2 uv, float strength) {
     // and the lip share one boundary: the cut cannot leave a ring of lip poking
     // through intact soil, and cannot leave an uncovered annulus beside it.
     const float ROOT_SIGHT_CUT_OVERREACH = ${CAVITY_CUT_OVERREACH};
-    float apertureRadius = max(0.05, uRootSightApertureRadius) * ROOT_SIGHT_CUT_OVERREACH;
+    float apertureRadius = max(${CAVITY_LIP_MIN_RADIUS_M}, uRootSightApertureRadius) * ROOT_SIGHT_CUT_OVERREACH;
     // Open with the transition. The bowl is scaled by the same progress; a
     // full-size aperture over a half-size bowl leaves a void ring around the
     // opening for the first frames.
@@ -872,8 +877,29 @@ vec3 soilBumpNormal(vec3 normal, vec2 uv, float strength) {
   // and the terminator is already in \`daylight\`, so the fill is scaled by the
   // sun's own answer once the eye is far enough off the ground to be looking at
   // the body rather than standing on it.
-  float eyeReach = length(cameraPosition - vSoilWorldPos);
-  float orbitalView = smoothstep(60000.0, 160000.0, eyeReach);
+  //
+  // The band is the orbital face's own: the shell fades in from 25 km to 60 km,
+  // and while it is only part opaque this soil shows through it. Suppressing the
+  // fill only from 60 km up (it used to start there and finish at 160 km) left
+  // the two faces disagreeing for the whole handover: at 40 km over the anti-sun
+  // point the shell was half drawn over a night hemisphere whose fill was still
+  // at full strength - a uniformly lit brown body - while the same hemisphere at
+  // 200 km was dark, so descending at night made the planet brighter as the eye
+  // came down. One band, one brightness, ground to orbit.
+  // The eye's altitude, which is the quantity the orbital face's own fade is
+  // computed from. A per-fragment eye distance (the old eyeReach) is not the
+  // same thing: at 40 km the fragment under the eye saw 0.39 of the band while
+  // the limb saw 1.0, so the body darkened across the disc under a shell of
+  // uniform opacity - a gradient the handover does not have.
+  float eyeAltitude =
+    uPlanetEnabled > 0.5
+      ? max(0.0, length(cameraPosition - uPlanetCenter) - uPlanetRadius)
+      : 0.0;
+  float orbitalView = smoothstep(
+    ${ORBITAL_SHELL_FADE_START_M.toFixed(1)},
+    ${ORBITAL_SHELL_FADE_END_M.toFixed(1)},
+    eyeAltitude
+  );
   vec3 skyFill =
     mix(nightFill, dayFill, daylight) *
     (0.35 + 0.65 * upness) *
@@ -964,9 +990,9 @@ vec3 soilBumpNormal(vec3 normal, vec2 uv, float strength) {
     // Recomputed here rather than reusing the values from the cut block above:
     // those are scoped inside their own if-block, and referring to them out
     // here is a shader compile error - which took the whole terrain down.
-    float lipRadius = max(0.05, uRootSightApertureRadius) * clamp(uRootSightProgress, 0.0, 1.0);
+    float lipRadius = max(${CAVITY_LIP_MIN_RADIUS_M}, uRootSightApertureRadius) * clamp(uRootSightProgress, 0.0, 1.0);
     float lipDist = distance(vSoilWorldPos.xz, uRootSightApertureCenter.xz);
-    float lip = 1.0 - smoothstep(lipRadius, lipRadius * 1.35, lipDist);
+    float lip = 1.0 - smoothstep(lipRadius, lipRadius * ${CAVITY_LIP_OUTER_FACTOR}, lipDist);
     dynamicSoil = mix(dynamicSoil, uRootSightWallColor, lip * (eyeIsUnder ? 0.0 : 0.55));
 
     // A second camera-to-root corridor used to be cut through this same surface.
@@ -988,7 +1014,13 @@ vec3 soilBumpNormal(vec3 normal, vec2 uv, float strength) {
 
   // The bubble interior keeps its own lighting; only the surface soil is
   // multiplied by the scene light.
-  vec3 finalSoil = dynamicSoil * (0.35 + 0.65 * lightColor);
+  // The 0.35 floor exists so a player's own ground never goes black underfoot.
+  // From altitude it is the whole night hemisphere at a third of its albedo,
+  // which is the "uniformly lit brown body" the half-drawn shell at 40 km sat
+  // over (2026-12-01). It fades out with the same orbital band as the fill
+  // above, so the night side darkens as the orbital face takes it over instead
+  // of jumping at the handover.
+  vec3 finalSoil = dynamicSoil * (mix(0.35, 0.0, orbitalView) + 0.65 * lightColor);
   // Standing water and snow are properties of this ground, not sheets laid over
   // it. Both come from the same field, and the shore is where the field's own
   // depth runs out, so no polygon edge, lift or depth bias can cut a pool into a
