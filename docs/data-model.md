@@ -1,6 +1,6 @@
 # Data model
 
-**Status:** reference. `world_plants` and `world_events` (T03), `accounts`, `sessions` and `rate_limits` (T08C), `world_state` (T03 season calendar), the three terrain tables (T25) and `player_state` (T08A partial) exist; the rest arrive with their owning tasks.
+**Status:** reference. `world_plants` and `world_events` (T03), `accounts`, `sessions` and `rate_limits` (T08C), `world_state` (T03 season calendar), the three terrain tables (T25) and `player_state` (T08A partial) exist in the TypeScript build; the rest arrive with their owning tasks. The Summer grove mapping is P01 partial (2026-12-01) and does not replace these tables yet.
 **Source of truth:** DESIGN.md Appendix H.
 
 Every gameplay table carries `world_id`. All item and Spore mutations must use
@@ -156,6 +156,71 @@ Append-only: a row is written once and never updated. Indexed by `(world_id, tic
 | `slots` | `jsonb` | Array of `{ itemId, count }` or `null`; length is the configured slot count after sanitising |
 | `spores` | `bigint` | Non-negative; clamped to `spores.max_balance` on read and write |
 | `updated_at` | `timestamptz` | |
+
+## Summer grove persistence (P01, 2026-12-01)
+
+The Summer build does not run Postgres. It uses the platform's World save slot and
+per-player data; the split is ADR-094. The TypeScript tables above remain the
+browser build's model until P01 M5, and the mapping below is the current port,
+not a replacement schema for the shipped server.
+
+### World save: `plant_legacy.grove.v2`
+
+| Field | Type | Notes |
+|---|---|---|
+| `schema` | string | Exactly `plant_legacy.grove.v2`; v1 is refused with `legacy_grove` |
+| `saved_at_unix` | int | Wall clock for diagnostics, not simulation |
+| `grove_ticks` | int | The grove clock; grows with the authority tick |
+| `next_plant_id` | int | Monotonic id source; never reused in this grove |
+| `worldgen` | object | Field schema/version, seed, radius, signature and 5 m checksum; validated before `_apply_save` |
+| `plants` | object | 32 records max, keyed by plant id |
+
+Each plant record holds `owner_id` (the Session's stable account id), `position`
+(`x`/`y`/`z`), `height`, `stage`, `last_seen_unix` and `growth`. `growth` carries the
+node graph (`id`, `type`, `parent`, position, biomass, progress, growth time, start tick)
+and the plant's `total_biomass`, `total_energy`, `stored_water`, `stored_minerals`,
+`cooldown`, `growth_seq` and `next_id`. A plant saved before the graph landed has no
+`growth`; restore converts its summary to a filled legacy body rather than dropping it.
+The save is capped at 16 MiB and committed at least every 60 s plus on a platform
+final-save request. Restore runs before `binding_ready`; a malformed or incompatible
+save stops the World.
+
+### Player data (Summer)
+
+**Status:** contract specified, not implemented in P0.6. No Summer code reads or writes
+these fields yet; `home_world_id` is the P2.7 return-to-grove key, and the rest map from
+`player_state` when the port reaches P2.
+
+| Field | Type | Notes |
+|---|---|---|
+| `home_world_id` | string | The grove to return to via `SummerJoinTarget.world(id)` |
+| `purse` | int | Spores; follows the player across groves |
+| `pouch` | array | Item stacks, same ownership rule as `player_state.slots` |
+| `archetype` | string | Starting archetype id |
+| `lineage` | object | Parentage and season rings that follow the player |
+| `settings` | object | Presentation and input choices |
+
+The player-data key is the Summer Session's stable user id, never a client payload.
+A plant's `owner_id` uses the same id, so a returning owner reclaims the body in the
+grove save; the purse and pouch do not live in that body.
+
+### Mapping from the TypeScript model
+
+| TypeScript | Summer |
+|---|---|
+| `world_plants.snapshot` | World save plant record, including the node graph and resource state (P2) |
+| `world_plants.owner_id` | Plant record `owner_id`, plus player-data key |
+| `world_events` | Not persisted in the grove save yet; event feed is P2 |
+| `terrain_chunks` / `terrain_edits` | World save, once terrain is ported; not in P0.6 |
+| `player_state.slots` / `spores` | Player data `pouch` / `purse` |
+| `world_state.season` | Global season clock; not stored per grove |
+| `accounts` / `sessions` | Summer Sessions and player data |
+
+**Known gaps.** The save now carries the per-plant node graph and resource state; the
+2,000-node/16 MiB budget is still G2, not measured. Terrain, drops and the event log are
+not in the save yet. Local Play's save store is in-memory, so a real host restart and a
+sleeping-grove wake are hosted checks; `tools/summer-restore-harness.mjs` proves the
+seeded `load_save`/`finish_restore` path and state-group recreation locally.
 
 ### Migrations
 

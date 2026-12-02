@@ -2381,3 +2381,264 @@ The fourteen-entry client list stays as display.
 **Consequences.** Every purse change is explainable and auditable without a log
 parser. A new purse writer must go through `PlayerStateStore.mutate`, which is
 already the rule (ADR-081); a write that bypasses it now shows as a mismatch.
+
+## ADR-093 — A grove is one shared persistent Summer World
+
+**Status:** accepted 2026-12-01; local topology half passed, hosted half pending.
+
+**Context.** The port first treated a World as a match: one authority, one
+session, then gone. Summer's own capacity material says a World is one authority
+on one server. The configurable maximum is 1,024 players, but Summer has measured
+**16** and its matchmaking guidance calls 16 the current limit. Every server tier
+gives the main loop **one CPU**; larger tiers add memory and parallel loading, not
+a faster loop. Scaling one World therefore does not scale the game.
+
+**Decision.** A **grove** is one shared persistent Summer World. The launch grove
+is **16 players**; **32** is an experiment only after a hosted test proves it,
+never a launch promise. Hundreds of players are many groves: 512 concurrent is 32
+groves, 1,024 is 64, 128 is 8, and launch is 1–4. A grove has the same seed and
+grove index inside itself and no cross-World state, global chat or shared terrain.
+The season clock and a leaderboard, where Summer supports one, are the only
+global surfaces. Summer's `open_world_first` queue fills existing groves, wakes
+sleeping ones, and starts a new one only when none has room; there is no custom
+shard service and no server browser. Player data stores `home_world_id`, and
+"Return to my grove" uses `SummerJoinTarget.world(id)`; a new player uses the
+queue.
+
+**Consequences.** Launch capacity is 1–4 groves, not 512 sessions. The measured
+shape is 16 players on a Standard (0.5 CPU, 1 GB) server; a 32-player grove is a
+Large (1 CPU, 4 GB) experiment. The platform adds Worlds as queues fill, so the
+game does not implement matchmaking or a shard directory. Never quote 1,024 as a
+simulation target; it is a configuration ceiling. ADR-096 caps the fleet before
+an unpublished hosting baseline turns into a bill.
+
+## ADR-094 — World save and player data have different owners
+
+**Status:** accepted 2026-12-01; local restore path passed, hosted restart pending.
+
+**Context.** The TypeScript server stored a plant snapshot per row in Postgres.
+Summer supplies a World save slot and per-player data, not a general Postgres
+host, so the existing persistence split had to become explicit. A plant that
+belongs to a place and a purse that follows a player cannot share one record
+without making both wrong when either moves.
+
+**Decision.** The **World save** owns what belongs to the grove: plant bodies,
+terrain edits, drops and the grove clock. It is one consistent checkpoint under
+schema `plant_legacy.grove.v2` (with a `worldgen` guard; v1 is refused), at most
+16 MiB, committed at least every 60 s and on a platform final-save request. The authority restores before
+`binding_ready`; a failed or malformed restore stops the World rather than
+starting empty. **Player data** owns what follows the player: purse, pouch,
+archetype, lineage, `home_world_id` and settings. A plant's owner is the Session's
+stable account id, never a payload field; a returning owner reclaims the plant
+recorded in the World save.
+
+**Consequences.** A World restart cannot lose a player's purse, and a player
+moving to another grove cannot drag the old grove's body with them. The save is a
+summary in this slice (id, owner, position, height, stage, last seen), not the
+full node graph; the 2,000-node/16 MiB budget is still a gate, not a measured
+result. Local Play proves commit and restore wiring with an in-memory store; a
+real host restart, a sleeping-World wake and the final-save path remain hosted
+checks. Never call `saves.complete()` to sleep a World: it ends the place
+permanently. The split is the target, not the P0.6 code: no player-data field is
+read or written yet, and terrain edits and drops are not in the save. Those are
+P2.7/G2 work.
+
+## ADR-095 — A grove holds 32 plants; an absent body composts after 14 days
+
+**Status:** accepted 2026-12-01.
+
+**Context.** A persistent World that keeps a plant per seat forever grows without
+bound as players cycle through. Thirty-two full node graphs at the browser
+snapshot estimate of roughly 94 KiB each is about 3 MiB raw, but a save is capped
+at 16 MiB and JSON encoding, metadata and future terrain can eat the margin. A
+cap also keeps the shared place legible: a grove is a planting, not an infinite
+account dump.
+
+**Decision.** A grove holds at most **32 plant records**. A plant is bound to its
+owner's stable account id and survives the owner's Session ending; it is not
+retired on `session_left`. When a new player needs a plant and the grove is full,
+compost the **oldest plant whose owner has been absent for at least 14 days**.
+Never compost a plant whose owner is currently seated. A returning owner reclaims
+their existing record before a new one is made. If every record is active or
+younger than 14 days, the new player waits for a free grove slot rather than
+evicting someone present.
+
+**Consequences.** `last_seen_unix` is part of every record, and a player leaving
+updates it without deleting the body. The 14-day value is a game rule in
+`network/game.gd`, not a dashboard cleanup timer. The current save stores a
+per-plant summary; the full graph must still be measured against 16 MiB before
+the plant count is treated as proven. Compost is per grove and never touches
+player data.
+
+## ADR-096 — The fleet has a capacity governor before it has a bill
+
+**Status:** accepted 2026-12-01; governor runbook pending the hosted number.
+
+**Context.** Summer's hosting baseline is free but unpublished, and usage beyond
+it is billed against a rate card that is still `[TABLE PLACEHOLDER]`. A game that
+starts Worlds as queues fill can therefore incur a cost the owner never agreed
+to. The owner's constraint is "I don't want to be paying for anything at all."
+
+**Decision.** Launch 1–4 groves. A capacity governor watches the Summer dashboard
+for World count, CPU, memory and any overage signal; it caps the fleet at the
+free baseline and unpublishes or disables hosting before the first billable
+overage. The cap is an operational limit, not a gameplay rule: no auto-pay, no
+silent tier upgrade, no World that starts just because a queue is long. G0
+records the actual baseline, the published rates, the maximum Worlds per game and
+whether 16 players fit Small or Standard. If the baseline is below 128 sessions
+or 8 Worlds, the free-hundreds goal fails and the fleet stops at the measured
+cap until the owner chooses otherwise.
+
+**Consequences.** 512 sessions at 16 per grove needs 32 Standard servers and is
+not claimed free. The governor is run before any public launch and rechecked at
+each gate. A paid tier or a higher cap needs an explicit owner decision; adding a
+grove is allowed only while the dashboard says the account is inside the
+baseline. A dashboard number, not a capacity table, is the evidence.
+
+## ADR-097 — Summer stays the port; Sandbox Studio is not a pivot
+
+**Status:** accepted 2026-12-02. The owner confirmed the ruling after reviewing
+the Studio comparison: Studio's match-scoped Worlds are worse for a persistent
+grove, so the 2026-12-01 owner decision stands.
+
+**Context.** The owner reviewed Sandbox Studio as an alternative after the
+10,000-player question. Studio is browser-first and TypeScript, with instant
+published links. Its multiplayer is **match-scoped**: every match gets its own
+authoritative server, the server shuts down when the match empties, and players
+queue for a placement. Its own release notes put movement upload at roughly
+40 kbps per player; 10,000 players on one server would exceed 400 Mbps before
+downstream traffic. No reviewed Studio document promises a persistent shared
+World or a 10,000-player match. Its commerce is Silicon, so a spore economy
+would sit inside or be replaced by the platform currency. Summer's economy is
+Sparks, so a soft spore balance is a game layer on **both** platforms. Per the
+platform terms reviewed on 2026-12-02, paid items must use the platform currency;
+a soft balance is a game layer, not a competing real-money currency. Studio would
+also be a full rewrite into its TypeScript engine.
+
+Summer is also not a 10,000-player World. Its configurable World maximum is
+1,024, but it has measured matches of **16**; ADR-093 already makes 16 the
+launch grove and treats hundreds of players as many groves. Summer does run
+authority servers, persistent Worlds, saves and an economy for published games.
+Its apps are Live. Its browser story is contradictory: the canonical status
+page marks browser/desktop-shell play for uploaded games **Planned**, while the
+export guide says a web build plays on summer.games in a browser. That is an
+unverified path, not a settled capability.
+
+**Decision.** Keep the Summer port. Do not move P01 to Sandbox Studio,
+and do not start a second engine port. **10,000 is a fleet/design target across
+many 16-player groves, never one World and never a free launch promise.** At 16
+per grove that is **625 groves**; ADR-096 already records that 512 sessions need
+32 Standard servers and are not free, so the fleet goal is far outside a free
+baseline. The TypeScript browser build remains the public browser demo, but it
+does **not** deliver a hosted browser multiplayer surface. A Summer web client is
+claimed only after a hosted upload joins a hosted World; until then the port is
+apps-first.
+
+**Consequences.** P01 continues at M2; no rewrite and no second content
+pipeline. Platform questions are answered from ADR-093/096 and this record:
+never quote 1,024 as a measured cap, never promise 10,000 in one place, and do
+not treat Studio's browser publishing as proof that it can hold a persistent
+grove. The M5 gate is a Summer **app** Build; hosted browser play is a separate,
+unverified path and cannot be used to declare M5 done. A new migration still
+needs an explicit owner decision; an agent must not switch engines on its own.
+
+**Reopen only on evidence.** The owner may reopen the choice if browser-first
+multiplayer becomes non-negotiable, or if a time-boxed Studio spike proves three
+things on the actual game: a persistent World surviving an empty-server
+shutdown, a 16-player browser match, and a soft-currency path inside Studio's
+terms. A demo that only shows a browser link or a match does not meet that bar.
+A hosted Summer browser client failing after the M5 attempt is the other reopen
+trigger. The owner makes the migration decision; no agent switches engines on its
+own.
+
+## ADR-098 — World generation is a field, a version and server-owned records
+
+**Status:** accepted 2026-12-02; contract and measured 620 m field passed and the
+field now lives in `network/grove_field.gd`; the 620 m body is not wired in yet.
+
+**Context.** The Summer port needs the browser build's 620 m procedural body
+without the browser build's rendering budget. It has one CPU for the authority,
+a 20 Hz GDScript tick, a 16 MiB World save, 16 players and 32 persistent plants
+per grove, and no GPU on the server. Porting the whole TypeScript generator,
+including the 2 m planet mesh and its render-side detail chain, would move the
+most expensive browser work onto the least capable machine and still leave the
+save with a mesh it cannot store. The port also cannot let clients decide where
+gameplay objects are: a generated bush that a client can see must not become a
+harvestable bush by client assertion.
+
+**Decision.** Generation is split into three layers with one owner each:
+
+1. **Field — shared, deterministic, versioned.** One pure `height_at(x, z)` (plus
+   climate and biome labels) is evaluated from a grove seed, a generator version
+   and config parameters. The authority samples it at **5 m** for gameplay, the
+   same tile as `config/resources.json`; the client samples the same function at
+   2 m near the eye and coarser with distance for the mesh. The base field is
+   never stored or sent as a mesh.
+2. **Chunks — client-owned visuals.** 64 m chunks are generated on demand, only
+   for the camera's neighbourhood, at a resolution chosen by distance
+   (2 m near, 8 m mid, 32 m far). Chunk edges are sampled in global coordinates,
+   so neighbours share vertices exactly. Meshing and collider construction run
+   off the main thread; only the finished resource is attached. Collision exists
+   only near a player.
+3. **Records — server-owned gameplay.** Anything a rule can read is created by
+   the authority with a stable id and saved or replicated: spawn sites,
+   harvestable wild plants, landmarks, soil cells and terrain edits. Scatter that
+   no rule reads (stones, tussocks, flowers) is client-side scenery and never
+   becomes an item. This is the **promotion rule**: a generated object is
+   scenery until the server creates its record.
+
+The save stores the grove seed, `worldgen_version`, a signature over the
+version/seed/parameters, a quantised height checksum, the packed soil grid,
+promoted records and sparse edits. A restore recomputes the checksum; a mismatch
+stops the World instead of moving persistent plants onto new ground. Generation
+never runs inside the 20 Hz tick.
+The 100 km planet remains a coarse visual from the macro field, not a second
+playable surface.
+
+**Consequences.** The measured 620 m field is 301,893 field samples in
+about 270 ms at 2 m, 48,301 in about 44 ms at 5 m, a 73.0 KiB deflated authority
+table built in about 50–61 ms, a 5 m soil grid of 61,504 cells (480.5 KiB raw,
+256.6 KiB deflated) generated in about 157 ms, and about 1.5–1.9 ms mesh plus
+1.4–1.7 ms collider per 64 m / 2 m indexed chunk. The authority's whole gameplay grid costs
+well under half a second at boot, before admission; the client's full-disc prewarm is a one-time
+270 ms, and chunk streaming is still required because a burst of chunks plus
+colliders would stall a frame even though one chunk now fits inside one. The 5 m table is the
+fallback authority when a client build's float results differ; gameplay reads
+the table, never a client's noise. A generator change must be versioned and
+either pinned or migrated before players are admitted; silently regenerating is
+forbidden. Terrain edits now need an explicit size/compaction policy before they
+ship, because the 16 MiB save already spends 12.17 MiB on plants. The full
+architecture, stages and test matrix are in
+[`summer-world-generation.md`](./summer-world-generation.md); the field is
+`summer/network/grove_field.gd` and `pnpm summer:worldgen` is its check.
+
+## ADR-099 — Browser play is a separate surface, not a hosted client
+
+**Status:** accepted 2026-12-02. Summer answered the open platform question.
+
+**Context.** P01 kept asking whether a summer.games web build could join a
+hosted World, because that decides whether the game ships as a link or as an
+app. Summer's answer: a web build is published as a separate store version of
+kind *download* — client files only. Only the bundle targets
+(`ios`/`android`/`macos`/`windows`) carry `client.pck`, `server.pck` and the
+composition config in one Build, and hosted play is delivered through the
+Summer Games apps: the queue admits players through Player Host → Session, and
+only the app provides that signed-in host. The queue also declares
+`"transport": "enet"` (UDP), which a browser cannot open, and Summer has no
+relay; its WebSocket guidance is for games hosted on the developer's own
+infrastructure. Without an admitted Session there are no Summer services
+either, so `player_data` and World saves are unavailable to a web build.
+
+**Decision.** The store bundle for iPhone, Android, macOS and Windows is the
+only path to a hosted World, and it is the production path for this game. A web
+export is a separate, client-only version and never claims hosted multiplayer.
+If browser multiplayer is required, it is our own authority over WebSocket, not
+Summer's World — a different surface with its own cost and operations.
+
+**Consequences.** P01's M5 gate stays the app Build; the TypeScript browser
+build stays the demo surface and is not retired by a Summer web export. The
+queue's `enet` transport, the 16-seat World and the save contract are unchanged.
+A web build can still be published as a demo, but it must be described as
+client-only. Reopen only if Summer ships hosted browser sessions; confirm any
+build by reading `Summer.multiplayer.get_availability()` and
+`hosted_sessions_available` rather than assuming.

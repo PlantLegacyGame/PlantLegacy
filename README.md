@@ -40,15 +40,18 @@ Open the client URL in **two tabs** to see the server-authoritative plants. Use
 
 ## Checks
 
-`pnpm verify` is the fast local gate: lint, baked-config check, typecheck,
-config validation, config-key check, docs, palette, patch scan and tests.
+`pnpm verify` is the fast local gate: code map freshness, lint, baked-config
+check, typecheck, config validation, config-key check, terrain parity, the Summer
+config/golden/control/camera/foundation/mutation checks, docs, palette, patch
+scan and tests.
 `pnpm verify:ci` adds the production build; CI also runs the release-folder
 scan after it. `pnpm docs:check` alone checks links, doc/config agreement and
 duplicate prose.
 
-Other useful commands: `pnpm bot` (headless players against a running server;
-see [`tools/sim-bots`](./tools/sim-bots/README.md)), `pnpm build` and
-`pnpm start`.
+Other useful commands: `pnpm code-map:check` (the generated maps cover every
+first-party source file and are current), `pnpm bot` (headless players against a
+running server; see [`tools/sim-bots`](./tools/sim-bots/README.md)), `pnpm build`
+and `pnpm start`.
 
 ## Layout
 
@@ -56,13 +59,25 @@ see [`tools/sim-bots`](./tools/sim-bots/README.md)), `pnpm build` and
 apps/client/          Vite + Three.js client
 apps/server/          HTTP + WebSocket server
 packages/shared/      Types, config loader, protocol, events, ids
+packages/input/       Reusable input action abstraction
+packages/weather/     Weather state machine and climate field
+summer/               Godot/Summer Engine port
 tools/                Config, docs, palette, bake, patch and bot tooling
 config/               Tunable files in extended-1 format
 docs/                 Current state, reference, tasks, design reviews
 ops/                  Compose, deploy and backup placeholders
 ```
 
-The full tree and interfaces are in [`CONTEXT.md`](./CONTEXT.md).
+The high-level architecture tree and interfaces are in [`CONTEXT.md`](./CONTEXT.md);
+the full program-source inventory is the three maps linked in the documentation map
+below (config data, CI, Docker/ops and docs have their own owners).
+File names follow their area: TypeScript modules are camelCase (class-like
+modules such as `InputBus.ts` are PascalCase) with `<subject>.test.ts` beside the
+subject; tool directories and scripts are kebab-case with `build`/`check`/`scan`
+entrypoints; Summer GDScript is snake_case with `_runner.gd` tests; config
+systems are snake_case. Generated `dist`, `.godot`, `.summer` and reference
+archives are not product source. Every first-party program source file is named
+in those maps; their footers carry the current totals.
 
 ## Configuration
 
@@ -119,6 +134,9 @@ evidence, not current specs. Link to an owner instead of copying its detail.
 | I need… | Read |
 |---|---|
 | What is this game, and how should it feel? | [`docs/game-vision.md`](./docs/game-vision.md) |
+| What does the Summer port replicate from the browser build? | [`docs/summer-parity.md`](./docs/summer-parity.md) |
+| What does each file do? | [`docs/browser-client-map.md`](./docs/browser-client-map.md) (game source), [`docs/support-map.md`](./docs/support-map.md) (packages and tooling), [`docs/summer-module-map.md`](./docs/summer-module-map.md) (port) |
+| How do the mapped files fit together? | [`docs/architecture-overview.md`](./docs/architecture-overview.md) |
 | What works today? | [`docs/current-state.md`](./docs/current-state.md); detailed evidence in [`docs/what-works-now.md`](./docs/what-works-now.md) |
 | How does the built system work? | [`CONTEXT.md`](./CONTEXT.md), [`docs/protocol.md`](./docs/protocol.md), [`docs/data-model.md`](./docs/data-model.md) |
 | How do I look at the plant renderer close up? | [`docs/plant-lab.md`](./docs/plant-lab.md) |
@@ -137,9 +155,9 @@ evidence, not current specs. Link to an owner instead of copying its detail.
 | Rulings with dates and reasoning | [`docs/decisions.md`](./docs/decisions.md) |
 | Current state, detailed evidence and bugs | [`docs/current-state.md`](./docs/current-state.md), [`docs/what-works-now.md`](./docs/what-works-now.md), [`docs/bug-inventory.md`](./docs/bug-inventory.md), [`docs/feature-inventory.md`](./docs/feature-inventory.md), [`docs/ui-inventory.md`](./docs/ui-inventory.md) |
 | Built-system map and invariants | [`CONTEXT.md`](./CONTEXT.md), [`docs/protocol.md`](./docs/protocol.md), [`docs/data-model.md`](./docs/data-model.md), [`docs/state-machines-and-invariants.md`](./docs/state-machines-and-invariants.md) |
-| World scale, interest and tick budget | [`docs/planet-scale.md`](./docs/planet-scale.md), [`docs/partitioning-lod.md`](./docs/partitioning-lod.md), [`docs/tick-budget.md`](./docs/tick-budget.md) |
+| World scale, interest and tick budget | [`docs/planet-scale.md`](./docs/planet-scale.md), [`docs/partitioning-lod.md`](./docs/partitioning-lod.md), [`docs/tick-budget.md`](./docs/tick-budget.md), [`docs/summer-world-generation.md`](./docs/summer-world-generation.md) |
 | Backlog, history and past passes | [`docs/tasks/README.md`](./docs/tasks/README.md), [`docs/improvement-plan.md`](./docs/improvement-plan.md), [`docs/calamities.md`](./docs/calamities.md), [`docs/history.md`](./docs/history.md), [`docs/bugfix-plan.md`](./docs/bugfix-plan.md) |
-| External design reviews | [`docs/design/diggable-planet.md`](./docs/design/diggable-planet.md), [`docs/design/browser-game-references.md`](./docs/design/browser-game-references.md), [`docs/design/genetic-survival.md`](./docs/design/genetic-survival.md), [`docs/design/mutation-decision-clarity.md`](./docs/design/mutation-decision-clarity.md), [`docs/procedural-systems.md`](./docs/procedural-systems.md), [`docs/plant-legacy-cuda-review.md`](./docs/plant-legacy-cuda-review.md), [`docs/Plant Legacy 100 Feature Ideas Ranked by Fun.md`](./docs/Plant Legacy 100 Feature Ideas Ranked by Fun.md), [`docs/abyssal-garden-source-analysis.md`](./docs/abyssal-garden-source-analysis.md), [`docs/nacre-source-analysis.md`](./docs/nacre-source-analysis.md) |
+| External design reviews | [`docs/design/diggable-planet.md`](./docs/design/diggable-planet.md), [`docs/design/browser-game-references.md`](./docs/design/browser-game-references.md), [`docs/design/genetic-survival.md`](./docs/design/genetic-survival.md), [`docs/design/mutation-decision-clarity.md`](./docs/design/mutation-decision-clarity.md), [`docs/procedural-systems.md`](./docs/procedural-systems.md), [`docs/summer-template-review.md`](./docs/summer-template-review.md), [`docs/plant-legacy-cuda-review.md`](./docs/plant-legacy-cuda-review.md), [`docs/Plant Legacy 100 Feature Ideas Ranked by Fun.md`](./docs/Plant Legacy 100 Feature Ideas Ranked by Fun.md), [`docs/abyssal-garden-source-analysis.md`](./docs/abyssal-garden-source-analysis.md), [`docs/nacre-source-analysis.md`](./docs/nacre-source-analysis.md), [`docs/lantern-shallows-source-analysis.md`](./docs/lantern-shallows-source-analysis.md), [`docs/a-journey-source-analysis.md`](./docs/a-journey-source-analysis.md) |
 | Reference and operations | [`docs/tunables.md`](./docs/tunables.md), [`docs/controls.md`](./docs/controls.md), [`docs/art-bible.md`](./docs/art-bible.md), [`docs/what-spores-are.md`](./docs/what-spores-are.md), [`docs/compliance-policy.md`](./docs/compliance-policy.md), [`docs/deploy.md`](./docs/deploy.md), [`docs/checklists/README.md`](./docs/checklists/README.md), [`docs/verify/README.md`](./docs/verify/README.md) |
 
 ### Document types

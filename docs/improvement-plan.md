@@ -46,7 +46,7 @@ lands.
 | Access tokens are checked for signature/expiry only, not against a live account/session | `accounts/service.verifyAccessToken` | A deleted/locked account keeps a valid token until expiry; `INV-AU-03` |
 | Client has no payload validation; every message is `as`-cast, and `MESSAGE_TYPE` is duplicated | `apps/client/src/main.ts` | Malformed/older server can crash or corrupt client state; `INV-NET-08/13` — **fixed**: one shared `MESSAGE_TYPE`, and `validateMessage` runs before the dispatch switch |
 | Renderer has no interpolation between 20 Hz ticks; dormant plants look identical to online plants | C02/C02b client paths | Visible stepping and no offline cue — **positions fixed in 2-B**; dormant cue still open |
-| T25 height deltas are not applied to the client ground texture | `terrainState.ts`, ground shader | Root-tunnel/collapse deltas do not visibly sink the lit ground; **craters now lower the drawn disc and collider (2026-11-30)** |
+| T25 height deltas were not applied to the client ground | `terrainHeightField.ts`, `terrainState.ts`, ground shader | **Fixed 2026-11-30:** sparse deltas feed the crater-deformed surface; a seedling tunnel sink is sub-millimetre, so only thicker roots visibly lower the lit ground |
 | T06 tumble integrates against a flat y=0 plane; crawl substrate multiplier is 1.0 | `damagePipeline.ts` | Falls ignore slopes; T02 substrate hook unbuilt |
 | CI does not run `pnpm docs:check` or the production build in the verify gate | `.github/workflows/ci.yml` | Docs drift can merge; build is only checked locally — **fixed in 1-D** |
 
@@ -233,10 +233,11 @@ from Settings and honoured by every surface that already implements them.
 
 ## Wave 3 — World and renderer polish
 
-### 3-A T25 client height application `[ ]`
-Apply sparse terrain height deltas to the client ground (height texture or chunk
-mesh update) so tunnels and collapses sink the lit ground. Depends on the
-existing `TERRAIN_REGION`/`TERRAIN_EDITS` payloads.
+### 3-A T25 client height application `[x]`
+Sparse terrain height deltas feed the one crater-deformed surface and rebuild the
+disc, colliders and water guard when a cell moves; tunnel/collapse edits also
+fetch a region after the server's 2 s throttle. A visible sink still needs a
+thicker root; a seedling tunnel is sub-millimetre.
 
 ### 3-B T06 physical polish `[ ]`
 Terrain-conformed tumbling, T02 substrate multiplier for the crawl, landing

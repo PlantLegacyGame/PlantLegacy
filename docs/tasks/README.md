@@ -63,6 +63,19 @@ through ADR-029, ADR-041/ADR-048 and the 2026-11-21 scope choices (ADR-080):
    and the ground and plant materials use it; the sky, water and post passes are
    not. Record: [AL-04.md](./AL-04.md).
 6. Remaining C02b work.
+7. **P01, Summer Engine rebuild** — in progress 2026-12-01: port the whole game to a
+Godot/Summer multiplayer project so Summer hosts the authority and the game owns no
+server. M0 passed; P0.6's local half (persistent grove, 16 seats, checkpoint commit),
+the P1 data core (config mirror, growth quote/gate port, golden runner) and P2's paid
+growth command/tick, graph save and seeded-save restore harness landed, and the
+player-facing M1 slice now has seed choice, full node-graph rendering, an authority-backed
+growth menu and a two-client aim proof. The G0/G1 620 m field contract was measured on
+2026-12-02 and the field now lives in `network/grove_field.gd`; the live 80 m arena is a
+planet-anchored patch over its legacy local preset, and the 620 m preset is not wired in. The hosted two-World topology
+run, the 620 m planet body, M2 rendering, M3 systems and M4 HUD
+parity remain; the 2,000-node save budget was measured at 12.17 MiB locally on 2026-12-01.
+It runs beside items 1–6, not ahead of them; the TypeScript browser build stays the demo
+while Summer browser play is unverified. Record: [P01.md](./P01.md).
 
 Client measurement is **not** in this order because it landed: AL-01 (benchmark,
 six fixed poses, GPU timing) and AL-03 (GPU-band quality controller) were
@@ -126,6 +139,7 @@ partial, or carries open items of its own.
 | AL-04 | Atmosphere, sky and post | `[~]` partial, started 2026-11-15 (P1): the shared atmosphere model landed and the ground and plant materials use it; sky, water and post remain | [AL-04.md](./AL-04.md) |
 | DOC-01 | Documentation truth | `[x]` 24 quoted defaults cleared and enforced; D-01–D-09 closed (D-04 kept as historical v1 plus a superseded note) | [DOC-01.md](./DOC-01.md) |
 | W6 | Water, rebuilt on fewer surfaces | `[ ]` proposal, not built — a design to cut the stacked water surfaces, not a task in the work order | [W6-water.md](./W6-water.md) |
+| P01 | Summer Engine (GDScript) rebuild | `[~]` in progress 2026-12-01; M0 and the M1 playable-grove slice done 2026-12-02 — P0.6 local topology/save half, P1 config/growth core, P2 paid growth/graph save/seeded restore, seeded terrain with collision, mobile touch input, player sowing, the full binary node-graph renderer, the authority-backed growth menu, a two-client aim proof and a 12.17 MiB two-thousand-node save measurement landed. The 620 m planet body, M2 rendering parity, M3 systems, M4 HUD parity, the hosted two-World run and M5 shipping remain. A measured 620 m generation prototype landed 2026-12-02 (numbers in [`summer-world-generation.md`](../summer-world-generation.md)), not yet wired into the live 80 m arena. The public game moves to Summer multiplayer under the 2026-12-01 owner decision and the accepted ADR-097; the M5 gate is the app Build, with hosted browser play separate and unverified. The TypeScript browser demo stays | [P01.md](./P01.md) |
 
 ## Approved V5.4 tasks (T56 started; the rest not started)
 

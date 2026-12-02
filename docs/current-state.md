@@ -1,4 +1,4 @@
-# Current state (2026-11-30)
+# Current state (2026-12-02)
 
 One page for what is true now. The detailed evidence, dated entries and older
 architecture notes stay in [`what-works-now.md`](./what-works-now.md); this page
@@ -21,8 +21,15 @@ does not replace a task record or a test.
 
 ## Partial or open
 
-- **T25:** root-tunnel height application on the client is still open; the
-  crater path is built.
+- **P01 Summer port:** a local playable grove has seed choice, a persistent
+  plant, node-graph rendering, paid growth and aim. Its 620 m body is not built;
+  the measured field lives in `network/grove_field.gd`, and the live 80 m arena
+  is a planet-anchored patch (relief, curvature, normals, gravity and local soil
+  from `network/planet_surface.gd`), but the 620 m body is not wired in. See
+  `summer-world-generation.md`.
+- **T25:** the client folds the server's per-cell region height deltas into the
+  crater-deformed surface, so tunnels, collapse and their displacement rings
+  move the drawn ground, colliders, water guard and every ground query.
 - **T56:** per-voxel materials, persistence, LOD and deeper streaming are not
   built; only the authored arch and the local crust are volume.
 - **C02b:** shared depth between the WebGPU plant pass and the WebGL environment

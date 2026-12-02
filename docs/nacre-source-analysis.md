@@ -26,6 +26,13 @@ builder, the audio layer and the narrative runtime. Line numbers are from
 `apps/client/src`, `docs/improvement-plan.md` and `docs/art-bible.md`, not from
 the plan documents.
 
+**Sibling analyses (2026-12-01).** `lantern-shallows-source-analysis.md` and
+`a-journey-source-analysis.md` apply the same method to two further browser
+games. This document stays the reference for the post chain, the cascades, the
+body and the audio routing; the two new ones cover water depth meshes, planet
+clipmaps and terrain/cover validation, and each cites this file rather than
+restating it.
+
 ---
 
 ## 1. What is in the repository
@@ -36,7 +43,7 @@ the plan documents.
 | Licence | MIT, `Copyright 2026 ainthropos`, full text in `LICENSE` |
 | Files | `README.md` (one line: "yes only 700 KB"), `LICENSE`, `index.html` |
 | Code | **721 157 bytes**, 2 888 lines, one async IIFE |
-| History | one commit, `cb7a612`, 2026-11-29, "Add files via upload" |
+| History | three commits — `4f021e8` "Create README.md", then `11f055f` and `cb7a612`, both "Add files via upload" (2026-11-29) |
 | Runtime | raw **WebGL2** (`antialias:false, depth:false, preserveDrawingBuffer:false`) |
 | Assets | none. No image, model, font or sound file |
 | Build | none. Two inline scripts, one inline stylesheet, strict CSP with SHA-256 hashes (line 2) |

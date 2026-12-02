@@ -2,8 +2,10 @@
 
 Run `pnpm dev`, open `http://localhost:4173/?dev=1`.
 
-**Status: never walked.** Every box below is a browser or person check that no
-session has performed end to end. What the tests do pin, so the walk would mostly
+**Status: partly walked 2026-11-30.** A thick shallow root cluster was grown in
+daylight and its drawn/collider heights measured, and the fixed root gate was
+walked on a normal high-ground spawn; the walk, slope, mature-root and
+persistence boxes below are still unperformed. What the tests do pin, so the walk would mostly
 be confirming rather than discovering: `apps/server/src/ops/terrain.test.ts`
 (lowering only for a shallow tunnel, a deep tunnel that records volume and leaves
 the surface alone, the per-edit volume cap, a dry void collapsing into a dimple,
@@ -49,7 +51,9 @@ here would be a claim that somebody stood on the ground and looked.
 ## Soil edits and persistence
 
 - [ ] Grow a shallow root run: the surface around it sinks and a ring of raised
-      soil appears.
+      soil appears. A seedling root is ~2 cm across, so its sink is sub-millimetre
+      and invisible; check the numbers, or use a mature, thicker root. The
+      thick-root check below did this numerically, but not on foot.
 - [ ] Grow a deep root run: no surface change, but Root Sight shows a tunnel.
 - [ ] Wait: a dry, loose tunnel collapses and the surface dimples.
 - [ ] Restart the server and reconnect: the same tunnels still appear in Root
@@ -57,7 +61,25 @@ here would be a claim that somebody stood on the ground and looked.
 - [ ] `TERRAIN_REGION_REQUEST` in the network tab returns a `TERRAIN_REGION`
       and a `TERRAIN_EDITS` packet, and no other client receives them.
 
-## Known non-visual
+## Live status
 
-- Surface height deltas are not yet applied to the lit ground mesh; only the
-  Root Sight cavity reflects them.
+- Surface height deltas now move the lit disc. A live cluster of 44 shallow
+  laterals at x=575.81, z=-59.98 lowered the drawn surface by **92.5 mm** at the
+  tunnel cell; the displaced ring rose **0.9 mm** about 1.5 m out. The 2.4 m
+  heightfield collider did not sample that 0.5 m cell and stayed at its pre-edit
+  height, leaving the player surface **107 mm above the drawn ground** at the pit
+  centre. The 2 m drawn disc spread the same 0.5 m sink across one vertex, so the
+  pit looked several metres wide.
+- Fixed with a 128 m local detail patch at the root, 0.25 m corners, shared by
+  the drawn mesh and a Rapier heightfield in Rapier's column-major order. The
+  coarse disc and play heightfield are lowered 3 m under the patch. After the
+  fix the live patch was centred at 574.754, -59.983 (the root, not the stale
+  camera target), the fine ground at the tunnel's corner was **-0.07788 m**
+  against a base of **-0.01543 m**, and the coarse collider read **-3.01185 m**
+  under it. The focused test in `terrain/terrainDetailPatch.test.ts` pins the
+  0.5 m sink, the mesh-to-grid heights and the non-transposed collider matrix.
+  The pit has not yet been walked on foot or judged in a close-up screenshot.
+- Root depth is now plant-space everywhere (`y=0` at the soil line). A wild spawn
+  on 15.97 m of relief at 213.10, 187.85 grew its radicle and recorded its tunnel;
+  the old absolute-height gate would have refused that normal root as
+  `below_crust`.

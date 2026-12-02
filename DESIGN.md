@@ -2477,7 +2477,8 @@ The best moments will not be designed. They will be discovered. Build the possib
   sector, edge and live text agree; open Inspect with no mutations; resize to the
   phone layout and confirm the added line does not cover the prompt.
 
-**Config.** `config/genetic_legibility.json` (new, owned by T60):
+**Config.** `config/genetic_legibility.json` (version 1.1.0, owned by T60;
+T60a owns the receipt and preview keys listed below):
 `water_stress_fraction` (0.25, 0..1), `water_recover_fraction` (0.35, 0..1),
 `mineral_stress_fraction` (0.20, 0..1), `mineral_recover_fraction` (0.30, 0..1),
 `light_stress` (30, 0..100), `light_recover` (40, 0..100),
@@ -2485,12 +2486,17 @@ The best moments will not be designed. They will be discovered. Build the possib
 `cause_limit` (2, 1..4), `trait_tag_limit` (3, 1..6),
 `upkeep_light_max_energy_per_s` (0.05, 0..1),
 `upkeep_heavy_min_energy_per_s` (0.15, 0..2), `envelope_narrow_max_span_deg`
-(45, 0..180), `envelope_wide_min_span_deg` (100, 0..180). The upkeep band
-thresholds compare against the billed energy/s after node/biomass scaling, not
-against `maintenance.energyPerSecond` from a definition. `config/render.json`
-adds `growth_envelope_opacity` (0.14, 0..1),
-`growth_envelope_edge_opacity` (0.55, 0..1), `growth_envelope_line_px` (2, 1..6),
-`growth_envelope_arc_segments` (24, 8..64). Reuses `growth_aim_*`,
+(45, 0..180), `envelope_wide_min_span_deg` (100, 0..180),
+`acquisition_receipt_enabled` (true), `acquisition_receipt_ms` (4500,
+1000..10000), `acquisition_receipt_trait_limit` (3, 0..6),
+`acquisition_receipt_upkeep_decimals` (2, 0..3), `card_preview_decimals`
+(2, 0..3), `card_preview_upkeep_decimals` (3, 0..3). The upkeep band thresholds
+compare against the billed energy/s after node/biomass scaling, not against
+`maintenance.energyPerSecond` from a definition. `config/render.json` adds
+`growth_envelope_opacity` (0.14, 0..1), `growth_envelope_edge_opacity` (0.55,
+0..1), `growth_envelope_line_px` (2, 1..6), `growth_envelope_arc_segments`
+(24, 8..64), and `growth_envelope_radius_scale` (0.55, 0.2..1), which sizes the
+sector as a fraction of the previewed segment. Reuses `growth_aim_*`,
 `NODE_GROWTH_CONSTRAINTS`, `MUTATION_STATE`, the existing tile readings and the
 existing `maintenanceScale`, `upkeepNodeScale`, `upkeepBiomassScale`,
 `upkeepMaxMultiplier` and level-up upkeep keys; no mutation definition or effect

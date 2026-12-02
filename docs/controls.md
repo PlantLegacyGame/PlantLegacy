@@ -3,6 +3,162 @@
 **Status:** implemented (C01 foundation, C04 settings). The named-action input abstraction is complete; bindings are loaded from `config/controls.json` (active, 7 values) and a player's rebinds are a per-device override map on top of it (`config/controlOverrides.ts`). `config/controls.json` is no longer a stub.
 **Source of truth:** DESIGN.md Part 17 (controls) and Part 18 (UI and HUD); the C01 and C04 tasks.
 
+## Summer build (P01 local slice)
+
+The Godot/Summer client under `summer/` is a **local playable grove**, not the browser
+demo. It follows the same growth interaction as the browser build, with Summer's own
+input path. Gameplay reads named actions, never raw keys: `client/input_actions.gd`
+builds every action from `config/controls.json` through the config mirror, so a binding
+is data and the HUD's key badges are read from the same table the input path uses.
+`pnpm summer:controls` fails if an action loses its keys, two actions claim the same key,
+or a gameplay script starts reading a raw keycode.
+
+**The port's bindings are the browser's bindings.** Every keyed action here is a browser
+action under its browser name, and its keys come from that action's row in
+`config/controls.json`; the port declares no literal key of its own, and
+`pnpm summer:controls` asserts that each port action matches the browser row (same keys)
+and that no port action invents one. What the port has not built — Root Sight, emotes,
+inventory and hotbar slots, the dev panel — keeps its browser row in the config but is
+not registered here, so **no key in the port means something different from what it
+means in the browser**. Camera orbit and pan are the browser's mouse rows and are wired
+to the rig, not to keys.
+
+| Action | Key | Notes |
+|---|---|---|
+| Pan (`camera_pan_forward` / `_backward` / `_left` / `_right`) | `W` / `S` / `A` / `D`, arrow keys | The browser's own action names and camera-pan keys. A rooted plant pans the camera with them; a body with a motile mutation gene (`motile_crown`) is the only one these keys also move (see below) |
+| Orbit / pan / zoom | Left-drag / right-drag / wheel | The browser's mouse rows: `camera_orbit` `left_drag`, `camera_pan` `right_drag`, `camera_zoom` `wheel`. A press that moves less than 4 px is a click, not a drag, so selecting a part and right-click cancelling still work |
+| Recenter camera | `Space` | The browser's `camera_recenter` row. Frames the player's plant at `camera_start_distance` from `camera_recenter_elevation` |
+| Grow Mode | `G` | Same action name and key as `config/controls.json` |
+| Cancel aim, leave Grow Mode, close the key card | `Esc`, right-click | The right-click binding is read from the config's `grow_cancel` mouse field |
+| Key card | `H` | Built from the same config table, so it cannot list a key that does not work |
+
+**There is no jump.** A player is a rooted plant (RULE_1), not a body that hops, and the
+browser has no jump action either — its `Space` is `camera_recenter`. The port therefore
+never lifts the body off the ground: gravity settles it onto the surface and nothing
+lifts it again.
+
+### Camera
+
+The camera is the browser's orbit rig brought over: a target at the body plus
+`camera_pivot_height_m`, a damped orbit, a screen-space pan, wheel zoom clamped to
+`camera_min_distance`..`camera_max_distance`, and `Space` to recenter. On touch it is
+the browser's own four gestures: one finger pans, two fingers orbit, the pinch between
+them zooms, and a double tap recentres; the stick overlay claims its own touches first,
+so a thumb on the stick never drags the camera. Its numbers are
+read from `config/render.json`, not copied: `camera_smoothing` is an OrbitControls
+per-frame factor, so the port converts it to a time constant
+(`k = -60 · ln(1 - factor)`) and the glide is the same at 30 fps as at 144. `pnpm
+summer:camera` checks the angular rate (one window-height drag = one turn), the polar
+bound, the zoom clamps, distance-proportional panning, recentring, the damping curve and
+the 4 px click/drag threshold.
+
+The touch overlay supplies a left stick on mobile, and presses the same named actions.
+While an aim drag is in progress the HUD shows the live direction word and whether
+the selected part's sector accepts it, using the same `Growth.validate_direction` check
+the commit uses.
+
+### Does the plant walk? (decided: rooted unless a gene moves it)
+
+**A plant is rooted.** `W`/`A`/`S`/`D` and the arrows are the browser's
+`camera_pan_*` keys: they pan the camera. The body only leaves its spot when the
+genome holds a mutation with `movement.translocate: true` — in the shipped
+`config/mutations.json` that is `motile_crown` alone. The browser uses the same
+field for its reroot crawl, so the port is not inventing a movement verb: it is
+withholding the one the browser gates behind a mutation.
+
+The gate lives in `network/genes.gd` (`can_locomote`) and is enforced in
+`client/player_owner.gd` every physics frame, not only at spawn. The touch
+stick writes `camera_pan_*`, so it pans when rooted; a motile body walks with
+it. `client/main.gd` pans the camera from those actions only while the genome
+has no locomotion, so the keys never do both.
+
+The browser's mutation roll is not ported yet, so a dev build grants a genome
+with `PL_GENE=motile_crown` (comma-separated, validated against
+`config/mutations.json`). The HUD's `Movement:` line is the same read: it says
+`Rooted · no mutation genes` by default and names the genes when granted. The
+server-side mutation receipt remains the hole this seam fills later.
+
+This resolves the earlier open question in favour of the player's stated rule —
+*the player cannot move unless they have mutation genes* — without adding a free
+walk. The pose/teleport check still covers spawn and a refused pose.
+
+### Settings → Controls (per-device rebinding)
+
+`O` opens the settings sheet (`client/settings_sheet.gd`). It lists every action in the
+action table with what it does, its current keys, **Rebind**, **Reset**, and **Reset this
+device**.
+
+- **The config stays the default.** `config/controls.json` is never written. A change is
+  stored as an override in `user://controls_overrides.json` under a per-device key
+  (`desktop` / `touch`), the port's version of the browser's `plantlegacy.controls.v1`
+  localStorage map. A later config fix therefore still reaches a player for every action
+  they did not rebind.
+- **One key, one action.** Binding a key that another action holds takes it from that
+  action. If that was the action's only key it becomes **unbound**, which is stored as an
+explicit empty override — falling back to the config would silently hand it the same key
+  back and leave two actions on one key. *Reset* is the way back to the config's key.
+- **Per device, not per account.** Touch gestures are fixed (one-finger pan, two-finger
+  orbit, pinch zoom, double-tap recentre), so the touch device says so instead of
+  offering rows that cannot change.
+- **Modal.** While the sheet is open the body keeps its accepted pose but no movement
+  or world tap reaches the grove. `Esc`, `O` or **Close** leaves it.
+- **Test hook.** `PL_CONTROLS_PATH` points the store at another file, so
+  `pnpm summer:controls` can prove the rebind, steal, unbound and reset rules without
+  touching a real profile.
+- **The HUD follows the table.** The action bar's badges and the key card are rebuilt
+  when `InputActions.revision()` changes, not only at startup, so a rebind made in the
+  sheet is visible in the bar and the card immediately.
+- **The key card is addressable by action.** The HUD keeps `action -> row`, so a test asks
+  for a row by action (`hint_row_text("grow_mode_toggle")`) instead of matching the words
+  in whatever row happens to be on screen.
+- **A real press, not just a handler call.** The windowed capture probe
+  (`PL_CAPTURE_PATH`) drives the rebind through `Input.parse_input_event`, the same pipe an
+  OS key press uses: the sheet's `_input` receives it, the store saves it, the HUD redraws,
+  and pressing the new key again reports `Input.is_action_pressed("grow_mode_toggle")` as
+  `true`. Its last frame prints `PL_UI_CAPTURE_DISPATCH … capturing= status=grow mode toggle
+  is now L grow_button=Grow  [L] action_held=true`.
+
+### Why a debug window appears and closes at once
+
+Measured on this machine (engine 4.7.2, package 0.8.8):
+
+| Run | Life | Cause |
+|---|---|---|
+| `--path summer` with no probe variables | window stays open (still alive after 8 s) | none; the join fails with `unavailable` and logs *"This run has no Summer platform session"*, and the client waits on the seed sheet |
+| same, with `PL_CAPTURE_PATH` set | exits in about 4–5 s (measured 4.7 s including engine start-up) | `dev/ui_capture.gd` writes its frames and calls `quit()` — that is the screenshot harness doing its job |
+| `--summer-local-play N --summer-local-play-timeout <s>` | exits at the timeout | Local Play stops every process it started when the timeout ends |
+
+So a window that flashes usually inherits `PL_CAPTURE_PATH` (or a local-play timeout)
+from the shell that launched the editor. The dev probe is loaded only in a debug build
+with that variable set, and the release pack excludes `dev/*`, so a player's build can
+neither take a screenshot nor quit itself this way.
+
+1. Start Local Play from the repository root:
+   `"${LOCALAPPDATA:-$HOME/AppData/Local}/SummerEngine/current/Summer.exe" --path summer --summer-local-play 2 --summer-local-play-headless --summer-local-play-timeout 15`
+for a headless proof, or omit `--summer-local-play-headless` to open two local windows.
+On this machine the full path is
+`C:/Users/khmer/AppData/Local/SummerEngine/current/Summer.exe`.
+2. The sowing panel offers the four `config/archetypes.json` temperaments. Choose one;
+the authority validates it and plants your one persistent body where you enter. A
+headless run selects `verdant` unless `PL_SEED_ID` names another seed.
+3. `G` (or the Grow button on touch) toggles Grow Mode. Click a paid part of your own
+plant; the authority returns its priced options on the right.
+4. Choose an enabled option, then **press on the world, drag below** the selected part
+for roots or **above** it for shoots, and release to confirm. Tapping the part alone only
+opens its menu. `Escape` or right-click
+cancels. Nothing is charged until the release is accepted; a refused aim leaves the
+graph and resources unchanged. Cotyledons and leaves need a diagonal shoot, while a
+straight-up drag is a stem direction; the client says so rather than spending a
+command on a sector the authority will refuse.
+
+The `summer:aim` harness drives seed → menu → press/drag/release → grow with two clients
+and must reach a four-node seedling. It pushes the screen events through the viewport:
+the radicle uses `InputEventScreenTouch` and the shoots use mouse drags, so the input
+wrapper and the touch branch are exercised headlessly. It is still not a real-device or
+windowed check. `summer:growth-aim` checks the direction math directly. The dev-only
+probes (`PL_GROW_PROBE`, `PL_AIM_PROBE`, `PL_DEV_PROBE`) are not part of the player's build
+and are excluded from the release pack.
+
 Plant Lab is a dev page with its own keys and HUD, documented in [`plant-lab.md`](./plant-lab.md); it is not one of the bindings below.
 
 ## Current bindings (from `config/controls.json`)

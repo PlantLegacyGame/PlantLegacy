@@ -15,6 +15,40 @@ Entries are chronological: a later entry supersedes an earlier one. The
 2026-11-27 ground rebuild is the current architecture, so older "detail patch",
 "outer patch" and "180 m/560 m ring" descriptions are historical.
 
+- **The Summer build has a playable local grove (2026-12-02, P01 M1 slice):** the
+  Godot project under `summer/` now takes a seed choice, plants one persistent
+  record per account, publishes a binary 7 + 18 x node graph (2,000 nodes =
+  36,007 bytes) on its own state stream, and renders every paid node as an
+  instanced capsule. The private garden document feeds the quiet HUD its
+  biomass, energy/water/minerals, health, height and node count. `G` enters
+  Grow Mode; clicking a part asks the authority for its priced options; choosing
+  one and dragging below or above the part sends the grow on release, and the
+  authority charges and republishes the graph. The aim runs through a
+  camera-facing vertical plane, so a drag below a node grows a root and a drag
+  above grows a shoot. A two-player
+  headless Local Play run reached the four-node seedling on both clients with no
+  script errors; a 16-seat run joined all 16 but logged one
+  `AUTHORITY_TICKS_DROPPED` warning, so it is not a 20 Hz performance pass. The
+  `summer:aim`, `summer:graph`, `summer:growth-ui`, `summer:restore` and the
+  existing growth/terrain/mobile/save checks pass. This is the Summer client,
+  **not browser play**: the browser demo remains the public browser surface (Pages
+  plus a local compose/Tailscale API, not a guaranteed hosted service) while Summer
+  browser play is unverified, and the Summer grove is an 80 m planet-anchored
+  patch rather than the browser's 620 m disc.
+
+- **The Summer port has a measured generation contract (2026-12-02, P01 G0/G1):**
+  the 620 m field now lives in `network/grove_field.gd` and proves the field is
+  deterministic, same-resolution chunk edges are exact, scatter is cell-stable
+  and the signature/checksum move with the seed and generator version, and every
+  drawn chunk vertex matches the field. A representative run measured the field,
+  the 5 m height and soil grids and a 64 m / 2 m indexed chunk; the full table is
+  in the design record. The live grove is still the 80 m arena on the field's
+  legacy local preset, composed with a planet-anchored relief/curvature patch; the
+  620 m preset is not wired in, and no LOD ring stitch, worker
+  build, visual seam or hosted wake has run. `pnpm summer:worldgen` checks the field
+  and `pnpm summer:manifest` checks the save guard; the architecture is
+  [`summer-world-generation.md`](./summer-world-generation.md).
+
 - **The crust is streamed in halo-welded chunks with real colliders (2026-11-30):** the body under the player is no longer one 30 m square that is rebuilt whole when the eye leaves it. `packages/shared/src/world/crustChunks.ts` cuts the analytic field into chunks a quarter of `crust_extent_m` across (7.8 m at the shipped 30 m / 0.6 m settings), samples one cell of halo past every side, and lets exactly one chunk emit each quad: the chunk that owns the cell on the quad's edge axis. Border cells are therefore meshed twice from the same field values and arithmetic, so their vertices land on identical world positions - the seam is welded by construction, with no duplicate faces and no merge tolerance. The floor follows the local column (a flat floor at each chunk's lowest sample stepped at every seam on a slope); beds use absolute height so neighbouring chunks share the same colour phase. `EnvironmentRenderer.followCrust` replans when the eye has moved a quarter of a chunk, keeps every chunk whose square comes within 15 m, drops the rest, and builds two nearest-first per frame. Each add/remove is mirrored into physics: `main.ts` creates a fixed Rapier trimesh body from the chunk's own vertices and indices and removes it with the chunk, so the earth a buried eye stands in is solid. The one authored arch, which is a single region rather than tiled ground, gets one fixed trimesh at boot (3,264 triangles). Verified in the running client: an 80 m teleport left 18 chunks and 18 trimesh bodies around the new position; a camera 3 m under the surface saw all 18 chunks and a ray up hit the crust top at 2.65 m (0.35 m under the drawn ground) while a ray down hit its floor at 3.35 m (the 6 m layer); a downward ray over the arch hit its trimesh top at 19.19 m, matching the drawn mesh's 19.22 m top. Node tests cover chunk tiling, determinism, strata length and shared border vertices between adjacent chunks, including a sloped border. That slope test found two real seam defects: each chunk anchored its Y grid to its own lowest floor, and `edgeRange.y` dropped top quads above the chunk's cell count even though Y has no halo; the Y grid now snaps to the world lattice and quads are owned on X/Z only. Measured in the client after the fix (`__pl.crustStats()`): 1.20 ms meshing, 0.19 ms drawable and 1.06 ms collider per chunk over 81 builds from 15 m teleports, and 2.08 / 0.10 / 0.65 ms over a 6 s walk; a two-chunk replan frame costs about 6 ms (CPU p95 6.9 ms). At a live seam, 60/60 border vertices and 26/26 seam edges matched, colours were identical and the largest normal delta was 0.00143. The single-block builder and renderer were deleted with it; the chunk mesher and its tests are the only path now.
 - **Craters are cut into the soil, the ground settles, and the client's own ground lowers (2026-11-30):** a season-end impact is no longer a number applied to plants. The damage class table also sizes a real crater (`packages/shared/src/damage/crater.ts`: rim, depth, volume from impactor diameter, speed, angle and body gravity), `TerrainService.applyCrater` carves it into the stored chunk cells, stopped per cell at `maxDepthAt`, and leaves a `crater` edit carrying rim and depth. The plants standing under the new ground are settled rigidly by `settleOntoGround` (a move that keeps their depth below the surface, not an uproot), and damage is billed afterwards so the event charges once. One authored 64 m deep crust region (21, -11) is the only place a root may go below 12 m; `recordRootTunnel` and `PlantWorld.tryGrow`/`handleGermination` refuse `below_crust` elsewhere. The client applies the crater to the ground itself: `terrain/deformedSurface.ts` is the one surface function, the play disc is lowered in place from it, every ground query (`clientTerrainY`, `bindGroundY`, camera floors, seed footing, drop seating) reads it, and both Rapier heightfields are rebuilt from the same heights (`terrain/groundCollider.ts`): the fine play disc and the coarse band that spans four times its radius. The band's interior is sunk below the disc, because a 38.75 m grid left on the surface sat metres above the fine collider on slopes and, un-rebuilt, was a lid over every crater. Verified in the running client (2026-11-30): a season-end crater inside the disc dropped the drawn disc, the ground query and the play heightfield by the same 12 m; raycasts against the rebuilt collider at its cell corners matched the query to 1.4e-5 m, and the band sat 494 m below them inside the disc. The first rebuild froze the frame for 1.5-1.7 s. It is incremental and time-sliced now: the disc's cached base heights and normals mean a vertex only subtracts the drop (normals and baked AO are resampled only where the ground moved), and the play heightfield subtracts the drop from corners sampled once at boot instead of resampling the relief. The disc and the transition ring advance as frame-budgeted jobs (10 ms a frame, 1,024-vertex chunks that upload only the range they wrote), and the two colliders sample their heights in 6 ms slices, swapping in when complete; the previous colliders stay in place meanwhile, and a new crater that carves nothing new is a no-op. Measured in the running client on a season-end crater that carved fresh ground (node 17.75 m -> 5.74 m): 20 surface slices of 6-10 ms, collider fills of at most 4 ms, no long task over 28 ms and no frame gap over 35 ms (it was 202 ms before slicing). The transition ring and the coarse band follow the same offset, so a crater wider than the play disc no longer leaves a 12 m cliff at the 620 m rim: the ring moves in place from cached heights instead of being rebuilt (150 ms), and its inner row matches the disc's rim within 3 cm. Ground meshes carry a 64 m margin on their bounding sphere so an update never rescans 600k vertices to recompute it. Terrain edits are also replayed on reconnect: after WELCOME the client requests the play disc's edits once (message 32, `editsRadiusM`), because WELCOME carries the plant, not the ground it was settled into; a reload now comes back with the crater in place, pinned by replaying the same records twice in `planetSurface.test.ts`. Server node heights keep their settled frame (`nodeWorldY`), so a plant the server already lowered is not sunk twice. The separate crater bowl mesh, its material and the soil shader's rim discard are gone: there is one ground again. `craterField.ts` keeps the newest eight records so a long session cannot grow the drop loop. Tests: `crater.test.ts` (9), `terrain.test.ts` (16, incl. rolled crater and floor clamp), `plantWorld.test.ts` (settle and root gate), `craterField.test.ts` (3), `deformedSurface.test.ts` (4), `groundCollider.test.ts` (3), `planetSurface.test.ts` (the lowered disc and ring sit on the same heights their queries return, a replay is idempotent, and small chunks land on the same surface as one pass), `terrainPersistence.test.ts`. Also verified in the running client: after a full reload the replayed crater put the disc, ring, queries and both colliders back on the carved surface (ring inner row within 3 cm, play corners within 1.6e-5 m, band 491 m below inside the disc).
 - **Seed archetypes, a spawn scene and paid ground (2026-11-27):** Play no longer
@@ -884,8 +918,10 @@ Entries are chronological: a later entry supersedes an earlier one. The
   backdrop, with no camera-selected LOD. Per-plant capsule colliders and sparse 32×32 soil
   chunks (height delta, moisture, compaction, voids) persist in Postgres with
   protocol 32–34.
-  Height deltas are not yet written into a client chunk texture, so the lit
-  ground does not sink; debris bodies and the dev collider overlay are pending.
+  Per-cell height deltas now feed the crater-deformed surface, so a tunnel or
+  collapse moves the lit disc, its colliders and the water guard; a seedling
+  tunnel's sink is sub-millimetre. Debris bodies and the dev collider overlay
+  are pending.
   Full detail in `history.md`.
 - **T06 damage, uproot and tumbling (2026-11-15):** one damage pipeline for
   weather, tools (accepted, no verb yet), scripted herbivore swarms and terrain
@@ -1434,7 +1470,6 @@ from 2026-11-20 to 2026-11-26 are kept as evidence in
 [`archive/what-works-now-2026-11.md`](./archive/what-works-now-2026-11.md). Nothing
 there is current architecture; read it only when a decision needs its history.
 
-Known limits: Root Sight's sky floor (`uEyeInPit`, earth below `dir.y < 0` for an eye standing in the opening) is still in place and still correct, but in every pose I could put an eye in - a forced 3 m aperture, the eye 1 m under the sheet inside the column, looking level and looking down - the cavity geometry covers the region below the horizon, so the dome is never visible there and the before/after frames are pixel-identical. I have not reproduced a visible sky-flip in this build; the pale plate that looks like one under a pit eye is the ocean showing through a hole in the ground.
 ## The earth has a body under the whole play area (2026-11-28)
 
 **A metre under the soil, the world was sky.** An eye below the drawn ground saw

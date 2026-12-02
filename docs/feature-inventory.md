@@ -120,7 +120,7 @@ meant to feel — is [`game-vision.md`](./game-vision.md).
 | ID | Feature | Task | Code home | Status | Open issues | Next action | Pri |
 |---|---|---|---|---|---|---|---|
 | F50 | Planet sphere, 620 m play disc, 20 km ring and global globe | T25/C03b | `environment/planetSurface.ts`, `ground.ts` | ◐ | D02: the authored arch is the only hand-authored volume; the aperture body was retired 2026-11-27 when its collar moved into the cavity bowl; the crust under the player has streamed in halo-welded chunks with client Rapier trimesh colliders since 2026-11-30, while the planet beyond remains a skin | T56 volume (started) | P0 |
-| F51 | Sparse soil edits, root tunnels, collapse | T25 | `terrain/terrainState.ts`, `TERRAIN_EDITS` | ◐ | Client height texture (3-A); D02 | — | P1 |
+| F51 | Sparse soil edits, root tunnels, collapse | T25 | `terrain/terrainState.ts`, `terrain/terrainHeightField.ts`, `TERRAIN_EDITS` | ◐ | D02 volume | — | P1 |
 | F52 | Spherical tile addressing and resource grid | T25 | `shared/world/sphericalGrid.ts` | ✔ | No dense planet grid (by design) | — | P3 |
 | F53 | Raymarched SDF organism renderer | C02 | `renderers/PlantRenderer.ts`, `plant/` | ✔ | — | — | P2 |
 | F54 | WebGPU compute LOD, impostors, skinning | C02b | `renderers/webgpu/` | ◐ | Shared depth missing (ADR-041) | — | P2 |

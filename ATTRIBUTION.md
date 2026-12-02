@@ -21,6 +21,67 @@ C01's asset loader will fail the build when a file has no entry in this manifest
 |---|---|---|---|---|---|
 | _none yet_ | — | — | — | — | — |
 
+## Source-code and design references
+
+| Reference | PlantLegacy files | Author | License | Source | How used |
+|---|---|---|---|---|---|
+| Summer Engine — Procedural Road World | `summer/client/touch_controls.gd` | Summer Engine | MIT | https://github.com/SummerEngine/template-3d-procedural-road-world (commit `7979a09`) | Reduced adaptation of the one-touch-per-control ownership pattern; no template asset or complete script copied |
+| Summer Engine — 3D Voxel Sandbox | `summer/network/terrain.gd`, `summer/tests/save_budget_runner.gd` | shaheryarabdullah74 | MIT | https://github.com/SummerEngine/template-3d-voxel-sandbox (commit `e1c4f55`) | Seeded multi-field generation shape and sparse-base-plus-edits review; no asset or complete script copied |
+
+Both templates are reviewed in [`docs/summer-template-review.md`](./docs/summer-template-review.md).
+
+### MIT notice — Procedural Road World
+
+```text
+MIT License
+
+Copyright (c) 2026 Summer Engine
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### MIT notice — 3D Voxel Sandbox
+
+```text
+MIT License
+
+Copyright (c) 2026 shaheryarabdullah74
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ## Audio
 
 | Asset | Files | Author | License | Source | Modified |
