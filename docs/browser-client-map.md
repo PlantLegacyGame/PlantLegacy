@@ -140,7 +140,6 @@ What every browser, server and shared source, style, shader and SQL file in the 
 - `apps/client/src/renderers/environment/atmosphere.test.ts` — Tests `atmosphere`
 - `apps/client/src/renderers/environment/atmosphere.ts` — AL-04: the shared atmosphere model.
 - `apps/client/src/renderers/environment/atmosphereShell.ts` — The planet's air, as a shell.
-- `apps/client/src/renderers/environment/cavityBowl.test.ts` — Tests `cavityBowl`
 - `apps/client/src/renderers/environment/cavity/apertureVolume.test.ts` — Tests `apertureVolume`
 - `apps/client/src/renderers/environment/cavity/apertureVolume.ts` — The volume Root Sight actually removes from the soil.
 - `apps/client/src/renderers/environment/cavity/bowlMesh.ts` — The bowl mesh and its shader.
@@ -154,6 +153,7 @@ What every browser, server and shared source, style, shader and SQL file in the 
 - `apps/client/src/renderers/environment/cavity/strataShell.test.ts` — The dug wall is geometry, not paint: bands, hard layer edges, real relief.
 - `apps/client/src/renderers/environment/cavity/strataShell.ts` — The dug wall as real layered earth.
 - `apps/client/src/renderers/environment/cavity/update.ts` — Per-frame placement of the bowl mesh: the only module here that mutates a mesh.
+- `apps/client/src/renderers/environment/cavityBowl.test.ts` — Tests `cavityBowl`
 - `apps/client/src/renderers/environment/celestial.test.ts` — Tests `celestial`
 - `apps/client/src/renderers/environment/celestial.ts` — C03 celestial motion: where the sun and moon are, and what that does to the directional light, the ambient light and the sky's celestial uniforms.
 - `apps/client/src/renderers/environment/cloudCoverageSingleLaw.test.ts` — Tests `cloudCoverageSingleLaw`
@@ -168,13 +168,13 @@ What every browser, server and shared source, style, shader and SQL file in the 
 - `apps/client/src/renderers/environment/farReliefMesh.ts` — The seamless far surface.
 - `apps/client/src/renderers/environment/glslCompile.ts` — Compiles a hand-written shader in Node, with Khronos glslang in WebAssembly.
 - `apps/client/src/renderers/environment/ground.ts` — C03 terrain: the ground surface and its soil shader, including the Root Sight cavity that opens the soil towards the camera.
+- `apps/client/src/renderers/environment/ground/shaderOverrides.test.ts` — Tests `shaderOverrides`
+- `apps/client/src/renderers/environment/ground/shaderOverrides.ts` — The ground material's shader surgery, out of `ground.ts`.
 - `apps/client/src/renderers/environment/groundCover.ts` — The instanced ground-cover layer around the player.
 - `apps/client/src/renderers/environment/groundCoverPlacement.test.ts` — Tests `groundCoverPlacement`
 - `apps/client/src/renderers/environment/groundCoverPlacement.ts` — Where the ground cover stands, decided without a renderer.
 - `apps/client/src/renderers/environment/groundCutaway.test.ts` — Guard for the one line that decides whether Root Sight works from inside.
 - `apps/client/src/renderers/environment/groundSurfaceCut.test.ts` — Every soil mesh that can contain the Root Sight aperture reports a cut.
-- `apps/client/src/renderers/environment/ground/shaderOverrides.test.ts` — Tests `shaderOverrides`
-- `apps/client/src/renderers/environment/ground/shaderOverrides.ts` — The ground material's shader surgery, out of `ground.ts`.
 - `apps/client/src/renderers/environment/handWrittenShaders.test.ts` — Every hand-written shader material compiles, in both stages, on `pnpm verify`.
 - `apps/client/src/renderers/environment/lightningBolt.test.ts` — Tests `lightningBolt`
 - `apps/client/src/renderers/environment/lightningBolt.ts` — The bolt the server rolled, drawn where it landed.
@@ -523,14 +523,14 @@ What every browser, server and shared source, style, shader and SQL file in the 
 - `apps/server/src/ops/fineSoilChunks.test.ts` — A 5 m coarse grid with a mineral cap, small enough to read in a test.
 - `apps/server/src/ops/fineSoilChunks.ts` — A fine soil layer near plants, over the coarse grid that covers the disc.
 - `apps/server/src/ops/growth.ts` — exports loadGrowthConfig
-- `apps/server/src/ops/growthEconomy.test.ts` — Tests `growthEconomy`
-- `apps/server/src/ops/growthIntentStateMachine.test.ts` — Tests `growthIntentStateMachine`
-- `apps/server/src/ops/growthIntentStateMachine.ts` — exports QueuedGrowthIntent
 - `apps/server/src/ops/growth/nodeName.test.ts` — Node names have to be unique across the world, not just inside one plant.
 - `apps/server/src/ops/growth/nodeSpatialIndex.ts` — Edge length of one index cell, in world units.
 - `apps/server/src/ops/growth/options.ts` — Builds the server-authoritative growth menu for one node (INV-GR-13).
 - `apps/server/src/ops/growth/rules.test.ts` — The growth quote and the growth charge must be the same number.
 - `apps/server/src/ops/growth/rules.ts` — Pure growth rules used by PlantWorld and by the growth-options builder.
+- `apps/server/src/ops/growthEconomy.test.ts` — Tests `growthEconomy`
+- `apps/server/src/ops/growthIntentStateMachine.test.ts` — Tests `growthIntentStateMachine`
+- `apps/server/src/ops/growthIntentStateMachine.ts` — exports QueuedGrowthIntent
 - `apps/server/src/ops/health.test.ts` — Tests `health`
 - `apps/server/src/ops/health.ts` — exports DatabaseState
 - `apps/server/src/ops/interestManager.test.ts` — Tests `interestManager`

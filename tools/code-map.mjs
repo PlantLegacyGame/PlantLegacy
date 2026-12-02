@@ -136,26 +136,32 @@ function generate(definition) {
   const lines = [`# ${definition.title}`, '', definition.note, ''];
   let total = 0;
   for (const root of definition.roots) {
-    const files = root.files
-      ? root.files.map((file) => join(ROOT, file)).sort()
-      : walk(
-          join(ROOT, root.dir),
-          extensionsFor(root),
-          [],
-          root.exclude || [],
-          MAP_DEFINITION.generatedPaths,
-        ).sort();
+    // Sorted as the written path, with `/` separators: Windows `\` sorts above
+    // the letters and a POSIX `/` below them, so a map sorted on native paths
+    // ordered `cavity/` and `cavityBowl.ts` differently per OS and the other
+    // machine's check called the same map stale.
+    const files = (
+      root.files
+        ? root.files.slice()
+        : walk(
+            join(ROOT, root.dir),
+            extensionsFor(root),
+            [],
+            root.exclude || [],
+            MAP_DEFINITION.generatedPaths,
+          ).map((file) => file.slice(ROOT.length + 1).replace(/\\/g, '/'))
+    ).sort();
     total += files.length;
     const prefix = rootPrefix(root);
     lines.push(`## ${root.label} (${files.length} files)`, '');
     const groups = new Map();
-    for (const file of files) {
-      const rel = file.slice(ROOT.length + 1).replace(/\\/g, '/');
+    for (const rel of files) {
       const key = sectionFor(rel, prefix);
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key).push(rel);
     }
-    for (const [group, paths] of [...groups.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+    const ordered = [...groups.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    for (const [group, paths] of ordered) {
       lines.push(`### ${prefix}${group === '(root)' ? '' : `${group}/`}`, '');
       for (const rel of paths) {
         lines.push(`- \`${rel}\` — ${summarise(join(ROOT, rel))}`);

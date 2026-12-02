@@ -162,3 +162,20 @@ test('a map path without a source file is reported as extra', () => {
   assert.match(result.stderr, /mapped paths are not in the first-party source scan/);
   assert.match(result.stderr, /apps\/client\/src\/ghost\.ts/);
 });
+
+test('a map is ordered by its path, not by the platform separator', () => {
+  // `cavity/aperture.ts` sorts before `cavityBowl.ts` because `/` is below
+  // `B`; on Windows a native `\` sits above the letters, so a map sorted on
+  // native paths came out in the other order there and the Linux check called
+  // the same map stale. The map sorts the written path on every machine.
+  const root = fixture();
+  write(root, 'apps/client/src/renderers/cavity/aperture.ts', SAMPLE['.ts']);
+  write(root, 'apps/client/src/renderers/cavityBowl.ts', SAMPLE['.ts']);
+  generate(root);
+  const text = readFileSync(join(root, MAP_DEFINITION.maps[0].output), 'utf8');
+  const directory = text.indexOf('- `apps/client/src/renderers/cavity/aperture.ts`');
+  const sibling = text.indexOf('- `apps/client/src/renderers/cavityBowl.ts`');
+  assert.notEqual(directory, -1, 'the subdirectory file is missing from the map');
+  assert.notEqual(sibling, -1, 'the sibling file is missing from the map');
+  assert.ok(directory < sibling, 'the map put the sibling before its directory');
+});
