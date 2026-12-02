@@ -1,3 +1,5 @@
+/** Item and death-record schemas, item flags and account-bound helpers. */
+
 export type { DeathRecord } from './death-record.ts';
 export type {
   ItemCategory,

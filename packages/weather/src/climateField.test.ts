@@ -1,3 +1,5 @@
+/** Tests the climate field against the shipped day-long climate. */
+
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';

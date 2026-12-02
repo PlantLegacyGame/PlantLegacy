@@ -26,11 +26,12 @@
     "terrain:check": "node tools/terrain-parity/check.mjs",
     "bake:config": "node tools/bake-config/build.mjs",
     "bake:check": "node tools/bake-config/build.mjs --check",
-    "verify": "pnpm lint && pnpm bake:check && pnpm typecheck && pnpm config:validate && pnpm config:keys && pnpm terrain:check && pnpm docs:check && pnpm palette:check && pnpm patch:scan && pnpm test",
+    "verify": "pnpm code-map:check && pnpm lint && pnpm bake:check && pnpm typecheck && pnpm config:validate && pnpm config:keys && pnpm terrain:check && pnpm docs:check && pnpm palette:check && pnpm patch:scan && pnpm test",
     "verify:ci": "pnpm verify && pnpm build",
     "start": "pnpm --filter @plant-legacy/server start",
     "docs:check": "node tools/docs-check/check.mjs",
-    "bot": "node tools/sim-bots/src/run.ts"
+    "bot": "node tools/sim-bots/src/run.ts",
+    "code-map:check": "node tools/code-map.mjs --check"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.4",

@@ -21,6 +21,9 @@ jobs:
       - name: Install
         run: pnpm install --frozen-lockfile
 
+      - name: Code map coverage and freshness
+        run: pnpm code-map:check
+
       - name: Lint and format check
         run: pnpm lint
 

@@ -1,3 +1,5 @@
+/** World-space terrain, geodetic, cavity, water and spawn rules. */
+
 export {
   type ApertureSoilMesh,
   type ApertureSoilParams,

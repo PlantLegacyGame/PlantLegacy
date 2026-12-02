@@ -1,3 +1,5 @@
+/** Config loading, schema types and the validator's public entry points. */
+
 export type { ConfigLoadResult } from './loader.ts';
 export {
   loadConfigDir,

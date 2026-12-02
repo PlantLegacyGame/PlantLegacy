@@ -1,3 +1,5 @@
+/** Shared physics types, collision rules and plant collider planning. */
+
 import { PHYSICS_SUBSTEPS, PHYSICS_TICK_RATE } from './types.ts';
 
 export * from './collision.ts';
